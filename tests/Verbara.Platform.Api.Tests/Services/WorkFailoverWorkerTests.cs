@@ -99,6 +99,46 @@ public sealed class WorkFailoverWorkerTests
             Arg.Any<CancellationToken>());
     }
 
+    // V4 pin (voice-conversation-releases-what-it-reserved, design D6): a voice call owned by an agent who goes
+    // Offline has no origin queue to return to, so the failover escalates it and never re-queues it. Green on main;
+    // removing `|| !hasOrigin` from the escalate condition turns it red.
+    [Fact]
+    public async Task SweepOnceAsync_ShouldEscalateNotRequeue_WhenAnActiveVoiceConversationHasNoOriginQueue()
+    {
+        var ctx = new TestContext();
+        var agent = await ctx.SeedOfflineAgentAsync(Tenant, offlineFor: TimeSpan.FromSeconds(60));   // grace = 30
+        var conv = await ctx.SeedFailoverWorkAsync(
+            Tenant, agent.AgentId, originQueueId: null, channel: ChannelType.Voice);
+
+        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+
+        await ctx.Switchboard.DidNotReceiveWithAnyArgs().RequeueToFrontAsync(default, default, default, default);
+        var refreshed = await ctx.ConversationStore.GetByIdAsync(conv.TenantId, conv.ConversationId, CancellationToken.None);
+        refreshed.Should().NotBeNull();
+        refreshed!.Channel.Should().Be(ChannelType.Voice);
+        refreshed.Metadata.Should().ContainKey("failoverStuck",
+            "an Active voice Conversation with no origin queue is escalated, never re-queued");
+        refreshed.Metadata["failoverStuck"].Should().Be("true",
+            "an Active voice Conversation with no origin queue is escalated, never re-queued");
+        refreshed.State.Should().Be(ConversationState.Active,
+            "the escalation marks the Conversation stuck and leaves its state as it was");
+
+        await ctx.Audit.Received(1).RecordAsync(
+            Arg.Is<TenantId>(t => t.Value == Tenant),
+            "conversations",
+            "conversation.failover.escalated",
+            "warning",
+            "system",
+            "system",
+            conv.ConversationId.Value,
+            "Conversation",
+            Arg.Any<Guid?>(),
+            Arg.Any<AuditChanges?>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(m => m != null && m["reason"] == "no_origin_queue"),
+            Arg.Any<DateTimeOffset?>(),
+            Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task SweepOnceAsync_ShouldEscalate_WhenMaxAttemptsReached()
     {
@@ -262,14 +302,15 @@ public sealed class WorkFailoverWorkerTests
             EntityId agentId,
             string? originQueueId,
             int failoverAttempts = 0,
-            bool alreadyStuck = false)
+            bool alreadyStuck = false,
+            ChannelType channel = ChannelType.WebChat)
         {
             var conversation = new Conversation
             {
                 ConversationId = EntityId.New(),
                 TenantId = new TenantId(tenantId),
                 ContactId = EntityId.New(),
-                Channel = ChannelType.WebChat,
+                Channel = channel,
                 Owner = ConversationOwner.ForAgent(agentId),
                 State = ConversationState.Active,
                 CreatedAt = _clock.GetUtcNow(),
