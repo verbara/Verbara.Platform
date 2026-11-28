@@ -366,6 +366,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var session = MakeSession("link-5", Tenant, AgentInterface);
         _sessions.GetById("s-link-5").Returns(session);
         var conversation = VoiceConversation("link-5", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-5", Arg.Any<CancellationToken>())
             .Returns(conversation);
         var agent = AgentInState(AgentState.Busy);
@@ -444,6 +445,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var session = MakeSession("link-failover", tenant: null, AgentInterface);
         _sessions.GetById("s-link-failover").Returns(session);
         var conversation = VoiceConversation("link-failover", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAcrossTenantsAsync("link-failover", Arg.Any<CancellationToken>())
             .Returns(conversation);
         var agent = AgentInState(AgentState.Busy);
@@ -1240,6 +1242,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         session.QueueName = "acme-Support";
         _sessions.GetById("s-link-cb1").Returns(session);
         var conversation = VoiceConversation("link-cb1", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-cb1", Arg.Any<CancellationToken>())
             .Returns(conversation);
         var queue = StubQueue("Support");
@@ -1274,6 +1277,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddCallerWithCallerId(session, "PJSIP/trunk-00000003", "<unknown>");
         _sessions.GetById("s-link-cb-unknown").Returns(session);
         var conversation = VoiceConversation("link-cb-unknown", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-cb-unknown", Arg.Any<CancellationToken>())
             .Returns(conversation);
         StubQueue("Support");
@@ -1342,6 +1346,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000002", ParticipantRole.Destination,
             HangupCause.NormalClearing, _clock.UtcNow);
         var conversation = VoiceConversation("link-hg-clean", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-hg-clean", Arg.Any<CancellationToken>())
             .Returns(conversation);
         _agents.GetByIdAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == AgentGuid), Arg.Any<CancellationToken>())
@@ -1371,6 +1376,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000002", ParticipantRole.Destination,
             HangupCause.NetworkOutOfOrder, agentLeft);
         var conversation = VoiceConversation("link-hg-abn", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-hg-abn", Arg.Any<CancellationToken>())
             .Returns(conversation);
         _agents.GetByIdAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == AgentGuid), Arg.Any<CancellationToken>())
@@ -1418,7 +1424,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-000000b5", ParticipantRole.Destination,
             HangupCause.NetworkOutOfOrder, dropped);
 
-        var (conversation, events) = await EndAnsweredCallAsync("link-384-q", session);
+        var (conversation, events) = await EndAnsweredCallAsync("link-384-q", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("true");
         events.OfType<VoiceAgentHangupEvent>().Should().ContainSingle(ev => ev.Abnormal);
@@ -1472,7 +1479,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"PJSIP/{Tenant}-agent-22222222222222222222222222222222-000000e2",
             ParticipantRole.Destination, HangupCause.NetworkOutOfOrder, dropped);
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-other", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-other", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("false");
     }
@@ -1487,7 +1495,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, "PJSIP/t-1-000000f1", ParticipantRole.Caller, cause: null, gone);
         AddParticipantWithHangup(session, $"{AgentInterface}-000000f2", ParticipantRole.Destination, cause: null, gone);
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-reload", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-reload", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("false");
     }
@@ -1507,7 +1516,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000102", ParticipantRole.Destination,
             HangupCause.NetworkOutOfOrder, dropped);
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-local", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-local", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("true");
     }
@@ -1532,7 +1542,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000203", ParticipantRole.Destination,
             HangupCause.NoAnswer, connected.AddSeconds(75), joinedAt: connected.AddSeconds(70));
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-rering", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-rering", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("false");
     }
@@ -1550,7 +1561,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000302", ParticipantRole.Destination,
             HangupCause.NetworkOutOfOrder, dropped.AddMilliseconds(1));
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-custfirst", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-custfirst", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("false");
     }
@@ -1596,6 +1608,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         session.QueueName = "acme-Support";
         _sessions.GetById("s-link-cb3").Returns(session);
         var conversation = VoiceConversation("link-cb3", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-cb3", Arg.Any<CancellationToken>())
             .Returns(conversation);
         StubContactWithVoiceAddress(conversation.ContactId, "anonymous");
