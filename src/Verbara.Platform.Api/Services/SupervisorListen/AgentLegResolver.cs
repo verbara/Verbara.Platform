@@ -36,11 +36,13 @@ internal static class AgentLegResolver
     /// never assigns <c>ParticipantRole.Agent</c> (its <c>InferRole</c> knows only Internal, Caller and Destination),
     /// so the channel <c>PJSIP/{tenantId}-agent-{agentId}-</c> is what identifies the agent's legs (#384).
     /// <para>
-    /// A call can carry more than one leg of the same agent: a queue rings a member again after the call came back
-    /// to it. The leg that took the call is the one that was up at <paramref name="connectedAt"/>, the SDK's first
-    /// queue connect, which is also the connect that set the member interface the agent id comes from. A later ring
-    /// joins after it and never counts. A call with no queue connect (a click-to-dial) has no second ring: its agent
-    /// leg is the first one.
+    /// <paramref name="agentId"/> is the Conversation's agent Owner, never the member the call session names (from
+    /// Sdk 2.11.0 that is the member of the latest connection). A call can carry more than one leg of the same agent:
+    /// a queue rings a member again after the call came back to it. The leg that took the call is the one that was up
+    /// at <paramref name="connectedAt"/>, the session's first connection, which never moves and is the connection
+    /// that assigned the Owner. A later ring joins after it and never counts. With no
+    /// <paramref name="connectedAt"/> (a click-to-dial, which the Sdk 2.10.1 bridge never sees connect) the agent's
+    /// leg is its first one.
     /// </para>
     /// </summary>
     public static SessionParticipant? FindAgentLeg(

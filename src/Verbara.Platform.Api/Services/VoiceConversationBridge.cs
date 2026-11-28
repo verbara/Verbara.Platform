@@ -283,9 +283,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
             return;
 
         // Lifecycle events the voice projection follows. CallStarted is the OUTBOUND hook: an agent
-        // click-to-dial (3B.2d) is NOT a queue call, so it never raises CallConnected/CallQueued — but
-        // it does raise CallStarted on the originating (agent) channel, the one moment the leg is live
-        // and carries the VERBARA_OUTBOUND_ID correlation var.
+        // click-to-dial (3B.2d) is NOT a queue call, and its CallStarted on the originating (agent) channel
+        // is the one moment that leg is live and carries the VERBARA_OUTBOUND_ID correlation var. Sdk 2.10.1
+        // raises no CallConnected for a click-to-dial; from Sdk 2.11.0 it raises one that names no member,
+        // a no-op here because the dial service created that Conversation already Active.
         var isLifecycle = evt is CallStartedEvent or CallQueuedEvent or CallConnectedEvent or CallEndedEvent;
         if (!isLifecycle)
             return;
@@ -459,10 +460,13 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
             return;
         }
 
-        // Since Sdk 2.7.0 (Verbara.Sdk#377) the SDK emits one CallConnectedEvent per queued call a
-        // member takes, but a leadership failover can re-deliver it. The Queued→Offered→Active advance
-        // is the once-per-call signal: only the FIRST delivery actually moves the state, so gating the
-        // owner-assign + persist + capacity-reserve + Busy on it keeps them idempotent.
+        // Since Sdk 2.7.0 (Verbara.Sdk#377) a CallConnectedEvent marks a connection, not a call, so a call can
+        // raise several — a re-queued call taken again, the return of a blind transfer (no member), and
+        // from Sdk 2.11.0 a member-less answer such as a click-to-dial's — and a leadership failover can
+        // re-deliver any of them. The Queued→Offered→Active advance is the once-per-call signal: only the
+        // delivery that makes the Conversation Active moves the state, so gating the owner-assign + persist
+        // + capacity-reserve + Busy on it keeps them idempotent and makes the Owner the first connection's
+        // member.
         var oldState = conversation.State;
         if (ConversationStateMachine.CanTransition(conversation.State, ConversationState.Offered))
             conversation.TransitionTo(ConversationState.Offered);
