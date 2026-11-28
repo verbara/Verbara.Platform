@@ -32,6 +32,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Draining` one, as it already did for a node in the in-memory view. Any other node the in-memory view lacks still
   answers 404, as before. (#530)
 
+- **Adding a cluster node that another replica serves answers with the node, and the console reports it as
+  added.** When the answering replica does not end up serving the node, usually because a live replica already owns
+  its stored row, `POST /api/v1/management/cluster/nodes` still saves the request's AMI and routing fields and keeps
+  the node connected there as a warm standby. The call answered 202 with no body, which the admin console could not
+  read, so it showed an error and kept the dialog open although the add had worked. It still answers 202, now with
+  the node (id, state, weight, priority tier, capacity) and its `Location`, as the 201 answer for a new node already
+  did. The `state` is the stored row's. (#530)
+
 - **The production stack, the SMB reference stack and the Helm chart run the current console.** They started Web
   `v3.27.1-web`, five releases behind. The reference stack's pair moves together to API `v2.41.3` and Web
   `v3.32.1-web` (the compose defaults and `docker/.env.reference-smb.example`): every Web release since `v3.29.0-web`
