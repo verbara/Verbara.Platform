@@ -6,7 +6,9 @@ using Verbara.Platform.Conversations;
 using Verbara.Platform.Conversations.Services;
 using Verbara.Platform.Core;
 using Verbara.Platform.Queues;
+using Verbara.Platform.Queues.Licensing;
 using Verbara.Platform.Queues.Services;
+using Verbara.Platform.Switchboard;
 using Verbara.Sdk;
 using Verbara.Sdk.Ami.Actions;
 using Verbara.Sdk.Enums;
@@ -556,10 +558,13 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         await _agents.DidNotReceive().SaveAsync(Arg.Any<Agent>(), Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task HandleEventAsync_ShouldStillWarn_WhenAConnectionNamingAMemberHasNoConversation()
+    // A parseable member, and one ExtractAgentId cannot parse (design D3: an unparseable member is not "no member").
+    [Theory]
+    [InlineData($"PJSIP/{Tenant}-agent-{AgentGuid}")]
+    [InlineData($"PJSIP/{Tenant}-listen-xyz")]
+    public async Task HandleEventAsync_ShouldStillWarn_WhenAConnectionNamingAMemberHasNoConversation(string memberInterface)
     {
-        var session = MakeSession("link-h1-member-noconv", Tenant, AgentInterface);
+        var session = MakeSession("link-h1-member-noconv", Tenant, memberInterface);
         _sessions.GetById("s-link-h1-member-noconv").Returns(session);
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-member-noconv", Arg.Any<CancellationToken>())
             .Returns((Conversation?)null);
@@ -1852,6 +1857,48 @@ public sealed class VoiceConversationBridgeTests : IDisposable
             ReleasedVoiceAgents().Should().Equal(new[] { AgentGuid }, OwnerReleaseRule + ": the agent who placed the call is released once, the member never");
             owner.State.Should().Be(AgentState.ACW, OwnerReleaseRule + ": the agent who placed the call goes to after-call work");
             savedAgents.Should().Equal(new[] { (AgentGuid, AgentState.ACW) }, OwnerReleaseRule + ": only the agent who placed the call is saved");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldReleaseAndMoveTheNewOwner_WhenTheSwitchboardMovedTheConversationToAnotherAgent()
+    {
+        // A takeover, reassign or transfer-to-agent of an Active voice call goes through
+        // ConversationSwitchboard.TransferToAgentAsync: it releases the old Owner's unit, makes the target the Owner and
+        // reserves the target's unit. The session still names A, the member of the first connection (Sdk 2.10.1).
+        var rows = UseSnapshotConversationStore();
+        var queued = VoiceConversation("link-h1-moved", ConversationState.Queued);
+        rows[queued.ConversationId] = queued;
+        var session = MakeSession("link-h1-moved", Tenant, AgentInterface);
+        _sessions.GetById("s-link-h1-moved").Returns(session);
+        StubAgent(AgentGuid, AgentState.Available);
+        var target = StubAgent(SecondAgentGuid, AgentState.Busy); // Busy, so the move of B to after-call work is saved
+        var writer = Substitute.For<ILicensedAgentOwnershipWriter>();
+        writer.CommitOwnershipAsync(Arg.Any<Conversation>(), Arg.Any<OwnershipChange>(), Arg.Any<CancellationToken>())
+            .Returns(ci => _conversations.SaveAsync(ci.Arg<Conversation>(), ci.Arg<CancellationToken>()));
+        var switchboard = new ConversationSwitchboard(
+            _conversations, _capacity, _agents, _clock, _eventBus, new FakeAgentAccountStatusLookup(), writer);
+        var tenantId = new TenantId(Tenant);
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-moved", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        var moved = await switchboard.TransferToAgentAsync(
+            queued.ConversationId, tenantId, EntityId.From(SecondAgentGuid),
+            new OwnershipChange(OwnershipChangeKind.Transferred, "user-a"), CancellationToken.None);
+        var releasedBeforeHangup = ReleasedVoiceAgents();
+        var savedAgents = TrackSavedAgents();
+        await bridge.HandleEventAsync(new CallEndedEvent("s-link-h1-moved", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
+        var releasedAtHangup = ReleasedVoiceAgents().Skip(releasedBeforeHangup.Count).ToList();
+
+        using (new AssertionScope())
+        {
+            moved.Success.Should().BeTrue("the switchboard moves an Active voice Conversation to another agent");
+            releasedBeforeHangup.Should().Equal(new[] { AgentGuid }, "the switchboard move released A's unit");
+            await _capacity.Received(1).ReserveAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == SecondAgentGuid), ChannelType.Voice, Arg.Any<CancellationToken>());
+            rows[queued.ConversationId].State.Should().Be(ConversationState.WrapUp);
+            releasedAtHangup.Should().Equal(new[] { SecondAgentGuid }, OwnerReleaseRule + ": the hangup releases B, the Owner the move made, once, and never A again");
+            target.State.Should().Be(AgentState.ACW, OwnerReleaseRule + ": B goes to after-call work");
+            savedAgents.Should().Equal(new[] { (SecondAgentGuid, AgentState.ACW) }, OwnerReleaseRule + ": only B is saved at the hangup");
         }
     }
 
