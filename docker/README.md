@@ -180,11 +180,32 @@ with the scaling overlay) inside the subnet and outside the range. For
 `VERBARA_GATEWAY_IP=10.20.0.10`. Setting the subnet without the range does not start the
 stack: Docker refuses to create the network (`invalid ip-range ...: parent subnet ...
 doesn't contain ip-range`). If you already moved the subnet and the gateway's address, add
-`VERBARA_NETWORK_IP_RANGE` before you update. On the next `docker compose up -d`, Compose
-(v5.8.1 in our test) recreates the network with the range and the containers on it; if
-your Compose reports instead that the network must be recreated, run `docker compose down`
-(without `-v`, which would delete the volumes) and `up -d` again.
-`scripts/check-compose-network-addresses.py` keeps the shipped files this way.
+`VERBARA_NETWORK_IP_RANGE` before you update.
+
+The range leaves 126 addresses for the other services and for any container you attach;
+the 127th container on the network does not start (`no available IPv4 addresses`). For
+more, use a larger subnet and a larger range inside it.
+
+Updating a stack created before the range existed recreates its network. On the next
+`docker compose up -d`, Compose (v5.8.1 in our test) removes the network and creates it
+again with the range, and recreates the stack's own containers on it. Docker removes a
+network only when no container is attached, so containers from outside the stack must
+leave it first, for example the observability stack (`docker-compose.observability.yml`
+joins `docker_default`) or a container you attached yourself. Otherwise the update stops
+`nginx-gateway`, cannot remove the network (`has active endpoints`), and leaves the stack
+with no gateway. The order is:
+
+1. Take the outside containers off the network: `docker compose -f
+   docker-compose.observability.yml down` for that stack, or `docker network disconnect
+   <network> <container>` for a container of your own.
+2. Update the stack: `docker compose up -d`.
+3. Bring them back: `docker compose -f docker-compose.observability.yml up -d`, or
+   `docker network connect <network> <container>`.
+
+If an update already stopped the gateway this way, do step 1, then `docker compose down`
+(without `-v`, which would delete the volumes) and `docker compose up -d`, then step 3.
+The same `down` and `up -d` apply if your Compose reports that the network must be
+recreated. `scripts/check-compose-network-addresses.py` keeps the shipped files this way.
 
 ## Public address of the console (`Platform__PublicBaseUrl`)
 

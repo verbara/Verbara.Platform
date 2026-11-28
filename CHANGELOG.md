@@ -28,9 +28,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   containers of your own), one of them could take that address and the gateway failed to start with "Address already
   in use". The full, production, SMB reference and demo stacks now give the other services addresses only from the
   upper half of the subnet (`ip_range`, set with the new `VERBARA_NETWORK_IP_RANGE`), below which the gateway and the
-  scaling overlay's `nginx-lb` keep their addresses. If you moved the subnet with `VERBARA_NETWORK_SUBNET`, also set
-  `VERBARA_NETWORK_IP_RANGE` to a range inside it before you update: without it Docker refuses to create the network.
-  `docker/README.md` documents the variables together, and a new check, `scripts/check-compose-network-addresses.py`,
+  scaling overlay's `nginx-lb` keep their addresses; that range holds 126 containers. If you moved the subnet with
+  `VERBARA_NETWORK_SUBNET`, also set `VERBARA_NETWORK_IP_RANGE` to a range inside it before you update: without it
+  Docker refuses to create the network. The update recreates the stack's network, which Docker does only once no
+  container from outside the stack is attached: take those off first (the observability stack, or containers of your
+  own), then update, then bring them back, or the update stops the gateway and leaves it stopped. `docker/README.md`
+  documents the variables together and the update steps, and a new check, `scripts/check-compose-network-addresses.py`,
   runs in the `Invariant Gates` job and fails when a fixed address lies inside its network's range or a network with
   a fixed address sets no range. (#706)
 
