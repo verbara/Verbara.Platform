@@ -151,13 +151,26 @@ internal static class ManagementClusterEndpoints
         if (manager is null)
             return Results.Problem(ClusterNotRegistered, statusCode: 503);
 
-        var existing = manager.GetStatus().Nodes.FirstOrDefault(n => n.NodeId == nodeId);
-        if (existing is null)
-            return Results.NotFound(new ErrorResponse($"Node '{nodeId}' not found"));
-
         var tags = body.Tags is not null
             ? (IReadOnlyDictionary<string, string>)body.Tags
             : null;
+
+        var existing = manager.GetStatus().Nodes.FirstOrDefault(n => n.NodeId == nodeId);
+        if (existing is null)
+        {
+            // Pro's UpdateNodeAsync writes nothing for a node its registry lacks, so an unserved row is written directly.
+            var transport = services.GetService<ClusterTransportBase>();
+            var row = transport is null ? null : await FindUnservedRowAsync(transport, manager, nodeId, ct);
+            if (row is null)
+                return Results.NotFound(new ErrorResponse($"Node '{nodeId}' not found"));
+
+            await transport!.UpdateNodeAsync(nodeId, new NodeUpdate(body.Weight, body.PriorityTier, body.MaxCapacity, tags), ct);
+
+            var stored = (await transport.GetNodesAsync(ct)).FirstOrDefault(n => n.NodeId == nodeId);
+            return stored is not null
+                ? Results.Ok(MapNodeToDto(stored))
+                : Results.NotFound(new ErrorResponse($"Node '{nodeId}' not found"));
+        }
 
         await manager.UpdateNodeAsync(nodeId, body.Weight, body.PriorityTier, body.MaxCapacity, tags, ct);
 
@@ -178,7 +191,19 @@ internal static class ManagementClusterEndpoints
 
         var existing = manager.GetStatus().Nodes.FirstOrDefault(n => n.NodeId == nodeId);
         if (existing is null)
-            return Results.NotFound(new ErrorResponse($"Node '{nodeId}' not found"));
+        {
+            var transport = services.GetService<ClusterTransportBase>();
+            var row = transport is null ? null : await FindUnservedRowAsync(transport, manager, nodeId, ct);
+            if (row is null)
+                return Results.NotFound(new ErrorResponse($"Node '{nodeId}' not found"));
+
+            // Removing a Draining row would leave its stored drain state, which a re-added node of the same id inherits.
+            if (row.State is NodeState.Draining)
+                return Results.BadRequest(new ErrorResponse($"Cannot delete node in '{row.State}' state. Drain and wait for completion first."));
+
+            await manager.RemoveNodeAsync(nodeId, ct);
+            return Results.NoContent();
+        }
 
         if (existing.State is NodeState.Healthy or NodeState.Draining)
             return Results.BadRequest(new ErrorResponse($"Cannot delete node in '{existing.State}' state. Drain and wait for completion first."));
@@ -229,6 +254,25 @@ internal static class ManagementClusterEndpoints
 
         var status = manager.GetStatus();
         return Results.Ok(status.LiveInstances.Select(MapInstanceToDto).ToList());
+    }
+
+    /// <summary>
+    /// The stored row of a node this replica's status view lacks, when no live instance serves it (#530): a
+    /// <see cref="NodeState.Draining"/> or <see cref="NodeState.Offline"/> row, the two states Pro's reconciliation pass
+    /// never caches, whose owner is absent or not live. Like that pass, it judges ownership only from a live
+    /// set that holds this replica; otherwise, and for every other row, <c>null</c>.
+    /// </summary>
+    private static async Task<ClusterNode?> FindUnservedRowAsync(
+        ClusterTransportBase transport, ClusterManager manager, string nodeId, CancellationToken ct)
+    {
+        var row = (await transport.GetNodesAsync(ct)).FirstOrDefault(n => n.NodeId == nodeId);
+        if (row is not { State: NodeState.Draining or NodeState.Offline })
+            return null;
+
+        var live = await transport.GetLiveInstancesAsync(ct);
+        bool IsLive(string? id) => id is not null && live.Any(i => string.Equals(i.InstanceId, id, StringComparison.Ordinal));
+
+        return IsLive(manager.GetStatus().InstanceId) && !IsLive(row.OwnerInstanceId) ? row : null;
     }
 
     private static MgmtClusterNodeDto MapNodeToDto(ClusterNode n) =>
