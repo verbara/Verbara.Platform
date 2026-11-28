@@ -75,6 +75,45 @@ _RT_PG = ("      ConnectionStrings__Postgres: \"Host=postgres;Database=verbara;U
           "      PGPASSWORD: ${POSTGRES_PASSWORD:-platform_secret}\n")
 
 
+# The reference SMB stack's form (#681): the user goes to PGUSER, the database is double-quoted, the Redis password is
+# pasted, and a one-shot service runs docker/check-connection-settings.sh before the services start.
+_POSTGRES_VARS = _POSTGRES.replace("POSTGRES_DB: verbara", "POSTGRES_DB: ${POSTGRES_DB:-verbara}").replace(
+    "POSTGRES_USER: platform", "POSTGRES_USER: ${POSTGRES_USER:-platform}")
+_VARS_CONN = 'Host=postgres;Database=\\"${POSTGRES_DB:-verbara}\\";Pooling=true'
+_REDIS_CONN = "redis:6379${REDIS_PASSWORD:+,password=${REDIS_PASSWORD}}"
+
+
+def _check(db="${POSTGRES_DB:-verbara}", redis="${REDIS_PASSWORD:-}", mount="./check-connection-settings.sh",
+           name="connection-settings"):
+    text = (f"  {name}:\n"
+            "    image: redis:8-alpine\n"
+            "    entrypoint: [\"sh\", \"/check-connection-settings.sh\"]\n"
+            "    environment:\n")
+    if db is not None:
+        text += f"      POSTGRES_DB: {db}\n"
+    if redis is not None:
+        text += f"      REDIS_PASSWORD: {redis}\n"
+    if mount is not None:
+        text += f"    volumes:\n      - {mount}:/check-connection-settings.sh:ro\n"
+    return text
+
+
+def _vars_api(conn=_VARS_CONN, pguser="${POSTGRES_USER:-platform}", redis=_REDIS_CONN,
+              waits="service_completed_successfully", name="platform-api"):
+    text = (f"  {name}:\n"
+            "    image: verbara/api\n"
+            "    environment:\n"
+            f"      ConnectionStrings__Postgres: \"{conn}\"\n"
+            "      PGPASSWORD: ${POSTGRES_PASSWORD:-platform_secret}\n")
+    if pguser is not None:
+        text += f"      PGUSER: {pguser}\n"
+    if redis is not None:
+        text += f"      ConnectionStrings__Redis: \"{redis}\"\n"
+    if waits is not None:
+        text += f"    depends_on:\n      connection-settings:\n        condition: {waits}\n"
+    return text
+
+
 class CheckComposePostgresPasswordTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -399,6 +438,142 @@ class CheckComposePostgresPasswordTests(unittest.TestCase):
         self._write("docker/.env.production.example", _EXAMPLE)
         r = self._run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def _vars_stack(self, services):
+        self._stack(services)
+        self._write("docker/check-connection-settings.sh", "#!/bin/sh\n")
+
+    def test_the_reference_form_passes(self):
+        self._vars_stack(_vars_api() + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_fails_when_the_user_is_pasted_into_the_connection_string(self):
+        self._vars_stack(_vars_api(_VARS_CONN + ";Username=${POSTGRES_USER:-platform}") + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api ConnectionStrings__Postgres pastes '${POSTGRES_USER:-platform}' into the "
+                      "connection string's Username", r.stdout)
+        self.assertIn("set PGUSER on platform-api", r.stdout)
+
+    def test_a_user_alias_is_found(self):
+        self._vars_stack(_vars_api(_VARS_CONN + ";User Id=${POSTGRES_USER}") + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("'${POSTGRES_USER}' into the connection string's Username", r.stdout)
+
+    def test_fails_when_a_string_without_username_has_no_pguser(self):
+        self._vars_stack(_vars_api(pguser=None) + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api ConnectionStrings__Postgres has no Username and platform-api sets no PGUSER",
+                      r.stdout)
+
+    def test_fails_when_pguser_is_fixed_and_the_operator_sets_their_own(self):
+        self._vars_stack(_vars_api(pguser="platform") + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("(POSTGRES_USER set in .env): platform-api PGUSER is 'platform'", r.stdout)
+        self.assertNotIn("(no variables set): platform-api PGUSER", r.stdout)
+
+    def test_fails_when_pguser_has_another_default(self):
+        self._vars_stack(_vars_api(pguser="${POSTGRES_USER:-postgres}") + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("(no variables set): platform-api PGUSER is 'postgres', the stack's Postgres has 'platform'",
+                      r.stdout)
+
+    def test_fails_when_the_database_is_pasted_unquoted(self):
+        self._vars_stack(_vars_api("Host=postgres;Database=${POSTGRES_DB:-verbara}") + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api ConnectionStrings__Postgres pastes '${POSTGRES_DB:-verbara}' into the connection "
+                      "string's Database unquoted", r.stdout)
+
+    def test_single_quotes_around_the_database_still_fail(self):
+        self._vars_stack(_vars_api("Host=postgres;Database='${POSTGRES_DB}'") + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("Database unquoted", r.stdout)
+
+    def test_a_fixed_database_needs_no_check(self):
+        self._stack(_vars_api("Host=postgres;Database=verbara", redis="redis:6379", waits=None) + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_fails_when_the_service_does_not_wait_for_the_check(self):
+        self._vars_stack(_vars_api(waits=None) + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api ConnectionStrings__Postgres pastes '${POSTGRES_DB:-verbara}' into its Database",
+                      r.stdout)
+        self.assertIn("platform-api ConnectionStrings__Redis pastes '${REDIS_PASSWORD}' into its Redis password",
+                      r.stdout)
+
+    def test_fails_when_the_service_waits_only_for_the_check_to_start(self):
+        self._vars_stack(_vars_api(waits="service_started") + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("does not wait for a service that runs docker/check-connection-settings.sh", r.stdout)
+
+    def test_fails_when_the_awaited_service_does_not_run_the_check(self):
+        self._vars_stack(_vars_api() + _check().replace("/check-connection-settings.sh\"]", "/other.sh\"]")
+                         + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("does not wait for a service that runs", r.stdout)
+
+    def test_fails_when_the_check_reads_another_database(self):
+        self._vars_stack(_vars_api() + _check(db="${POSTGRES_DB:-platform}") + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("(no variables set): connection-settings checks POSTGRES_DB 'platform', and platform-api "
+                      "ConnectionStrings__Postgres carries 'verbara'", r.stdout)
+
+    def test_fails_when_the_check_database_ignores_the_operators_value(self):
+        self._vars_stack(_vars_api() + _check(db="verbara") + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("(POSTGRES_DB set in .env): connection-settings checks POSTGRES_DB 'verbara'", r.stdout)
+
+    def test_fails_when_the_check_has_no_redis_password(self):
+        self._vars_stack(_vars_api() + _check(redis=None) + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("connection-settings sets no REDIS_PASSWORD, which platform-api ConnectionStrings__Redis "
+                      "carries", r.stdout)
+
+    def test_fails_when_the_check_reads_another_redis_variable(self):
+        self._vars_stack(_vars_api() + _check(redis="${REDIS_PASS:-}") + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("connection-settings checks REDIS_PASSWORD ''", r.stdout)
+
+    def test_fails_when_the_check_script_is_not_in_the_tree(self):
+        self._stack(_vars_api() + _check() + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("connection-settings runs check-connection-settings.sh and mounts no", r.stdout)
+
+    def test_fails_when_the_check_mounts_nothing(self):
+        self._vars_stack(_vars_api() + _check(mount=None) + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("mounts no check-connection-settings.sh", r.stdout)
+
+    def test_a_redis_string_without_a_pasted_password_is_left_alone(self):
+        self._stack(_vars_api("Host=postgres;Database=verbara", redis="redis:6379,password=fixed", waits=None)
+                    + _POSTGRES_VARS)
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_env_file_string_without_username_needs_pguser(self):
+        self._stack(_ENV_FILE_SERVICE + _POSTGRES_FROM_ENV_FILE)
+        self._write("docker/.env.production.example", _EXAMPLE.replace(";Username=platform", ""))
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("docker/.env.production.example: ConnectionStrings__Postgres has no Username and the file sets "
+                      "no PGUSER", r.stdout)
 
     def test_this_repositorys_stacks_leave_the_password_to_pgpassword(self):
         r = self._run(_REPO)

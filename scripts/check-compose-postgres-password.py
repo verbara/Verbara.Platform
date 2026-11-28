@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Postgres password guard: no shipped stack pastes the Postgres password into an Npgsql connection string.
+"""Connection-string guard: no shipped stack pastes the Postgres password or user into an Npgsql connection string.
 
 Usage:
   check-compose-postgres-password.py [--root DIR]
@@ -41,11 +41,25 @@ In the Helm charts under infra/ (templates, helpers and values, read as text) a 
 An env file under docker/ or at the root (`.env*`, the files `env_file:` hands a service as given, such as
 .env.production.example) fails when a `ConnectionStrings__*` Npgsql string in it holds any Password, since an env
 file pastes the value as given too, or when it has such a string without Password and sets no `PGPASSWORD`.
+The Postgres user follows the same rule as the password (#681): no Username (`Username`, `User Name`, `User Id`,
+`UserId`, `UID`) built from a variable, and a connection string without one comes with `PGUSER` on the same service,
+equal to the `postgres` service's POSTGRES_USER with no variables set and with POSTGRES_USER set to a probe value
+(Npgsql reads `PGUSER` when the string has no Username; an env file's string without Username needs `PGUSER` there).
+Two values cannot leave the strings: Npgsql reads no `PGDATABASE`, and StackExchange.Redis takes its password only
+inside its own string (`,password=`), which the Pro libraries are handed as is. For them:
+  - a Database built from a variable is written in double quotes (`Database="${POSTGRES_DB:-verbara}"`), where only
+    a `"` breaks it (unquoted, a `;`, a leading quote or a leading or trailing space does);
+  - a service that pastes a variable into a Database or into a Redis `,password=` waits for a one-shot service that
+    runs docker/check-connection-settings.sh (`depends_on` with `condition: service_completed_successfully`), which
+    mounts that script from the tree and sets the script's POSTGRES_DB or REDIS_PASSWORD to the same value, with no
+    variables set and with the variable set to a probe value. The script stops the stack on a `"` in POSTGRES_DB, or
+    a comma or a leading or trailing space or tab in REDIS_PASSWORD, before the services start.
 Each failure line names the file, the service, the setting and what to change.
 
 Exit codes:
   0  pass
-  1  a stack pastes the password into a connection string, a service lacks or mismatches PGPASSWORD, a
+  1  a stack pastes the password or user into a connection string, a service lacks or mismatches PGPASSWORD or
+     PGUSER, a pasted database or Redis password is not quoted or not checked before the services start, a
      realtime service has no Postgres connection string, or postgres does not read the env file the services
      take PGPASSWORD from
   2  usage error, a file that cannot be read, or no Npgsql connection string found to check
@@ -230,12 +244,125 @@ def check_env_file_postgres(rel, services, compose_dir, root):
     return failures
 
 
+_USER_KEYS = {"username", "user name", "user id", "userid", "uid"}
+_DATABASE_KEYS = {"database", "db"}
+_REDIS_PASSWORD = re.compile(r"(?:^|,)\s*password\s*=\s*\$\{?([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE)
+_VARIABLE_NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+_CHECK_SCRIPT = "check-connection-settings.sh"
+_USER_PROBE = "probe;us'er\" x"
+
+
+def _runs_check(service):
+    for key in ("entrypoint", "command"):
+        value = service.get(key)
+        parts = value if isinstance(value, list) else [value] if value else []
+        if any(_CHECK_SCRIPT in str(part) for part in parts):
+            return True
+    return False
+
+
+def _mounts_check(service, compose_dir):
+    """True when the service mounts a docker/check-connection-settings.sh that exists in the tree."""
+    for entry in service.get("volumes") or []:
+        source = str(entry.get("source", "")) if isinstance(entry, dict) else str(entry).split(":", 1)[0]
+        if os.path.basename(source) == _CHECK_SCRIPT and (
+                compose_dir is None or os.path.isfile(os.path.normpath(os.path.join(compose_dir, source)))):
+            return True
+    return False
+
+
+def check_gate(rel, name, key, service, services, setting, what, pasted, environments, compose_dir):
+    """Returns the failure lines for a value pasted into a connection string that no start-up check stands before.
+
+    `pasted` is the compose text the connection string carries (`${POSTGRES_DB:-verbara}`); `setting` is the
+    variable check-connection-settings.sh reads, which the check service must set to that same value with no
+    variables set and with each of `environments` (an operator's own .env).
+    """
+    deps = service.get("depends_on")
+    waits = [d for d, cfg in deps.items()
+             if isinstance(cfg, dict) and cfg.get("condition") == "service_completed_successfully"] \
+        if isinstance(deps, dict) else []
+    checks = [d for d in waits if isinstance(services.get(d), dict) and _runs_check(services[d])]
+    if not checks:
+        return [f"{rel}: {name} {key} pastes '{pasted}' into its {what}, which compose cannot escape, and {name} "
+                f"does not wait for a service that runs docker/{_CHECK_SCRIPT} (depends_on with condition: "
+                f"service_completed_successfully), so a value the string cannot carry starts {name} and it fails to "
+                f"connect; add that dependency"]
+    failures = []
+    for check in checks:
+        check_service = services[check]
+        if not _mounts_check(check_service, compose_dir):
+            failures.append(f"{rel}: {check} runs {_CHECK_SCRIPT} and mounts no {_CHECK_SCRIPT} that exists in the "
+                            f"tree; mount docker/{_CHECK_SCRIPT}")
+        raw = _env(check_service).get(setting)
+        if raw is None:
+            failures.append(f"{rel}: {check} sets no {setting}, which {name} {key} carries; set {setting} on {check} "
+                            f"to '{pasted}'")
+            continue
+        for values in [{}] + environments:
+            try:
+                want = interpolate(pasted, values)
+                got = interpolate(raw, values)
+            except Refused:
+                continue
+            if got != want:
+                where = "no variables set" if not values else ", ".join(f"{k} set in .env" for k in values)
+                failures.append(f"{rel} ({where}): {check} checks {setting} '{got}', and {name} {key} carries "
+                                f"'{want}'; set {setting} on {check} to '{pasted}'")
+                break
+    return failures
+
+
+def check_database(rel, name, key, service, services, database, compose_dir):
+    """Returns the failure lines for a Database built from a variable.
+
+    Unquoted, a ; ends the value, and a leading quote or a leading or trailing space is read differently; inside
+    double quotes only a " breaks it, which check-connection-settings.sh refuses before the services start.
+    """
+    stripped = database.strip()
+    if not (len(stripped) >= 2 and stripped.startswith('"') and stripped.endswith('"')):
+        return [f"{rel}: {name} {key} pastes '{stripped}' into the connection string's Database unquoted, where a ; a "
+                f"leading quote or a leading or trailing space in it breaks the string; write Database=\"{stripped}\""]
+    inner = stripped[1:-1]
+    names = sorted(set(_VARIABLE_NAME.findall(inner)))
+    return check_gate(rel, name, key, service, services, "POSTGRES_DB", "Database", inner,
+                      [{n: "probe;d'b x" for n in names}], compose_dir)
+
+
+def check_pguser(rel, name, env, keys, pg_user_raw):
+    """Returns the failure lines for connection strings without Username whose service lacks the stack's PGUSER."""
+    if not keys:
+        return []
+    joined = ", ".join(keys)
+    if env.get("PGUSER") is None:
+        return [f"{rel}: {name} {joined} has no Username and {name} sets no PGUSER, so Npgsql connects as the "
+                f"container's own user; set PGUSER on {name} to the stack's POSTGRES_USER"]
+    failures = []
+    for env_name, values in (("no variables set", {}), ("POSTGRES_USER set in .env", {"POSTGRES_USER": _USER_PROBE})):
+        try:
+            got = interpolate(env["PGUSER"], values)
+            if pg_user_raw is not None:
+                want = interpolate(pg_user_raw, values) or ""
+            elif not values:
+                continue  # an overlay's default belongs to the stack it is layered on
+            else:
+                want = _USER_PROBE
+        except Refused:
+            continue
+        if got != want:
+            where = "the stack's Postgres has" if pg_user_raw is not None else "POSTGRES_USER is"
+            failures.append(f"{rel} ({env_name}): {name} PGUSER is '{got}', {where} '{want}'; "
+                            f"set PGUSER on {name} from POSTGRES_USER")
+    return failures
+
+
 def check_file(rel, services, compose_dir=None, root=None):
     """Returns (connection strings checked, failure lines) for one compose file."""
     failures = []
     checked = 0
     postgres = services.get("postgres")
     pg_pass_raw = _env(postgres).get("POSTGRES_PASSWORD") if isinstance(postgres, dict) else None
+    pg_user_raw = _env(postgres).get("POSTGRES_USER") if isinstance(postgres, dict) else None
     if compose_dir is not None:
         failures += check_env_file_postgres(rel, services, compose_dir, root)
     for name, service in services.items():
@@ -245,20 +372,41 @@ def check_file(rel, services, compose_dir=None, root=None):
             failures += check_realtime(rel, name, service, compose_dir, root)
         env = _env(service)
         needs_pgpassword = []
+        needs_pguser = []
         for key, raw in env.items():
             if raw is None or not str(key).lower().startswith("connectionstrings__"):
                 continue
             value = str(raw)
-            if _WHOLE_VARIABLE.match(value) or not _is_npgsql(value):
+            if _WHOLE_VARIABLE.match(value):
+                continue
+            if not _is_npgsql(value):
+                redis = _REDIS_PASSWORD.search(value)
+                if redis:
+                    checked += 1
+                    failures += check_gate(rel, name, key, service, services, "REDIS_PASSWORD", "Redis password",
+                                           "${" + redis.group(1) + "}", [{redis.group(1): _PROBE}], compose_dir)
                 continue
             checked += 1
-            password = next((v for k, v in _pairs(value).items() if k in _PASSWORD_KEYS), None)
+            pairs = _pairs(value)
+            user = next((v for k, v in pairs.items() if k in _USER_KEYS), None)
+            if user is None:
+                needs_pguser.append(key)
+            elif "$" in user:
+                failures.append(
+                    f"{rel}: {name} {key} pastes '{user.strip()}' into the connection string's Username, where a ; a "
+                    f"leading quote or a leading or trailing space in it breaks the string; drop Username= and set "
+                    f"PGUSER on {name}")
+            database = next((v for k, v in pairs.items() if k in _DATABASE_KEYS), None)
+            if database is not None and "$" in database:
+                failures += check_database(rel, name, key, service, services, database, compose_dir)
+            password = next((v for k, v in pairs.items() if k in _PASSWORD_KEYS), None)
             if password is None:
                 needs_pgpassword.append(key)
             elif "$" in password:
                 failures.append(
                     f"{rel}: {name} {key} pastes '{password.strip()}' into the connection string's Password, where "
                     f"a ; ' \" or space in it breaks the string; drop Password= and set PGPASSWORD on {name}")
+        failures += check_pguser(rel, name, env, needs_pguser, pg_user_raw)
         if not needs_pgpassword:
             continue
         keys = ", ".join(needs_pgpassword)
@@ -302,6 +450,7 @@ def check_env_files(root):
             raise InputError(f"cannot read {path}: {e}") from e
         keys = {}
         needs_pgpassword = []
+        needs_pguser = []
         count = 0
         for number, line in enumerate(lines, 1):
             m = _ENV_LINE.match(line)
@@ -312,6 +461,8 @@ def check_env_files(root):
             if not key.lower().startswith("connectionstrings__") or not _is_npgsql(value):
                 continue
             count += 1
+            if not any(k in _USER_KEYS for k in _pairs(value)):
+                needs_pguser.append(key)
             if any(k in _PASSWORD_KEYS for k in _pairs(value)):
                 failures.append(f"{rel}:{number}: {key} holds a Password, which the env file hands Npgsql as given, "
                                 f"so a ; ' \" or space in it breaks the string; drop Password= and set PGPASSWORD")
@@ -320,6 +471,9 @@ def check_env_files(root):
         if needs_pgpassword and not keys.get("PGPASSWORD"):
             failures.append(f"{rel}: {', '.join(needs_pgpassword)} has no Password and the file sets no PGPASSWORD; "
                             f"set PGPASSWORD to the stack's POSTGRES_PASSWORD")
+        if needs_pguser and not keys.get("PGUSER"):
+            failures.append(f"{rel}: {', '.join(needs_pguser)} has no Username and the file sets no PGUSER; "
+                            f"set PGUSER to the stack's POSTGRES_USER")
         if count:
             checked += count
             files.append(rel)
@@ -386,7 +540,7 @@ def main(argv=None):
     if failures:
         return _EXIT_FAIL
     print(f"check-compose-postgres-password: {total} connection string(s) in {len(checked)} file(s) carry no pasted "
-          "password: " + ", ".join(checked))
+          "password or user, and the values they paste are checked: " + ", ".join(checked))
     return 0
 
 

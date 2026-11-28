@@ -24,6 +24,18 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Refuses, before platform-api and realtime start, a POSTGRES_DB their connection strings cannot carry
+  # (a "; the name sits in double quotes there). Runs once and exits; see ../check-connection-settings.sh.
+  connection-settings:
+    image: redis:8-alpine
+    network_mode: none
+    entrypoint: ["sh", "/usr/local/bin/check-connection-settings.sh"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-platform}
+    volumes:
+      - ../check-connection-settings.sh:/usr/local/bin/check-connection-settings.sh:ro
+    restart: "no"
+
   asterisk:
     build:
       context: ..
@@ -99,10 +111,10 @@ services:
       # / OSS mode → Pro endpoints return HTTP 402 + ProblemDetails, free
       # endpoints unaffected. Set Licensing__LicenseFilePath to /etc/verbara/license.lic
       # + mount the .lic via secret to unlock Pro features.
-      ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
-      ConnectionStrings__Cluster: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
-      ConnectionStrings__Analytics: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
-      ConnectionStrings__Dialer: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
+      ConnectionStrings__Postgres: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
+      ConnectionStrings__Cluster: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
+      ConnectionStrings__Analytics: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
+      ConnectionStrings__Dialer: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
       # Npgsql reads the password from PGPASSWORD when the connection string has none. Pasted into
       # Password=, a ; quote or space in POSTGRES_PASSWORD would break the string; compose sets PGPASSWORD
       # as given. scripts/check-compose-postgres-password.py keeps every stack this way.
@@ -124,6 +136,8 @@ services:
       # address, and the per-visitor limits (WebChat) become one shared bucket.
       ForwardedHeaders__TrustedProxies__0: ${VERBARA_GATEWAY_IP:-172.31.253.10}/32
     depends_on:
+      connection-settings:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -150,7 +164,7 @@ services:
       # "ConnectionStrings:Cluster (or :Postgres fallback) is required for leader election" and the
       # container crash-loops. Same database platform-api uses; the password comes from PGPASSWORD,
       # as on platform-api above.
-      ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
+      ConnectionStrings__Postgres: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
       PGPASSWORD: ${POSTGRES_PASSWORD:-platform_demo}
       ConnectionStrings__Redis: redis:6379
       ConnectionStrings__IdentityRedis: redis:6379
@@ -158,6 +172,8 @@ services:
       Services__PlatformApi__BaseUrl: http://platform-api:5000
       Asterisk__ClusterNodeId: realtime-demo
     depends_on:
+      connection-settings:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       platform-api:

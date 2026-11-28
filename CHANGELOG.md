@@ -22,6 +22,23 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The SMB reference stack connects with any Postgres user and database name, and names a Redis password it cannot
+  use.** `docker/docker-compose.reference-smb.yml` pasted `POSTGRES_USER` and `POSTGRES_DB` into the Api's, realtime's
+  and mail's connection strings, so a `;`, a leading quote or a leading or trailing space in them kept those services
+  from connecting, and `postgres`' health check split such a name in its shell line, so the stack never started. The
+  user now reaches the services as `PGUSER`, the database name sits in double quotes in the strings, and the health
+  check reads the container's own values. Two values still go inside a connection string, and a new one-shot
+  `connection-settings` service now stops the stack before the Api, realtime and mail start, with a message that
+  names the setting, when it cannot be carried: a `"` in `POSTGRES_DB`, or a comma or a leading or trailing space or
+  tab in `REDIS_PASSWORD` (a comma used to end the password early and start another option). The demo stack quotes
+  its database name the same way and runs the same check. An existing `.env.reference-smb` needs no change; one
+  whose `POSTGRES_DB` or `REDIS_PASSWORD` holds such a character now stops at `connection-settings`
+  (`docker compose logs connection-settings` says which one to change; Postgres creates the database from
+  `POSTGRES_DB` only on the first start, with an empty data volume). `scripts/check-compose-postgres-password.py`
+  now also fails in CI when a stack pastes the Postgres user into a connection string, a string without one has no
+  `PGUSER` equal to the stack's Postgres user, or a pasted database name or Redis password is unquoted or not checked
+  before the services start. (#681)
+
 - **A drained cluster node can be changed and removed from any replica.** `PUT` and
   `DELETE /api/v1/management/cluster/nodes/{nodeId}` looked the node up only in the answering replica's in-memory
   view, which lacks a `Draining` or `Offline` node it never saw. Once that replica was gone, both calls

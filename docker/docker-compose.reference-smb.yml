@@ -169,10 +169,14 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:5000
       # Postgres on the same docker network → resolves via service DNS.
-      ConnectionStrings__Postgres: "Host=postgres;Database=${POSTGRES_DB:-verbara};Username=${POSTGRES_USER:-platform};Maximum Pool Size=${PG_POOL_MAX:-10};Minimum Pool Size=${PG_POOL_MIN:-2};Connection Idle Lifetime=300;Pooling=true"
-      # Npgsql reads the password from PGPASSWORD when the connection string has none. Pasted into
-      # Password=, a ; quote or space in POSTGRES_PASSWORD would break the string; compose sets PGPASSWORD
-      # as given. scripts/check-compose-postgres-password.py keeps every stack this way.
+      # The database name sits in double quotes, which carry any character but " (connection-settings
+      # refuses that one before the Api starts).
+      ConnectionStrings__Postgres: 'Host=postgres;Database="${POSTGRES_DB:-verbara}";Maximum Pool Size=${PG_POOL_MAX:-10};Minimum Pool Size=${PG_POOL_MIN:-2};Connection Idle Lifetime=300;Pooling=true'
+      # Npgsql reads the user from PGUSER and the password from PGPASSWORD when the connection string
+      # has none. Pasted into Username= or Password=, a ; quote or space in them would break the string;
+      # compose sets PGUSER and PGPASSWORD as given. scripts/check-compose-postgres-password.py keeps every
+      # stack this way.
+      PGUSER: ${POSTGRES_USER:-platform}
       PGPASSWORD: ${POSTGRES_PASSWORD}
       # Asterisk on host network → reach via host gateway.
       Asterisk__Ami__Hostname: host.docker.internal
@@ -252,6 +256,8 @@ services:
       # (mounted at Licensing__FilePath above).
       # - ${LICENSE_PATH}:/etc/verbara/license.lic:ro
     depends_on:
+      connection-settings:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -298,7 +304,8 @@ services:
       Asterisk__ClusterNodeId: ${REALTIME_CLUSTER_NODE_ID:-realtime-1}
       # Postgres-backed leader election (REQUIRED since v2.8.0 — realtime hard-fails
       # at startup without ConnectionStrings:Cluster or :Postgres). Single-host = sole leader.
-      ConnectionStrings__Postgres: "Host=postgres;Database=${POSTGRES_DB:-verbara};Username=${POSTGRES_USER:-platform};Maximum Pool Size=5;Minimum Pool Size=1;Pooling=true"
+      ConnectionStrings__Postgres: 'Host=postgres;Database="${POSTGRES_DB:-verbara}";Maximum Pool Size=5;Minimum Pool Size=1;Pooling=true'
+      PGUSER: ${POSTGRES_USER:-platform}
       PGPASSWORD: ${POSTGRES_PASSWORD}
       # Live-event backplane + the API's JWT key pool. Required: without the
       # identity Redis, realtime rejects every token the API issues.
@@ -308,6 +315,8 @@ services:
       # of RedisIdentityOptions; realtime's own fallback differs).
       Identity__Redis__KeyPrefix: "asterisk:identity:"
     depends_on:
+      connection-settings:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       platform-api:
@@ -424,7 +433,9 @@ services:
       # firewall-restrict 5432 to a known admin IP.
       - "127.0.0.1:${PG_PORT:-5432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-platform} -d ${POSTGRES_DB:-verbara}"]
+      # The container's own POSTGRES_USER and POSTGRES_DB, quoted: pasted into the shell line, a space or
+      # ; in them would split the command and leave Postgres unhealthy.
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -441,7 +452,8 @@ services:
   # the JWT key rotation pool both of them read (ADR-0012), the live-event
   # backplane between them, and the MFA / password-reset caches.
   # REDIS_PASSWORD, when set, becomes --requirepass and is appended to every
-  # connection string above as `,password=…`.
+  # connection string above as `,password=…`, where a comma or a leading or
+  # trailing space cannot be carried (connection-settings refuses those).
   # ──────────────────────────────────────────────────────────────────────
   redis:
     image: redis:8-alpine
@@ -473,6 +485,28 @@ services:
         limits:
           cpus: "${REDIS_CPU_LIMIT:-0.5}"
           memory: ${REDIS_MEM_LIMIT:-512M}
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Start-up check: refuses, before platform-api, realtime and mail start, a
+  # setting their connection strings cannot carry (a " in POSTGRES_DB; a comma
+  # or a leading or trailing space in REDIS_PASSWORD). Compose pastes those
+  # two into the strings and cannot escape them; without the check the
+  # services start and fail to connect with errors that do not name the
+  # setting. `docker compose logs connection-settings` says which one to
+  # change. It runs once and exits; it never prints REDIS_PASSWORD.
+  # ──────────────────────────────────────────────────────────────────────
+  connection-settings:
+    image: redis:8-alpine
+    container_name: verbara-connection-settings
+    logging: *default-logging
+    network_mode: none
+    entrypoint: ["sh", "/usr/local/bin/check-connection-settings.sh"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-verbara}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    volumes:
+      - ./check-connection-settings.sh:/usr/local/bin/check-connection-settings.sh:ro
+    restart: "no"
 
   # ──────────────────────────────────────────────────────────────────────
   # Renderer microservice — QuestPDF + ScottPlot for reports/charts.
@@ -511,7 +545,8 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:5020
-      ConnectionStrings__Postgres: "Host=postgres;Database=${POSTGRES_DB:-verbara};Username=${POSTGRES_USER:-platform}"
+      ConnectionStrings__Postgres: 'Host=postgres;Database="${POSTGRES_DB:-verbara}"'
+      PGUSER: ${POSTGRES_USER:-platform}
       PGPASSWORD: ${POSTGRES_PASSWORD}
       Smtp__Host: ${SMTP_HOST:-localhost}
       Smtp__Port: ${SMTP_PORT:-587}
@@ -546,6 +581,8 @@ services:
       CsatCapture__ServiceKey: ${SERVICE_KEY:?SERVICE_KEY required (32+ chars)}
       Services__ServiceKey: ${SERVICE_KEY}
     depends_on:
+      connection-settings:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
     healthcheck:
