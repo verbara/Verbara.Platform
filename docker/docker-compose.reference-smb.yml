@@ -433,9 +433,10 @@ services:
       # firewall-restrict 5432 to a known admin IP.
       - "127.0.0.1:${PG_PORT:-5432}:5432"
     healthcheck:
-      # The container's own POSTGRES_USER and POSTGRES_DB, quoted: pasted into the shell line, a space or
-      # ; in them would split the command and leave Postgres unhealthy.
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      # The container's own POSTGRES_USER, quoted: pasted into the shell line, a space or ; in it would
+      # split the command and leave Postgres unhealthy. No -d: pg_isready reads a database name holding
+      # = as connection settings and would fail, and it needs no database to report the server ready.
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\""]
       interval: 10s
       timeout: 5s
       retries: 5

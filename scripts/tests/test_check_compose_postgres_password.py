@@ -575,6 +575,39 @@ class CheckComposePostgresPasswordTests(unittest.TestCase):
         self.assertIn("docker/.env.production.example: ConnectionStrings__Postgres has no Username and the file sets "
                       "no PGUSER", r.stdout)
 
+    def _healthcheck_stack(self, test):
+        self._vars_stack(_vars_api() + _check() + _POSTGRES_VARS
+                         + "    healthcheck:\n"
+                         + f"      test: [\"CMD-SHELL\", {test}]\n")
+
+    def test_a_health_check_reading_the_containers_own_user_passes(self):
+        self._healthcheck_stack('"pg_isready -U \\"$$POSTGRES_USER\\""')
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_fails_when_the_health_check_pastes_the_user_and_database(self):
+        # The line docker/docker-compose.reference-smb.yml carried before #681.
+        self._healthcheck_stack('"pg_isready -U ${POSTGRES_USER:-platform} -d ${POSTGRES_DB:-verbara}"')
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("postgres health check pastes '${POSTGRES_USER:-platform}' into its shell line", r.stdout)
+        self.assertIn("postgres health check pastes '${POSTGRES_DB:-verbara}' into its shell line", r.stdout)
+
+    def test_fails_when_the_health_check_hands_pg_isready_the_database_name(self):
+        for form in ('"pg_isready -U \\"$$POSTGRES_USER\\" -d \\"$$POSTGRES_DB\\""',
+                     '"pg_isready -U \\"$$POSTGRES_USER\\" --dbname=\\"$${POSTGRES_DB}\\""'):
+            with self.subTest(form=form):
+                self._healthcheck_stack(form)
+                r = self._run()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("postgres health check hands pg_isready POSTGRES_DB as its database", r.stdout)
+                self.assertNotIn("into its shell line", r.stdout)
+
+    def test_a_fixed_database_in_the_health_check_is_left_alone(self):
+        self._healthcheck_stack('"pg_isready -U loadtest -d verbara_loadtest"')
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_this_repositorys_stacks_leave_the_password_to_pgpassword(self):
         r = self._run(_REPO)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

@@ -54,14 +54,18 @@ inside its own string (`,password=`), which the Pro libraries are handed as is. 
     mounts that script from the tree and sets the script's POSTGRES_DB or REDIS_PASSWORD to the same value, with no
     variables set and with the variable set to a probe value. The script stops the stack on a `"` in POSTGRES_DB, or
     a comma or a leading or trailing space or tab in REDIS_PASSWORD, before the services start.
+The `postgres` service's `CMD-SHELL` health check pastes no variable into its shell line (a space or `;` in the
+value splits the command); it reads the container's own values as `"$$POSTGRES_USER"`. It never hands `pg_isready`
+POSTGRES_DB as its database (`-d`, `--dbname`): pg_isready reads a name holding `=` as connection settings and fails
+whatever state the server is in, and it needs no database to report that the server accepts connections.
 Each failure line names the file, the service, the setting and what to change.
 
 Exit codes:
   0  pass
   1  a stack pastes the password or user into a connection string, a service lacks or mismatches PGPASSWORD or
      PGUSER, a pasted database or Redis password is not quoted or not checked before the services start, a
-     realtime service has no Postgres connection string, or postgres does not read the env file the services
-     take PGPASSWORD from
+     realtime service has no Postgres connection string, postgres does not read the env file the services
+     take PGPASSWORD from, or postgres' health check pastes a variable or hands pg_isready POSTGRES_DB
   2  usage error, a file that cannot be read, or no Npgsql connection string found to check
 """
 import argparse
@@ -356,6 +360,39 @@ def check_pguser(rel, name, env, keys, pg_user_raw):
     return failures
 
 
+_PASTED = re.compile(r"(?<!\$)\$(?!\$)(\{[A-Za-z_][A-Za-z0-9_]*[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)")
+_DBNAME_FROM_DB = re.compile(r"(?:^|\s)(?:-d|--dbname)(?:\s+|=)[\"']?\$+\{?POSTGRES_DB\b")
+
+
+def check_postgres_healthcheck(rel, services):
+    """Returns the failure lines for a `postgres` health check that pastes a variable or hands pg_isready the database.
+
+    Pasted into the shell line, a space or ; in the value splits the command and Postgres never turns healthy. Given
+    to `pg_isready -d`, a name holding = is read as connection settings and the check fails whatever the server's
+    state; pg_isready needs no database to report that the server accepts connections.
+    """
+    postgres = services.get("postgres")
+    healthcheck = postgres.get("healthcheck") if isinstance(postgres, dict) else None
+    test = healthcheck.get("test") if isinstance(healthcheck, dict) else None
+    if not test:
+        return []
+    parts = test if isinstance(test, list) else ["CMD-SHELL", test]
+    if str(parts[0]) != "CMD-SHELL":
+        return []
+    line = " ".join(str(p) for p in parts[1:])
+    failures = []
+    for pasted in sorted(set("$" + m for m in _PASTED.findall(line))):
+        variable = pasted.lstrip("$").strip("{}").split(":")[0].split("-")[0]
+        failures.append(f"{rel}: postgres health check pastes '{pasted}' into its shell line, where a space or ; in "
+                        f"the value splits the command and Postgres never turns healthy; read the container's own "
+                        f"value as \"$${variable}\"")
+    if _DBNAME_FROM_DB.search(line):
+        failures.append(f"{rel}: postgres health check hands pg_isready POSTGRES_DB as its database, which pg_isready "
+                        f"reads as connection settings when the name holds =, so the check fails whatever the "
+                        f"server's state; drop -d (pg_isready needs no database to report the server ready)")
+    return failures
+
+
 def check_file(rel, services, compose_dir=None, root=None):
     """Returns (connection strings checked, failure lines) for one compose file."""
     failures = []
@@ -365,6 +402,7 @@ def check_file(rel, services, compose_dir=None, root=None):
     pg_user_raw = _env(postgres).get("POSTGRES_USER") if isinstance(postgres, dict) else None
     if compose_dir is not None:
         failures += check_env_file_postgres(rel, services, compose_dir, root)
+    failures += check_postgres_healthcheck(rel, services)
     for name, service in services.items():
         if not isinstance(service, dict):
             continue
