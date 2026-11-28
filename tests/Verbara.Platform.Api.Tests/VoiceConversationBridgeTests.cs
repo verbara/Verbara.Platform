@@ -540,8 +540,9 @@ public sealed class VoiceConversationBridgeTests : IDisposable
     {
         var session = MakeSession("link-h1-nomember", Tenant);
         _sessions.GetById("s-link-h1-nomember").Returns(session);
+        Conversation? noConversation = null;
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-nomember", Arg.Any<CancellationToken>())
-            .Returns((Conversation?)null);
+            .Returns(noConversation);
         using var capture = new LogRecordCapture();
         using var loggerFactory = new LoggerFactory([capture]);
         var bridge = CreateBridge(loggerFactory.CreateLogger<VoiceConversationBridge>());
@@ -566,8 +567,9 @@ public sealed class VoiceConversationBridgeTests : IDisposable
     {
         var session = MakeSession("link-h1-member-noconv", Tenant, memberInterface);
         _sessions.GetById("s-link-h1-member-noconv").Returns(session);
+        Conversation? noConversation = null;
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-member-noconv", Arg.Any<CancellationToken>())
-            .Returns((Conversation?)null);
+            .Returns(noConversation);
         using var capture = new LogRecordCapture();
         using var loggerFactory = new LoggerFactory([capture]);
         var bridge = CreateBridge(loggerFactory.CreateLogger<VoiceConversationBridge>());
