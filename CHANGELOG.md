@@ -22,6 +22,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The hangup of an answered voice call releases the capacity of the agent who holds the call.** The hangup now
+  releases the voice capacity of the Conversation's agent Owner and moves that agent to after-call work. It never
+  takes the agent the call session names last. The Owner is the agent the connect assigned, the agent who placed a
+  click-to-dial, or the agent that a supervisor takeover, reassign or transfer to an agent later made Owner. Each of
+  those reserved the unit the hangup now returns. The callback-rescue leg verdict is judged on that same agent.
+  Before, a call whose Owner a switchboard move had changed released its first member a second time, and left the
+  new Owner's unit reserved. With Verbara.Sdk 2.11.0, which names the latest member on the session, a re-queued call
+  would also have released the second member, who never reserved, and kept the first agent's unit. There is no change
+  on Sdk 2.10.1 for a call that one member answered and nobody moved. An untracked voice connection that names no
+  member is now logged at Debug instead of Warning.
 - **A drained cluster node can be changed and removed from any replica.** `PUT` and
   `DELETE /api/v1/management/cluster/nodes/{nodeId}` looked the node up only in the answering replica's in-memory
   view, which lacks a `Draining` or `Offline` node it never saw. Once that replica was gone, both calls
