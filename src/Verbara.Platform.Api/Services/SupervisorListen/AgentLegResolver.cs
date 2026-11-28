@@ -39,8 +39,10 @@ internal static class AgentLegResolver
     /// <paramref name="agentId"/> is the Conversation's agent Owner, never the member the call session names (from
     /// Sdk 2.11.0 that is the member of the latest connection). A call can carry more than one leg of the same agent:
     /// a queue rings a member again after the call came back to it. The leg that took the call is the one that was up
-    /// at <paramref name="connectedAt"/>, the session's first connection, which never moves and is the connection
-    /// that assigned the Owner. A later ring joins after it and never counts. With no
+    /// at <paramref name="connectedAt"/>, the session's first connection, which never moves; on the connect path it is
+    /// the connection that assigned the Owner. A switchboard move of the Owner (takeover, reassign, transfer) is not
+    /// tied to it, so a moved-to Owner's leg is still looked for at the first connection (tracking the handoff is step
+    /// S3 of the Sdk 2.11.0 cascade). A later ring joins after it and never counts. With no
     /// <paramref name="connectedAt"/> (a click-to-dial, which the Sdk 2.10.1 bridge never sees connect) the agent's
     /// leg is its first one.
     /// </para>

@@ -598,9 +598,11 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
             return; // untracked call — nothing to wrap up
 
         var tenantId = conversation.TenantId;
-        // The capacity unit and the after-call work belong to the Conversation's agent Owner: the agent the connect
-        // assigned and reserved for (or who placed a click-to-dial), never the member the call session names, which
-        // from Sdk 2.11.0 is the member of the latest connection. No agent Owner → nothing to release.
+        // The capacity unit and the after-call work belong to the Conversation's agent Owner, never the member the call
+        // session names (from Sdk 2.11.0 the member of the latest connection). The Owner is the agent the connect
+        // assigned (or who placed a click-to-dial), or the agent a switchboard move (takeover, reassign, transfer)
+        // later made Owner; the connect (best-effort) and the move both reserve that agent's unit, so the hangup
+        // releases the Owner's. No agent Owner → nothing to release.
         var agentId = conversation.Owner is { Kind: ConversationOwnerKind.Agent, OwnerId: { } owner } ? owner : (EntityId?)null;
         var wasActive = conversation.State == ConversationState.Active;
 
