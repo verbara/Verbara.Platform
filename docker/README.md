@@ -153,6 +153,39 @@ under sustained load the ports run out: the gateway answers 502 for tens of seco
 time, and only the access log shows it (the error log is discarded, see above). A location
 you add, or a proxy of your own in front of the services, needs the same three settings.
 
+## Stack network and the gateway's fixed address
+
+platform-api trusts `X-Forwarded-For` only from the gateway's address
+(`ForwardedHeaders__TrustedProxies__0`), so `nginx-gateway` has a fixed address in a
+network with a fixed subnet. Every other service gets an address from the network's
+`ip_range`, the upper half of the subnet, which leaves the gateway's address out: the
+gateway gets its address whatever order the services start in, and however many other
+containers join the network.
+
+| Stack | `VERBARA_NETWORK_SUBNET` | `VERBARA_NETWORK_IP_RANGE` | `VERBARA_GATEWAY_IP` |
+|-------|--------------------------|----------------------------|----------------------|
+| `docker-compose.full.yml` | `172.31.250.0/24` | `172.31.250.128/25` | `172.31.250.10` |
+| `docker-compose.production.yml` | `172.31.251.0/24` | `172.31.251.128/25` | `172.31.251.10` |
+| `docker-compose.reference-smb.yml` | `172.31.252.0/24` | `172.31.252.128/25` | `172.31.252.10` |
+| `demo/docker-compose.demo.yml` | `172.31.253.0/24` | `172.31.253.128/25` | `172.31.253.10` |
+
+The scaling overlay (`docker-compose.scale.yml`) adds `nginx-lb` at `VERBARA_LB_IP`
+(`172.31.250.11`), also below the range.
+
+If the subnet collides with a network on your host, set the variables **together**, in
+the shell or the stack's `.env`: a new `VERBARA_NETWORK_SUBNET`, a
+`VERBARA_NETWORK_IP_RANGE` inside it, and a `VERBARA_GATEWAY_IP` (and `VERBARA_LB_IP`
+with the scaling overlay) inside the subnet and outside the range. For
+`VERBARA_NETWORK_SUBNET=10.20.0.0/24`: `VERBARA_NETWORK_IP_RANGE=10.20.0.128/25`,
+`VERBARA_GATEWAY_IP=10.20.0.10`. Setting the subnet without the range does not start the
+stack: Docker refuses to create the network (`invalid ip-range ...: parent subnet ...
+doesn't contain ip-range`). If you already moved the subnet and the gateway's address, add
+`VERBARA_NETWORK_IP_RANGE` before you update. On the next `docker compose up -d`, Compose
+(v5.8.1 in our test) recreates the network with the range and the containers on it; if
+your Compose reports instead that the network must be recreated, run `docker compose down`
+(without `-v`, which would delete the volumes) and `up -d` again.
+`scripts/check-compose-network-addresses.py` keeps the shipped files this way.
+
 ## Public address of the console (`Platform__PublicBaseUrl`)
 
 Platform.Api builds the links that bring a user back to the console from configuration, never

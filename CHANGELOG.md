@@ -22,6 +22,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The gateway of every compose stack gets its fixed address whatever order the services start in.**
+  `nginx-gateway` has a fixed address in the stack's subnet, and Docker handed the other services addresses from the
+  whole subnet, so once enough other containers were on the network before the gateway (more services, `--scale`,
+  containers of your own), one of them could take that address and the gateway failed to start with "Address already
+  in use". The full, production, SMB reference and demo stacks now give the other services addresses only from the
+  upper half of the subnet (`ip_range`, set with the new `VERBARA_NETWORK_IP_RANGE`), below which the gateway and the
+  scaling overlay's `nginx-lb` keep their addresses. If you moved the subnet with `VERBARA_NETWORK_SUBNET`, also set
+  `VERBARA_NETWORK_IP_RANGE` to a range inside it before you update: without it Docker refuses to create the network.
+  `docker/README.md` documents the variables together, and a new check, `scripts/check-compose-network-addresses.py`,
+  runs in the `Invariant Gates` job and fails when a fixed address lies inside its network's range or a network with
+  a fixed address sets no range. (#706)
+
 - **A drained cluster node can be changed and removed from any replica.** `PUT` and
   `DELETE /api/v1/management/cluster/nodes/{nodeId}` looked the node up only in the answering replica's in-memory
   view, which lacks a `Draining` or `Offline` node it never saw. Once that replica was gone, both calls
