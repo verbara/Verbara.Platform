@@ -43,6 +43,58 @@ _REALTIME_ENV = textwrap.dedent("""\
           PG_REALTIME_PASSWORD: ${POSTGRES_PASSWORD:-platform_secret}
     """)
 
+# The demo stack's Postgres: every setting follows the operator's .env.
+_DEMO_POSTGRES = (
+    "  postgres:\n"
+    "    image: postgres:18-alpine\n"
+    "    environment:\n"
+    "      POSTGRES_DB: ${POSTGRES_DB:-platform}\n"
+    "      POSTGRES_USER: ${POSTGRES_USER:-platform}\n"
+    "      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-platform_demo}\n"
+)
+
+_GRAFANA_ENV = textwrap.dedent("""\
+    POSTGRES_DB: ${POSTGRES_DB:-platform}
+    POSTGRES_USER: ${POSTGRES_USER:-platform}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-platform_demo}
+    """)
+
+
+def _grafana(env=_GRAFANA_ENV, mount="./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro",
+             image="grafana/grafana:latest"):
+    return (
+        "  grafana:\n"
+        f"    image: {image}\n"
+        "    environment:\n"
+        "      GF_SECURITY_ADMIN_USER: admin\n"
+        + textwrap.indent(env, "      ")
+        + "    volumes:\n"
+        f"      - {mount}\n"
+    )
+
+
+def _datasource(database="$POSTGRES_DB", user="$POSTGRES_USER", password="$POSTGRES_PASSWORD",
+                url="postgres:5432", database_key="jsonData"):
+    top = f"    database: {database}\n" if database_key == "top" else ""
+    json_db = f"      database: {database}\n" if database_key == "jsonData" else ""
+    return (
+        "apiVersion: 1\n"
+        "datasources:\n"
+        "  - name: PostgreSQL\n"
+        "    type: postgres\n"
+        f"    url: {url}\n"
+        + top
+        + f"    user: {user}\n"
+        "    secureJsonData:\n"
+        f"      password: '{password}'\n"
+        "    jsonData:\n"
+        + json_db
+        + "      sslmode: disable\n"
+        "  - name: Prometheus\n"
+        "    type: prometheus\n"
+        "    url: http://prometheus:9090\n"
+    )
+
 
 def _asterisk(env="", extra="", config="./asterisk-config"):
     return (
@@ -406,11 +458,111 @@ class CheckAsteriskRealtimeTests(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("cannot run", r.stderr)
 
+    # ── Grafana's Postgres datasource ────────────────────────────────────────────────────────────────────────────
+
+    _DEMO = "docker/demo/docker-compose.demo.yml"
+    _DS = "docker/demo/grafana/provisioning/datasources/datasources.yml"
+
+    def _grafana_stack(self, grafana=None, datasource=None, postgres=_DEMO_POSTGRES):
+        """A passing Asterisk stack (so it alone does not decide the outcome) plus a demo stack with Grafana."""
+        self._stack(_asterisk(_REALTIME_ENV))
+        self._write(self._DEMO, "services:\n" + postgres + (_grafana() if grafana is None else grafana))
+        self._write(self._DS, _datasource() if datasource is None else datasource)
+        return self._run()
+
+    def test_grafana_passes_when_its_datasource_reads_the_stacks_postgres_settings(self):
+        r = self._grafana_stack()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(self._DEMO, r.stdout)
+        self.assertIn("Grafana", r.stdout)
+
+    def test_grafana_fails_on_the_demo_shape_with_a_literal_database_user_and_password(self):
+        ds = _datasource(database="verbara", user="platform", password="platform_demo", database_key="top")
+        r = self._grafana_stack(grafana=_grafana(env=""), datasource=ds)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"{self._DEMO} (no variables set): grafana datasource PostgreSQL ({self._DS}) reads database "
+                      "'verbara', the stack's Postgres has 'platform'", r.stdout)
+        self.assertIn("(POSTGRES_* set in .env): grafana datasource PostgreSQL", r.stdout)
+        self.assertIn("password 'platform_demo', the stack's Postgres has 'probe_password'", r.stdout)
+        self.assertIn("user 'platform', the stack's Postgres has 'probe_user'", r.stdout)
+
+    def test_grafana_fails_when_only_the_password_is_fixed_to_the_default(self):
+        r = self._grafana_stack(datasource=_datasource(password="platform_demo"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("(POSTGRES_* set in .env): grafana datasource PostgreSQL", r.stdout)
+        self.assertIn("password 'platform_demo'", r.stdout)
+        self.assertNotIn("(no variables set)", r.stdout)
+
+    def test_grafana_fails_when_the_service_does_not_pass_the_variable_the_datasource_reads(self):
+        env = _GRAFANA_ENV.replace("POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-platform_demo}\n", "")
+        r = self._grafana_stack(grafana=_grafana(env=env))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("(no variables set): grafana datasource PostgreSQL", r.stdout)
+        self.assertIn("password '', the stack's Postgres has 'platform_demo'", r.stdout)
+
+    def test_grafana_fails_when_the_service_passes_a_fixed_value(self):
+        env = _GRAFANA_ENV.replace("${POSTGRES_DB:-platform}", "platform")
+        r = self._grafana_stack(grafana=_grafana(env=env))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("(POSTGRES_* set in .env): grafana datasource PostgreSQL", r.stdout)
+        self.assertIn("database 'platform', the stack's Postgres has 'probe_db'", r.stdout)
+
+    def test_grafana_does_not_apply_compose_defaults_inside_its_provisioning_file(self):
+        # Grafana expands $VAR and ${VAR} only: ${VAR:-d} names a variable called "VAR:-d", which is unset.
+        r = self._grafana_stack(datasource=_datasource(password="${POSTGRES_PASSWORD:-platform_demo}"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("password '', the stack's Postgres has 'platform_demo'", r.stdout)
+
+    def test_grafana_reads_a_double_dollar_as_one_literal_dollar(self):
+        # compose reads the postgres service's `pa$$word` as pa$word, and so does Grafana in its own file.
+        postgres = _DEMO_POSTGRES.replace("${POSTGRES_PASSWORD:-platform_demo}", "pa$$word")
+        r = self._grafana_stack(datasource=_datasource(password="pa$$word"), postgres=postgres)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self._grafana_stack(datasource=_datasource(password="pa$word"), postgres=postgres)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("password 'pa', the stack's Postgres has 'pa$word'", r.stdout)
+
+    def test_grafana_fails_when_the_url_is_not_the_postgres_service(self):
+        r = self._grafana_stack(datasource=_datasource(url="localhost:5432"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("url 'localhost:5432', the stack's Postgres is 'postgres:5432'", r.stdout)
+
+    def test_grafana_reads_the_database_from_json_data_before_the_top_level_key(self):
+        ds = _datasource().replace("    user:", "    database: stale_name\n    user:")
+        r = self._grafana_stack(datasource=ds)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_grafana_finds_the_datasources_under_a_whole_provisioning_mount(self):
+        mount = "./grafana/provisioning:/etc/grafana/provisioning:ro"
+        ds = _datasource(password="platform_demo")
+        r = self._grafana_stack(grafana=_grafana(mount=mount), datasource=ds)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("password 'platform_demo'", r.stdout)
+
+    def test_grafana_fails_when_a_postgres_datasource_file_is_mounted_by_no_stack(self):
+        self._write("docker/observability/grafana-provisioning/datasources/datasources.yml", _datasource())
+        r = self._grafana_stack()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("docker/observability/grafana-provisioning/datasources/datasources.yml: declares a Postgres "
+                      "datasource that no compose file with a postgres service mounts into Grafana", r.stdout)
+
+    def test_grafana_without_a_postgres_datasource_is_not_checked(self):
+        ds = "apiVersion: 1\ndatasources:\n  - name: Prometheus\n    type: prometheus\n    url: http://prometheus:9090\n"
+        r = self._grafana_stack(grafana=_grafana(env=""), datasource=ds)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(self._DEMO, r.stdout)
+
+    def test_grafana_exits_2_when_a_datasource_file_is_not_yaml(self):
+        r = self._grafana_stack(datasource="datasources: [\n")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn(self._DS, r.stderr)
+
     def test_this_repositorys_stacks_point_asterisk_at_their_own_postgres(self):
         r = self._run(_REPO, rendered=False)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("docker/docker-compose.full.yml", r.stdout)
         self.assertIn("infra/k8s/helm/asterisk chart renders res_pgsql.conf", r.stdout)
+        self.assertIn("Grafana reads its own Postgres: docker/demo/docker-compose.demo.yml", r.stdout)
 
 
 if __name__ == "__main__":

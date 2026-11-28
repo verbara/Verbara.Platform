@@ -22,6 +22,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The demo's Grafana reads its dashboards from the demo's own Postgres.** Its PostgreSQL datasource named a
+  `verbara` database the demo never creates and a fixed `platform_demo` password, so its dashboards showed no data, and
+  setting your own `POSTGRES_PASSWORD` changed nothing. The datasource now reads the database, user and password from
+  Grafana's environment, which `docker/demo/docker-compose.demo.yml` sets from the same `POSTGRES_DB`, `POSTGRES_USER`
+  and `POSTGRES_PASSWORD` (and defaults) as the demo's Postgres. `scripts/check-asterisk-realtime.py` now also fails
+  in CI when a stack's Grafana Postgres datasource would read another database, user, password or host than that
+  stack's Postgres, with the defaults and with your own `.env`. (#680)
+
 - **A drained cluster node can be changed and removed from any replica.** `PUT` and
   `DELETE /api/v1/management/cluster/nodes/{nodeId}` looked the node up only in the answering replica's in-memory
   view, which lacks a `Draining` or `Offline` node it never saw. Once that replica was gone, both calls
