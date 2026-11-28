@@ -589,10 +589,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
             return; // untracked call — nothing to wrap up
 
         var tenantId = conversation.TenantId;
-        // Inbound resolves the answering agent from the queue member interface; an outbound call has no
-        // AgentInterface, so fall back to the Conversation owner (the agent who placed the call).
-        var agentId = ExtractAgentId(tenantId.Value, session.AgentInterface)
-            ?? (conversation.Owner is { Kind: ConversationOwnerKind.Agent, OwnerId: { } owner } ? owner : null);
+        // The capacity unit and the after-call work belong to the Conversation's agent Owner: the agent the connect
+        // assigned and reserved for (or who placed a click-to-dial), never the member the call session names, which
+        // from Sdk 2.11.0 is the member of the latest connection. No agent Owner → nothing to release.
+        var agentId = conversation.Owner is { Kind: ConversationOwnerKind.Agent, OwnerId: { } owner } ? owner : (EntityId?)null;
         var wasActive = conversation.State == ConversationState.Active;
 
         // Answered call → WrapUp (awaiting disposition, 3B.1); never-answered → Abandoned.
