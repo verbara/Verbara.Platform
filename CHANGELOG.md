@@ -22,6 +22,17 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The hangup of an answered voice call releases the capacity of the agent who holds the call.** The hangup now
+  releases the voice capacity of the Conversation's agent Owner and moves that agent to after-call work. It never
+  takes the agent the call session names last. The Owner is the agent the connect assigned, the agent who placed a
+  click-to-dial, or the agent that a supervisor takeover, reassign or transfer to an agent later made Owner. Each of
+  those reserved the unit the hangup now returns. The callback-rescue leg verdict is judged on that same agent.
+  Before, a call whose Owner a switchboard move had changed released its first member a second time, and left the
+  new Owner's unit reserved. With Verbara.Sdk 2.11.0, which names the latest member on the session, a re-queued call
+  would also have released the second member, who never reserved, and kept the first agent's unit. There is no change
+  on Sdk 2.10.1 for a call that one member answered and nobody moved. An untracked voice connection that names no
+  member is now logged at Debug instead of Warning.
+
 - **The gateway of every compose stack gets its fixed address whatever order the services start in.**
   `nginx-gateway` has a fixed address in the stack's subnet, and Docker handed the other services addresses from the
   whole subnet, so once enough other containers were on the network before the gateway (more services, `--scale`,
@@ -46,6 +57,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   priority tier, capacity and tags and returns the node, and `DELETE` removes an `Offline` node and answers 400 for a
   `Draining` one, as it already did for a node in the in-memory view. Any other node the in-memory view lacks still
   answers 404, as before. (#530)
+
+- **Adding a cluster node that another replica serves answers with the node, and the console reports it as
+  added.** When the answering replica does not end up serving the node, usually because a live replica already owns
+  its stored row, `POST /api/v1/management/cluster/nodes` still saves the request's AMI and routing fields and keeps
+  the node connected there as a warm standby. The call answered 202 with no body, which the admin console could not
+  read, so it showed an error and kept the dialog open although the add had worked. It still answers 202, now with
+  the node (id, state, weight, priority tier, capacity) and its `Location`, as the 201 answer for a new node already
+  did. The `state` is the stored row's. (#530)
 
 - **The production stack, the SMB reference stack and the Helm chart run the current console.** They started Web
   `v3.27.1-web`, five releases behind. The reference stack's pair moves together to API `v2.41.3` and Web
