@@ -521,6 +521,110 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         events.OfType<VoiceScreenPopEvent>().Should().BeEmpty();
     }
 
+    // ─── A connection that names no member (H1 V3, design D3) ───
+    // On Sdk 2.11.0 a connection can name no member: an untracked inbound Dial, or the return of a blind transfer to
+    // an agent. With no tracked Conversation that is expected noise, logged at Debug; with a member it is still a
+    // Warning. With a tracked Active Conversation the connect changes nothing, member or not.
+
+    private const string UntrackedNoMemberRule =
+        "a connection that names no member and has no tracked Conversation is logged at Debug, never at Warning, and changes nothing";
+    private const string MissingWithMemberRule =
+        "a connection that names a member but has no tracked Conversation is still a Warning";
+    private const string NoEffectRule =
+        "a connection on an already Active Conversation changes nothing: no reservation, no save, no screen-pop, no agent move, the Owner kept";
+
+    [Fact]
+    public async Task HandleEventAsync_ShouldLogAtDebugAndChangeNothing_WhenAnUntrackedConnectionNamesNoMember()
+    {
+        var session = MakeSession("link-h1-nomember", Tenant);
+        _sessions.GetById("s-link-h1-nomember").Returns(session);
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-nomember", Arg.Any<CancellationToken>())
+            .Returns((Conversation?)null);
+        using var capture = new LogRecordCapture();
+        using var loggerFactory = new LoggerFactory([capture]);
+        var bridge = CreateBridge(loggerFactory.CreateLogger<VoiceConversationBridge>());
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-nomember", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+
+        using var scope = new AssertionScope();
+        var records = capture.RecordsContaining("s-link-h1-nomember");
+        records.Should().ContainSingle(UntrackedNoMemberRule + ": exactly one record for the session")
+            .Which.Level.Should().Be(LogLevel.Debug, UntrackedNoMemberRule + ": the record is at Debug");
+        records.Should().NotContain(r => r.Level == LogLevel.Warning, UntrackedNoMemberRule + ": no Warning for the session");
+        await _conversations.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+        await _capacity.DidNotReceive().ReserveAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
+        await _agents.DidNotReceive().SaveAsync(Arg.Any<Agent>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleEventAsync_ShouldStillWarn_WhenAConnectionNamingAMemberHasNoConversation()
+    {
+        var session = MakeSession("link-h1-member-noconv", Tenant, AgentInterface);
+        _sessions.GetById("s-link-h1-member-noconv").Returns(session);
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-member-noconv", Arg.Any<CancellationToken>())
+            .Returns((Conversation?)null);
+        using var capture = new LogRecordCapture();
+        using var loggerFactory = new LoggerFactory([capture]);
+        var bridge = CreateBridge(loggerFactory.CreateLogger<VoiceConversationBridge>());
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-member-noconv", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+
+        using var scope = new AssertionScope();
+        var record = capture.RecordsContaining("s-link-h1-member-noconv")
+            .Should().ContainSingle(MissingWithMemberRule + ": exactly one record for the session").Which;
+        record.Level.Should().Be(LogLevel.Warning, MissingWithMemberRule);
+        record.Message.Should().Contain("no tracked Conversation found on CallConnectedEvent",
+            MissingWithMemberRule + ": it is the missing-Conversation Warning");
+        await _capacity.DidNotReceive().ReserveAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleEventAsync_ShouldChangeNothing_WhenAClickToDialRaisesAConnection()
+    {
+        var session = MakeSession("link-h1-c2d-conn", Tenant);
+        _sessions.GetById("s-link-h1-c2d-conn").Returns(session);
+        var conversation = OutboundConversation(EntityId.From(AgentGuid), voiceLinkedId: "link-h1-c2d-conn");
+        conversation.SetMetadata("direction", "outbound");
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-c2d-conn", Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        var events = CaptureEvents();
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-c2d-conn", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+
+        await AssertConnectionChangedNothingAsync(conversation, events, "a click-to-dial");
+    }
+
+    [Fact]
+    public async Task HandleEventAsync_ShouldChangeNothing_WhenABlindTransferReturnsWithoutAMember()
+    {
+        // The return of a blind transfer to an agent raises a connection that names no member (plan V3, [M14]).
+        var session = MakeSession("link-h1-bxfer", Tenant);
+        _sessions.GetById("s-link-h1-bxfer").Returns(session);
+        var conversation = VoiceConversation("link-h1-bxfer", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-bxfer", Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        var events = CaptureEvents();
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-bxfer", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+
+        await AssertConnectionChangedNothingAsync(conversation, events, "a blind transfer's return");
+    }
+
+    private async Task AssertConnectionChangedNothingAsync(Conversation conversation, List<PlatformEvent> events, string shape)
+    {
+        using var scope = new AssertionScope();
+        await _capacity.DidNotReceive().ReserveAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
+        await _conversations.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+        await _agents.DidNotReceive().SaveAsync(Arg.Any<Agent>(), Arg.Any<CancellationToken>());
+        events.OfType<VoiceScreenPopEvent>().Should().BeEmpty($"{NoEffectRule}: {shape} pops no screen");
+        conversation.State.Should().Be(ConversationState.Active, $"{NoEffectRule}: {shape} leaves the Conversation Active");
+        conversation.Owner.Should().Be(new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)),
+            $"{NoEffectRule}: {shape} keeps the Owner A");
+    }
+
     // ─── ResolveTenantFromChannelAsync (the AMI GetVar wire — the tenant-resolution linchpin) ───
 
     private void StubGetVar(string? response, string? value)

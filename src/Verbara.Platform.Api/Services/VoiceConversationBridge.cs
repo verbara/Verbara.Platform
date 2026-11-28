@@ -450,7 +450,12 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         var conversation = await _conversations.FindByVoiceLinkedIdAsync(tenantId, session.LinkedId, CancellationToken.None).ConfigureAwait(false);
         if (conversation is null)
         {
-            LogConversationMissing(evt.SessionId, nameof(CallConnectedEvent));
+            // A connection that names no member and has no tracked Conversation (an untracked inbound Dial) is
+            // expected noise, so it is Debug. One that names a member, parseable or not, is still a Warning.
+            if (string.IsNullOrEmpty(session.AgentInterface))
+                LogConnectionWithoutMemberUntracked(evt.SessionId);
+            else
+                LogConversationMissing(evt.SessionId, nameof(CallConnectedEvent));
             return;
         }
 
@@ -1085,6 +1090,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-CONV] Session {SessionId}: no tracked Conversation found on {Event} — skipping its update.")]
     private partial void LogConversationMissing(string sessionId, string @event);
+
+    [LoggerMessage(Level = LogLevel.Debug,
+        Message = "[VOICE-CONV] Session {SessionId}: a connection that names no member has no tracked Conversation — nothing to update.")]
+    private partial void LogConnectionWithoutMemberUntracked(string sessionId);
 
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-CONV] AMI GetVar TENANT_ID failed on channel {Channel}: {Reason}")]
