@@ -43,6 +43,9 @@ public sealed class VoiceConversationBridgeTests : IDisposable
     private const string Tenant = "acme";
     private const string AgentGuid = "11111111111111111111111111111111";
     private static readonly string AgentInterface = $"PJSIP/{Tenant}-agent-{AgentGuid}";
+    // A second queue member, for the calls a later member takes (Sdk 2.11.0 names the latest member on the session).
+    private const string SecondAgentGuid = "22222222222222222222222222222222";
+    private static readonly string SecondAgentInterface = $"PJSIP/{Tenant}-agent-{SecondAgentGuid}";
 
     private readonly ICallSessionManager _sessions = Substitute.For<ICallSessionManager>();
     private readonly VerbaraServerPool _serverPool =

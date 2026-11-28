@@ -262,14 +262,15 @@ public sealed class WorkFailoverWorkerTests
             EntityId agentId,
             string? originQueueId,
             int failoverAttempts = 0,
-            bool alreadyStuck = false)
+            bool alreadyStuck = false,
+            ChannelType channel = ChannelType.WebChat)
         {
             var conversation = new Conversation
             {
                 ConversationId = EntityId.New(),
                 TenantId = new TenantId(tenantId),
                 ContactId = EntityId.New(),
-                Channel = ChannelType.WebChat,
+                Channel = channel,
                 Owner = ConversationOwner.ForAgent(agentId),
                 State = ConversationState.Active,
                 CreatedAt = _clock.GetUtcNow(),
