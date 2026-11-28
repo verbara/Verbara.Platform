@@ -22,6 +22,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A drained cluster node can be changed and removed from any replica.** `PUT` and
+  `DELETE /api/v1/management/cluster/nodes/{nodeId}` looked the node up only in the answering replica's in-memory
+  view, which lacks a `Draining` or `Offline` node it never saw. Once that replica was gone, both calls
+  answered 404 for the node although `GET /nodes/{nodeId}` returned it, so it could be neither changed nor removed.
+  When the in-memory view lacks the node, both calls now read the stored node and reach it if it is `Draining` or
+  `Offline`, no live replica owns it, and the answering replica is itself in the live set: `PUT` saves the weight,
+  priority tier, capacity and tags and returns the node, and `DELETE` removes an `Offline` node and answers 400 for a
+  `Draining` one, as it already did for a node in the in-memory view. Any other node the in-memory view lacks still
+  answers 404, as before. (#530)
+
 - **The production stack, the SMB reference stack and the Helm chart run the current console.** They started Web
   `v3.27.1-web`, five releases behind. The reference stack's pair moves together to API `v2.41.3` and Web
   `v3.32.1-web` (the compose defaults and `docker/.env.reference-smb.example`): every Web release since `v3.29.0-web`
@@ -42,6 +52,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refuses to start without falls back to a default the Api refuses, or names a variable the example does not list.
   `scripts/check-scale-backplane.py` renders the full stack with the values its example leaves to fill.
   `docs/getting-started.md` shows the copy step. (#689)
+
+- **The full stack's Api and mail service sign and check CSAT email replies with the same value.** In
+  `docker/docker-compose.full.yml` the mail service read `Imap__TokenSigningSecret` from `CSAT_REPLY_TOKEN_SECRET`,
+  but the Api set no `Csat__Email__TokenSigningSecret` and signed the reply address of each survey email with a value
+  of its own. With the reply mailbox turned on (`Imap__Enabled=true`), the mail service then rejected every reply to a
+  survey email. The Api now reads `Csat__Email__TokenSigningSecret` from the same `CSAT_REPLY_TOKEN_SECRET`, with the
+  same default, and `docker/.env.full.example` lists the variable, commented. That value takes precedence over a
+  `Csat__WebChatTokenSecret` set on the Api, so a stack that matched the two services by hand through a compose
+  override sets `CSAT_REPLY_TOKEN_SECRET` instead. A new check in the `Invariant Gates`
+  job, `scripts/check-compose-csat-reply-secret.py`, fails when a compose file under `docker/` that runs both
+  services gives them different values, with or without the operator's `.env`. (#718)
+
 - **The mail service waits for the database upgrade without logging errors.** On an upgrade the mail service starts
   before the Api has applied migration `034_MailImapPollPositions.sql` (the Api waits for the mail service to be
   healthy), and until then every poll of a CSAT reply mailbox wrote `IMAP poll failed` with a full error to the mail
