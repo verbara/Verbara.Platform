@@ -156,6 +156,7 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
         private readonly NpgsqlDataSource _db;
         private readonly EmailCsatChannelAdapter _proAdapter;
         private readonly CsatReplyMailHandler _handler;
+        private readonly CsatRunnerMetrics _metrics;
 
         private Env(string connectionString)
         {
@@ -187,9 +188,9 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
                 _db,
                 clock);
 
+            _metrics = new CsatRunnerMetrics(_services.GetRequiredService<IMeterFactory>());
             _proAdapter = new EmailCsatChannelAdapter(
-                new FixedTemplateProvider(), Adapter, Signer, options,
-                new CsatRunnerMetrics(_services.GetRequiredService<IMeterFactory>()), clock);
+                new FixedTemplateProvider(), Adapter, Signer, options, _metrics, clock);
 
             var forwarder = new StoringForwarder(_services.GetRequiredService<ISurveyResponseStore>(), Forwarded, Stored);
             _handler = new CsatReplyMailHandler(Signer, new PostgresCsatEmailDispatchResolver(_db), forwarder, timeProvider: clock);
@@ -252,7 +253,7 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
         /// <summary>The customer answers the survey email: a reply to its Reply-To address, read by the mail service.</summary>
         public async Task<CsatReplyOutcome> ReplyAsync(EmailMessage survey, string rating)
         {
-            var reply = new MimeMessage();
+            using var reply = new MimeMessage();
             reply.From.Add(MailboxAddress.Parse(survey.Recipients[0].Email));
             reply.To.Add(MailboxAddress.Parse(survey.ReplyToAddress!));
             reply.Subject = "Re: " + survey.Subject;
@@ -289,7 +290,11 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
             return [.. tenants];
         }
 
-        public async ValueTask DisposeAsync() => await _services.DisposeAsync();
+        public async ValueTask DisposeAsync()
+        {
+            _metrics.Dispose();
+            await _services.DisposeAsync();
+        }
     }
 
     /// <summary>The Api's email service toward the mail service: keeps each email it is asked to send.</summary>
