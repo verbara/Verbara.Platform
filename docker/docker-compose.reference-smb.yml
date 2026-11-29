@@ -372,8 +372,9 @@ services:
     container_name: verbara-nginx-gateway
     logging: *default-logging
     # Fixed address: platform-api trusts X-Forwarded-For from exactly this one
-    # (ForwardedHeaders__TrustedProxies__0). Override VERBARA_GATEWAY_IP and
-    # VERBARA_NETWORK_SUBNET together if the subnet collides with one on your host.
+    # (ForwardedHeaders__TrustedProxies__0). It lies outside the network's ip_range, so
+    # no other service can take it. Override VERBARA_GATEWAY_IP, VERBARA_NETWORK_SUBNET
+    # and VERBARA_NETWORK_IP_RANGE together if the subnet collides with one on your host.
     networks:
       default:
         ipv4_address: ${VERBARA_GATEWAY_IP:-172.31.252.10}
@@ -622,11 +623,16 @@ services:
 
 # The project network gets a fixed subnet so nginx-gateway can have a fixed address
 # that platform-api trusts for X-Forwarded-For (see ForwardedHeaders__TrustedProxies__0).
+# The other services get their addresses from ip_range only (the upper half), so none
+# of them can take the gateway's (.10), whatever order they start in. Moving the
+# subnet? Set VERBARA_NETWORK_SUBNET, VERBARA_NETWORK_IP_RANGE and VERBARA_GATEWAY_IP
+# together (docker/README.md); scripts/check-compose-network-addresses.py keeps it so.
 networks:
   default:
     ipam:
       config:
         - subnet: ${VERBARA_NETWORK_SUBNET:-172.31.252.0/24}
+          ip_range: ${VERBARA_NETWORK_IP_RANGE:-172.31.252.128/25}
 
 volumes:
   verbara_postgres_data:

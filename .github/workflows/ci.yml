@@ -675,6 +675,12 @@ jobs:
       # two are equal, with and without the operator's .env. Found by scanning, not by a list.
       - name: One CSAT reply secret for Api and mail
         run: python3 scripts/check-compose-csat-reply-secret.py
+      # A service pinned to an address (nginx-gateway, the scaling overlay's nginx-lb) starts only while no other
+      # container holds it: in every compose file under docker/, each network with a fixed address sets an ip_range
+      # inside its subnet that leaves every fixed address out, and docker/README.md names the variables they are read
+      # from. Found by scanning, not by a list; an overlay is checked against the stack it layers on.
+      - name: Fixed addresses outside the dynamic range
+        run: python3 scripts/check-compose-network-addresses.py
       # A stack that hands its services an env file (docker-compose.production.yml: .env.production) lists in that
       # file, or its .example, every setting the services refuse to start without. The settings are read from the
       # code (the Api's production check in Program.cs, an options value the mail service hands a constructor that

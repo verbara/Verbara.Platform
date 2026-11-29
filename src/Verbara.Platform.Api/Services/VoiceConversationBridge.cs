@@ -283,9 +283,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
             return;
 
         // Lifecycle events the voice projection follows. CallStarted is the OUTBOUND hook: an agent
-        // click-to-dial (3B.2d) is NOT a queue call, so it never raises CallConnected/CallQueued — but
-        // it does raise CallStarted on the originating (agent) channel, the one moment the leg is live
-        // and carries the VERBARA_OUTBOUND_ID correlation var.
+        // click-to-dial (3B.2d) is NOT a queue call, and its CallStarted on the originating (agent) channel
+        // is the one moment that leg is live and carries the VERBARA_OUTBOUND_ID correlation var. Sdk 2.10.1
+        // raises no CallConnected for a click-to-dial; from Sdk 2.11.0 it raises one that names no member,
+        // a no-op here because the dial service created that Conversation already Active.
         var isLifecycle = evt is CallStartedEvent or CallQueuedEvent or CallConnectedEvent or CallEndedEvent;
         if (!isLifecycle)
             return;
@@ -450,14 +451,22 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         var conversation = await _conversations.FindByVoiceLinkedIdAsync(tenantId, session.LinkedId, CancellationToken.None).ConfigureAwait(false);
         if (conversation is null)
         {
-            LogConversationMissing(evt.SessionId, nameof(CallConnectedEvent));
+            // A connection that names no member and has no tracked Conversation (an untracked inbound Dial) is
+            // expected noise, so it is Debug. One that names a member, parseable or not, is still a Warning.
+            if (string.IsNullOrEmpty(session.AgentInterface))
+                LogConnectionWithoutMemberUntracked(evt.SessionId);
+            else
+                LogConversationMissing(evt.SessionId, nameof(CallConnectedEvent));
             return;
         }
 
-        // Since Sdk 2.7.0 (Verbara.Sdk#377) the SDK emits one CallConnectedEvent per queued call a
-        // member takes, but a leadership failover can re-deliver it. The Queued→Offered→Active advance
-        // is the once-per-call signal: only the FIRST delivery actually moves the state, so gating the
-        // owner-assign + persist + capacity-reserve + Busy on it keeps them idempotent.
+        // Since Sdk 2.7.0 (Verbara.Sdk#377) a CallConnectedEvent marks a connection, not a call, so a call can
+        // raise several — a re-queued call taken again, the return of a blind transfer (no member), and
+        // from Sdk 2.11.0 a member-less answer such as a click-to-dial's — and a leadership failover can
+        // re-deliver any of them. The Queued→Offered→Active advance is the once-per-call signal: only the
+        // delivery that makes the Conversation Active moves the state, so gating the owner-assign + persist
+        // + capacity-reserve + Busy on it keeps them idempotent and makes the Owner the first connection's
+        // member.
         var oldState = conversation.State;
         if (ConversationStateMachine.CanTransition(conversation.State, ConversationState.Offered))
             conversation.TransitionTo(ConversationState.Offered);
@@ -589,10 +598,12 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
             return; // untracked call — nothing to wrap up
 
         var tenantId = conversation.TenantId;
-        // Inbound resolves the answering agent from the queue member interface; an outbound call has no
-        // AgentInterface, so fall back to the Conversation owner (the agent who placed the call).
-        var agentId = ExtractAgentId(tenantId.Value, session.AgentInterface)
-            ?? (conversation.Owner is { Kind: ConversationOwnerKind.Agent, OwnerId: { } owner } ? owner : null);
+        // The capacity unit and the after-call work belong to the Conversation's agent Owner, never the member the call
+        // session names (from Sdk 2.11.0 the member of the latest connection). The Owner is the agent the connect
+        // assigned (or who placed a click-to-dial), or the agent a switchboard move (takeover, reassign, transfer)
+        // later made Owner; the connect (best-effort) and the move both reserve that agent's unit, so the hangup
+        // releases the Owner's. No agent Owner → nothing to release.
+        var agentId = conversation.Owner is { Kind: ConversationOwnerKind.Agent, OwnerId: { } owner } ? owner : (EntityId?)null;
         var wasActive = conversation.State == ConversationState.Active;
 
         // Answered call → WrapUp (awaiting disposition, 3B.1); never-answered → Abandoned.
@@ -1085,6 +1096,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-CONV] Session {SessionId}: no tracked Conversation found on {Event} — skipping its update.")]
     private partial void LogConversationMissing(string sessionId, string @event);
+
+    [LoggerMessage(Level = LogLevel.Debug,
+        Message = "[VOICE-CONV] Session {SessionId}: a connection that names no member has no tracked Conversation — nothing to update.")]
+    private partial void LogConnectionWithoutMemberUntracked(string sessionId);
 
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-CONV] AMI GetVar TENANT_ID failed on channel {Channel}: {Reason}")]
