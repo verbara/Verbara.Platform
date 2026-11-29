@@ -344,6 +344,8 @@ linearly-growing p99; the practical knee for product positioning is
 
 ### Reproducibility
 
+First set up `docker/.env` with `SERVICE_KEY` ([Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack)).
+
 ```bash
 docker compose -f docker/docker-compose.full.yml \
                -f docker/docker-compose.smb.yml up -d --wait
@@ -455,6 +457,8 @@ The experiment doesn't say "Postgres tuning is useless" — it says **"Postgres 
 Operators on smaller hardware (8 GB RAM) should NOT copy the tuning: `shared_buffers=4GB` would starve the rest of the host. See compose-file header comments for downscale guidance.
 
 ### Reproducibility
+
+First set up `docker/.env` with `SERVICE_KEY` ([Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack)).
 
 ```bash
 # Apply aggressive tuning (revert via git checkout):
@@ -568,6 +572,8 @@ NOT improve the JWT login ceiling beyond CPU multiplication — the
 Argon2id hash is the single-thread bottleneck per request.
 
 ### Reproducibility
+
+First set up `docker/.env` with `SERVICE_KEY` ([Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack)).
 
 ```bash
 docker compose -f docker/docker-compose.full.yml \

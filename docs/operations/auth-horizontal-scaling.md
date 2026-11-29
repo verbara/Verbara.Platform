@@ -260,6 +260,10 @@ For other host classes scale the absolute values proportionally; the 25 % /
 
 ## Verifying the knee post-deploy
 
+The stack reads `docker/.env`: copy `docker/.env.full.example` there and fill in `SERVICE_KEY` first
+(`openssl rand -hex 32`; see [Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack)). Compose does not start the
+stack while it is empty.
+
 ```bash
 # 1. Bring up the staging stack at 4 replicas (docker-compose override).
 ASPNETCORE_REPLICAS=4 docker compose -f docker/docker-compose.full.yml \

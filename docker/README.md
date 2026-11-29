@@ -80,7 +80,7 @@ with one of those licences an upgrade needs a current licence from Verbara.
 | `verbara-smoke-released.sh` | Post-release FUNCTIONAL smoke: composes the released (digest-pinned) images and runs one end-to-end journey (`/health/ready` binary polling + setup→login), then stops the API and requires its container to exit 0. `--local` builds the demo images instead — dev-only, does NOT verify the actually-released artifact. |
 | `verbara-quickstart.sh` | End-to-end wrapper: lookup -> verify -> generate -> pull -> up. |
 | `docker-compose.verified.yml` | Template — operators substitute their resolved digest. |
-| `docker-compose.full.yml` | Existing dev/demo full-stack compose (Asterisk + API + Web + storage). |
+| `docker-compose.full.yml` | Existing dev/demo full-stack compose (Asterisk + API + Web + storage). It reads `.env`: copy `.env.full.example` to `.env` and fill in `SERVICE_KEY` first ([Step 2 of getting-started.md](../docs/getting-started.md#step-2--start-the-full-stack)); compose does not start it while `SERVICE_KEY` is empty. |
 | `docker-compose.production.yml` | Existing production compose (no dev seeds, external storage assumed). Builds the Platform services from this tree and runs the published Web image at `PLATFORM_WEB_TAG` (the reference SMB stack's release). |
 
 ### Operator runbook

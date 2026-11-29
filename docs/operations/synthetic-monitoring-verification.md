@@ -15,7 +15,7 @@ This is the Phase E-L doc deliverable. Configuration-side work shipped earlier i
 | Alertmanager | 0.27.x | `docker/observability/alertmanager.yml` |
 | Alert rules | repo | `docs/operations/alerts.yml` (NodeDiskSpaceLow P0 added commit `8042d7d`) |
 
-All running under the `r55-obs` compose stack (`docker compose -f docker/docker-compose.full.yml up -d`).
+All running under the `r55-obs` compose stack (`docker compose -f docker/docker-compose.full.yml up -d`, with `docker/.env` holding `SERVICE_KEY` as in [Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack)).
 
 ## Probe targets (6 total)
 

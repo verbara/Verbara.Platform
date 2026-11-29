@@ -32,7 +32,8 @@ scripting (`EVAL`/`EVALSHA`).
 
 ### 1. Run Redis
 
-Use the `identity-redis` (or `cluster`) profile in `docker/docker-compose.full.yml`:
+Use the `identity-redis` (or `cluster`) profile in `docker/docker-compose.full.yml`. Like every command on that
+file, this one needs `docker/.env` with `SERVICE_KEY` set ([Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack)):
 
 ```sh
 docker compose -f docker/docker-compose.full.yml --profile identity-redis up -d redis

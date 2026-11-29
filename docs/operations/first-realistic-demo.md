@@ -10,7 +10,9 @@ confidence.
 > ~10 min).
 > **Prerequisites:** [first-deploy.md](first-deploy.md) completed; you
 > should have `MGMT_KEY`, `PLATFORM_JWT`, and `ACME_JWT` already in your
-> shell. Re-run those exports if your shell session reset.
+> shell. Re-run those exports if your shell session reset. Keep `docker/.env`
+> with the `SERVICE_KEY` of [Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack):
+> every `docker compose -f docker/docker-compose.full.yml` command below reads it.
 
 ---
 
