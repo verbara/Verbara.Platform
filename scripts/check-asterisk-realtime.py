@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Asterisk realtime database guard: every shipped stack's Asterisk reads its configuration from that stack's Postgres.
+"""Stack database guard: every shipped stack's Asterisk realtime and Grafana Postgres datasource read that stack's Postgres.
 
 Usage:
   check-asterisk-realtime.py [--root DIR]
@@ -39,12 +39,25 @@ CHECK_ASTERISK_REALTIME_HELM overrides the helm executable (tests).
 
 The interpolation is compose's: ${VAR}, ${VAR:-d}, ${VAR-d}, ${VAR:?m}, ${VAR?m}, $VAR and $$.
 
+Grafana: in the same compose files (a `postgres` service next to a service whose image is grafana/grafana), each
+datasource file Grafana provisions from a mounted directory (`/etc/grafana/provisioning` or its `datasources/`) is
+read, and every Postgres datasource in it must reach the stack's Postgres in both environments above: url
+`postgres:5432` (or `postgres`), database (`jsonData.database`, else the top-level `database`), user and
+`secureJsonData.password` (else `password`) equal to POSTGRES_DB, POSTGRES_USER and POSTGRES_PASSWORD. Grafana
+expands a provisioning value with its own environment, which is the grafana service's `environment:` after compose
+interpolation: `$VAR` and `${VAR}` take the variable's value (empty when unset; there is no `${VAR:-d}` default, so
+the default belongs in the compose file), and `$$` is a literal `$`. A value that comes from a variable is taken as
+given, so a `$` in the operator's password is not expanded again. A fixed database or password therefore passes with
+no variables set and fails once the operator sets their own. A Postgres datasource file under docker/ that no such
+stack mounts fails too, so a new one is not left unchecked.
+
 Exit codes:
   0  pass
-  1  a stack's Asterisk would read another database, user, password or host than its Postgres, or the Kubernetes
-     chart's Asterisk would not render its realtime settings from the platform's Postgres
-  2  usage error, a compose file, template or entrypoint that cannot be read, no stack found to check, no helm,
-     or a chart that does not render
+  1  a stack's Asterisk or Grafana would read another database, user, password or host than its Postgres, a
+     Postgres datasource file is mounted by no stack, or the Kubernetes chart's Asterisk would not render its
+     realtime settings from the platform's Postgres
+  2  usage error, a compose file, template, datasource file or entrypoint that cannot be read, no stack found to
+     check, no helm, or a chart that does not render
 """
 import argparse
 import glob
@@ -221,6 +234,129 @@ def check_stack(rel, services, compose_dir):
     return failures
 
 
+# ── Grafana's Postgres datasource ────────────────────────────────────────────────────────────────────────────────────
+
+_GRAFANA_PROVISIONING = "/etc/grafana/provisioning"
+_GRAFANA_POSTGRES_TYPES = {"postgres", "grafana-postgresql-datasource"}
+_GRAFANA_VAR = re.compile(r"\$(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def grafana_expand(value, env):
+    """Grafana's provisioning expansion: `$$` is a literal `$`, `$VAR` and `${VAR}` its environment's value."""
+    if value is None:
+        return None
+    parts = str(value).split("$$")
+    return "$".join(_GRAFANA_VAR.sub(lambda m: env.get(m.group(1) if m.group(1) is not None else m.group(2), ""), p)
+                    for p in parts)
+
+
+def _is_grafana(service):
+    image = str(service.get("image") or "") if isinstance(service, dict) else ""
+    return bool(re.match(r"^(?:docker\.io/)?grafana/grafana(?:-oss|-enterprise)?(?:[:@]|$)", image))
+
+
+def _datasource_files(service, compose_dir):
+    """Yields the datasource YAML files a Grafana service provisions from its bind mounts."""
+    for vol in service.get("volumes") or []:
+        if isinstance(vol, str):
+            parts = vol.split(":")
+            if len(parts) < 2:
+                continue
+            source, target = parts[0], parts[1].rstrip("/")
+        elif isinstance(vol, dict):
+            source, target = str(vol.get("source", "")), str(vol.get("target", "")).rstrip("/")
+        else:
+            continue
+        if not source.startswith((".", "/")):
+            continue  # a named volume: nothing in the tree to read
+        source = os.path.normpath(os.path.join(compose_dir, source))
+        datasources = _GRAFANA_PROVISIONING + "/datasources"
+        if target == _GRAFANA_PROVISIONING:
+            directory = os.path.join(source, "datasources")
+        elif target == datasources:
+            directory = source
+        elif target.startswith(datasources + "/") and os.path.isfile(source):
+            yield source
+            continue
+        else:
+            continue
+        for pattern in ("*.yml", "*.yaml"):
+            yield from sorted(glob.glob(os.path.join(directory, pattern)))
+
+
+def postgres_datasources(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            model = yaml.safe_load(fh)
+    except (OSError, yaml.YAMLError) as e:
+        raise InputError(f"cannot read {path}: {e}") from e
+    items = (model or {}).get("datasources") if isinstance(model, dict) else None
+    return [d for d in items or [] if isinstance(d, dict) and str(d.get("type") or "") in _GRAFANA_POSTGRES_TYPES]
+
+
+def check_grafana(rel, services, compose_dir, root):
+    """Returns (datasource files checked, failure lines) for the Grafana services of one compose file."""
+    failures = []
+    files = set()
+    pg_env = _env(services["postgres"])
+    for name, service in services.items():
+        if not _is_grafana(service):
+            continue
+        gf_env = _env(service)
+        for path in _datasource_files(service, compose_dir):
+            sources = postgres_datasources(path)
+            if not sources:
+                continue
+            files.add(path)
+            shown = os.path.relpath(path, root)
+            for env_name, env in ENVIRONMENTS:
+                try:
+                    pg_user = interpolate(pg_env.get("POSTGRES_USER"), env) or "postgres"
+                    expected = {
+                        "url": "postgres:5432",
+                        "database": interpolate(pg_env.get("POSTGRES_DB"), env) or pg_user,
+                        "user": pg_user,
+                        "password": interpolate(pg_env.get("POSTGRES_PASSWORD"), env) or "",
+                    }
+                    # What the Grafana process sees: its environment after compose interpolation.
+                    seen = {str(k): interpolate(v, env) for k, v in gf_env.items() if v is not None}
+                except Refused:
+                    continue
+                for ds in sources:
+                    json_data = ds.get("jsonData") if isinstance(ds.get("jsonData"), dict) else {}
+                    secure = ds.get("secureJsonData") if isinstance(ds.get("secureJsonData"), dict) else {}
+                    url = grafana_expand(ds.get("url"), seen) or ""
+                    effective = {
+                        "url": url if ":" in url else url + ":5432",
+                        "database": grafana_expand(json_data.get("database") or ds.get("database"), seen) or "",
+                        "user": grafana_expand(ds.get("user"), seen) or "",
+                        "password": grafana_expand(secure.get("password", ds.get("password")), seen) or "",
+                    }
+                    for key, want in expected.items():
+                        if effective[key] != want:
+                            what = "is" if key == "url" else "has"
+                            failures.append(
+                                f"{rel} ({env_name}): {name} datasource {ds.get('name')} ({shown}) reads {key} "
+                                f"'{effective[key]}', the stack's Postgres {what} '{want}'; read it from the "
+                                f"environment ($POSTGRES_* in the datasource, set on {name} from the postgres "
+                                f"service's values and defaults)")
+    return files, failures
+
+
+def unmounted_datasources(root, mounted):
+    """Returns the failure lines for Postgres datasource files under docker/ that no checked stack mounts."""
+    failures = []
+    paths = set()
+    for pattern in ("*.yml", "*.yaml"):
+        paths.update(glob.glob(os.path.join(root, "docker", "**", "datasources", pattern), recursive=True))
+    for path in sorted(paths):
+        if path in mounted or not postgres_datasources(path):
+            continue
+        failures.append(f"{os.path.relpath(path, root)}: declares a Postgres datasource that no compose file with a "
+                        f"postgres service mounts into Grafana, so this check cannot compare it with a Postgres")
+    return failures
+
+
 # ── Kubernetes (Helm) ────────────────────────────────────────────────────────────────────────────────────────────────
 
 _ENTRYPOINT = os.path.join("docker", "entrypoint-asterisk.sh")
@@ -387,6 +523,8 @@ def main(argv=None):
     root = os.path.abspath(args.root)
     failures = []
     checked = []
+    grafana = []
+    mounted = set()
     try:
         files = sorted(glob.glob(os.path.join(root, "docker", "**", "*.yml"), recursive=True))
         for path in files:
@@ -394,10 +532,16 @@ def main(argv=None):
             rel = os.path.relpath(path, root)
             if not isinstance(services.get("postgres"), dict):
                 continue
+            files_seen, found = check_grafana(rel, services, os.path.dirname(path), root)
+            if files_seen:
+                grafana.append(rel)
+                mounted |= files_seen
+            failures += found
             if not any(_is_asterisk(s) for s in services.values()):
                 continue
             checked.append(rel)
             failures += check_stack(rel, services, os.path.dirname(path))
+        failures += unmounted_datasources(root, mounted)
         names = entrypoint_reads(root)
         ast_where, ast_docs = _rendered(root, _ASTERISK_CHART, args.rendered_asterisk)
         plat_where, plat_docs = _rendered(root, _PLATFORM_CHART, args.rendered_platform)
@@ -414,7 +558,8 @@ def main(argv=None):
     if failures:
         return _EXIT_FAIL
     print(f"check-asterisk-realtime: {len(checked)} stack(s) point Asterisk at their own Postgres: "
-          + ", ".join(checked) + f"; the {_ASTERISK_CHART} chart renders res_pgsql.conf from the platform's Postgres")
+          + ", ".join(checked) + f"; the {_ASTERISK_CHART} chart renders res_pgsql.conf from the platform's Postgres"
+          + (f"; {len(grafana)} stack(s)' Grafana reads its own Postgres: " + ", ".join(grafana) if grafana else ""))
     return 0
 
 

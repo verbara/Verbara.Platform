@@ -5,11 +5,15 @@ datasources:
     type: postgres
     access: proxy
     url: postgres:5432
-    database: verbara
-    user: platform
+    # Grafana expands $VAR from its own environment, which the grafana service sets from the
+    # stack's POSTGRES_* (docker-compose.demo.yml), so an operator's own .env reaches this
+    # datasource too. A value taken from a variable is used as given, so a $ in the password
+    # stays a $. scripts/check-asterisk-realtime.py keeps these equal to the postgres service's.
+    user: $POSTGRES_USER
     secureJsonData:
-      password: platform_demo
+      password: $POSTGRES_PASSWORD
     jsonData:
+      database: $POSTGRES_DB
       sslmode: disable
       maxOpenConns: 5
       maxIdleConns: 2
