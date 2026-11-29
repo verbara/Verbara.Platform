@@ -16,6 +16,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Verbara.Platform.Mail.Tests" />
+    <!-- #724: the Api tests answer an Api-sent survey through this service's reply path. -->
+    <InternalsVisibleTo Include="Verbara.Platform.Api.Tests" />
   </ItemGroup>
 
   <ItemGroup>

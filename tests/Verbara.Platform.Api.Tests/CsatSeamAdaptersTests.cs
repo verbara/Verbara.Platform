@@ -49,14 +49,20 @@ public sealed class CsatSeamAdaptersTests
     // ─── 5b.2 CsatEmailDispatcherAdapter ─────────────────────────────────────────
 
     [Fact]
-    public async Task SendAsync_ShouldMapReplyToOntoEmailMessage_WhenDispatchingCsatEmail()
+    public async Task SendAsync_ShouldThrowWithoutSending_WhenEmailDataSourceUnavailable()
     {
+        // Guard-first (#724): with no NpgsqlDataSource the adapter cannot record the pending-dispatch row the mail
+        // service resolves a reply through, so it refuses to send a survey whose reply could never be recorded. The
+        // mapping onto EmailMessage and the row are covered against Postgres by CsatEmailReplyRecordedLiveDbTests.
         var emailService = Substitute.For<IEmailService>();
-        EmailMessage? captured = null;
-        await emailService.SendAsync(
-            Arg.Do<EmailMessage>(m => captured = m), Arg.Any<CancellationToken>());
-
-        var adapter = new CsatEmailDispatcherAdapter(emailService);
+        var adapter = new CsatEmailDispatcherAdapter(
+            emailService,
+            Substitute.For<Verbara.Sdk.Pro.CsatRunner.Tokens.ICsatReplyTokenSigner>(),
+            Substitute.For<IConversationStore>(),
+            Substitute.For<IQueueStore>(),
+            Substitute.For<ISurveyStore>(),
+            TimeSpan.FromDays(7),
+            dataSource: null);
         var request = new CsatEmailRequest
         {
             TenantId = "ten-42",
@@ -66,15 +72,9 @@ public sealed class CsatSeamAdaptersTests
             ReplyToAddress = "csat+tok123@csat.verbara.local",
         };
 
-        await adapter.SendAsync(request, CancellationToken.None);
-
-        await emailService.Received(1).SendAsync(Arg.Any<EmailMessage>(), Arg.Any<CancellationToken>());
-        Assert.NotNull(captured);
-        Assert.Equal("csat+tok123@csat.verbara.local", captured!.ReplyToAddress);
-        Assert.Equal("How did we do?", captured.Subject);
-        Assert.Equal("Rate 1-5", captured.TextBody);
-        Assert.Single(captured.Recipients);
-        Assert.Equal("customer@example.com", captured.Recipients[0].Email);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await adapter.SendAsync(request, CancellationToken.None));
+        await emailService.DidNotReceive().SendAsync(Arg.Any<EmailMessage>(), Arg.Any<CancellationToken>());
     }
 
     // ─── 5b.3 CsatSmsDispatcherAdapter ───────────────────────────────────────────

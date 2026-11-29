@@ -554,9 +554,19 @@ builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatTemplate
 builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatConversationSignal,
     Verbara.Platform.Api.Services.CsatConversationSignalAdapter>();
 
-// 5b.2 — email: bridges to IEmailService.SendAsync; Reply-To rides EmailMessage.ReplyToAddress.
-builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatEmailDispatcher,
-    Verbara.Platform.Api.Services.CsatEmailDispatcherAdapter>();
+// 5b.2 — email: bridges to IEmailService.SendAsync; Reply-To rides EmailMessage.ReplyToAddress. Also writes the
+// csat_pending_dispatches row the mail service resolves a reply's token through (#724); NpgsqlDataSource is optional
+// as for SMS. The token signer and TTL are the ones AddProCsatRunner (below) registers from WithEmail.
+builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatEmailDispatcher>(sp =>
+    new Verbara.Platform.Api.Services.CsatEmailDispatcherAdapter(
+        sp.GetRequiredService<Verbara.Platform.Core.Email.IEmailService>(),
+        sp.GetRequiredService<Verbara.Sdk.Pro.CsatRunner.Tokens.ICsatReplyTokenSigner>(),
+        sp.GetRequiredService<Verbara.Platform.Conversations.IConversationStore>(),
+        sp.GetRequiredService<Verbara.Platform.Queues.IQueueStore>(),
+        sp.GetRequiredService<Verbara.Platform.Surveys.ISurveyStore>(),
+        sp.GetRequiredService<Verbara.Sdk.Pro.CsatRunner.Options.CsatRunnerOptions>().Email.TokenTtl,
+        sp.GetService<NpgsqlDataSource>(),
+        sp.GetService<TimeProvider>()));
 
 // 5b.3 — sms: bridges to ISmsProvider.SendAsync + writes the csat_pending_dispatches row the
 // Phase-D CsatSmsCorrelator consumes. ISmsProvider (Twilio) + NpgsqlDataSource are resolved

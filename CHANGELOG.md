@@ -22,6 +22,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A customer's reply to a CSAT survey sent by email is recorded as a rating.** The Api now keeps a record of each
+  CSAT survey email it sends, with the conversation, survey and queue the reply belongs to, and the mail service finds
+  it from the reply address. Before, the reply was read but matched no survey, and no rating was stored. A survey is
+  not sent while the tenant has no active CSAT survey, no queue owns the conversation, or the Api has no PostgreSQL
+  database, since a reply to it could not be recorded; nor when its record cannot be written. Each survey email gets
+  its own record, so two surveys to the same address are answered separately; one conversation's survey still keeps
+  its first rating. (#724)
+
 - **The hangup of an answered voice call releases the capacity of the agent who holds the call.** The hangup now
   releases the voice capacity of the Conversation's agent Owner and moves that agent to after-call work. It never
   takes the agent the call session names last. The Owner is the agent the connect assigned, the agent who placed a
