@@ -33,7 +33,10 @@ services:
     # non-empty map silently drops the key instead of replacing it — `!reset`
     # is for clearing a field to empty/null, `!override` is for "replace
     # wholesale with this value").
+    # connection-settings stays: the demo compose's platform-api waits for it before it starts (#681).
     depends_on: !override
+      connection-settings:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
