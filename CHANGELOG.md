@@ -31,7 +31,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   new Owner's unit reserved. With Verbara.Sdk 2.11.0, which names the latest member on the session, a re-queued call
   would also have released the second member, who never reserved, and kept the first agent's unit. There is no change
   on Sdk 2.10.1 for a call that one member answered and nobody moved. An untracked voice connection that names no
-  member is now logged at Debug instead of Warning.
+  member is now logged at Debug instead of Warning. (#731)
 
 - **The gateway of every compose stack gets its fixed address whatever order the services start in.**
   `nginx-gateway` has a fixed address in the stack's subnet, and Docker handed the other services addresses from the
@@ -293,7 +293,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   skills and overflow are Platform's own (`Verbara.Platform.Routing.Inbound`). Its `PackageReference` and its
   `2.33.0-pro` pin are gone, so the Native AOT image carries one Pro package fewer; no other package leaves the
   restored graph, and no behavior or endpoint changes. The ADR-0023 guard that keeps the package out of the non-AOT
-  microservices stays as it is.
+  microservices stays as it is. (#669)
 
 ## [2.41.3] - 2026-11-25
 
