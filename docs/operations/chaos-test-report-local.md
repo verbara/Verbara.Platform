@@ -100,6 +100,10 @@ disruptions test long-running aggregations).
 
 ## Repro
 
+The stack reads `docker/.env`: copy `docker/.env.full.example` there and fill in `SERVICE_KEY` first
+(`openssl rand -hex 32`; see [Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack)). Compose does not start the
+stack while it is empty.
+
 ```bash
 # Pre-flight — install Pumba once:
 curl -sL https://github.com/alexei-led/pumba/releases/download/0.10.0/pumba_linux_amd64 \

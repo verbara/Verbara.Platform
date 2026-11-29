@@ -26,6 +26,8 @@ dotnet run
 
 # 5. Or run the full stack via docker-compose
 cd docker
+cp .env.full.example .env
+# edit .env: SERVICE_KEY=<the output of openssl rand -hex 32>
 docker compose -f docker-compose.full.yml up
 ```
 

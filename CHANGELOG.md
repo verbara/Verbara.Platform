@@ -286,6 +286,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Both images now default to `v2.41.3` by tag and manifest-list digest (the digests of the `v2.41.3` GitHub Release
   and the release ledger, which agree), `appVersion` is `2.41.3` and the chart version is `0.2.13`. The chart needs no
   other setting for this release. (#468)
+- **The guides that start the full stack set up its `docker/.env` first.** Since #689 compose does not start
+  `docker/docker-compose.full.yml` until `docker/.env` holds `SERVICE_KEY`, and only `docs/getting-started.md` showed
+  that step. `CONTRIBUTING.md`, `docker/README.md` and the operations guides that start or drive that stack
+  (`first-deploy.md`, `first-realistic-demo.md`, `auth-horizontal-scaling.md`, `chaos-test-report-local.md`,
+  `identity-redis.md`, `load-test-baseline.md`, `resilience-runbook.md`, `synthetic-monitoring-verification.md`) now
+  say to copy `docker/.env.full.example` to `docker/.env` and fill in `SERVICE_KEY`, or link to that step. Every
+  compose command on that file reads it, `logs`, `exec` and `down` included. Documentation only. (#726)
 
 ### Dependencies
 

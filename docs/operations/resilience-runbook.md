@@ -153,7 +153,8 @@ Panels included:
 
 ## Testing against Asterisk 23 Standard
 
-The `docker/Dockerfile.asterisk` image accepts an `ASTERISK_VERSION` build arg (default `22`). To build and run with Asterisk 23 Standard instead of 22 LTS:
+The `docker/Dockerfile.asterisk` image accepts an `ASTERISK_VERSION` build arg (default `22`). To build and run with Asterisk 23 Standard instead of 22 LTS. Both commands read
+`docker/.env`, which needs `SERVICE_KEY` set first ([Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack)):
 
 ```bash
 # Build only
