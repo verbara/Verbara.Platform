@@ -11,7 +11,9 @@ the end of this guide you will have:
 > **Reading + execution time:** ~30 minutes.
 > **Prerequisites:** Step 1–5 of [getting-started.md](../getting-started.md)
 > completed; you have a `MGMT_KEY` in your shell environment from the
-> setup wizard.
+> setup wizard. Keep `docker/.env` with the `SERVICE_KEY` of
+> [Step 2](../getting-started.md#step-2--start-the-full-stack): every
+> `docker compose -f docker/docker-compose.full.yml` command below reads it.
 
 ---
 
