@@ -51,7 +51,7 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
     {
         await using var env = await Env.CreateAsync(_postgres);
         var surveyId = await env.SeedCsatSurveyAsync("ten-a");
-        var conversationId = EntityId.New().Value;
+        var conversationId = await env.SeedQueueConversationAsync("ten-a", "Billing");
 
         var sent = await env.SendSurveyAsync("ten-a", conversationId, surveyId, "customer@lab.test");
 
@@ -66,9 +66,39 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
         first.Should().Be(CsatReplyOutcome.Captured, "the reply's token resolves to the dispatch the Api recorded");
         second.Should().Be(CsatReplyOutcome.Captured, "the same reply read again still correlates");
         env.Forwarded.Should().HaveCount(2);
-        env.Forwarded[0].Should().Be(new CsatEmailDispatch("ten-a", surveyId, string.Empty, conversationId));
+        env.Forwarded[0].Should().Be(
+            new CsatEmailDispatch("ten-a", surveyId, "Billing", conversationId),
+            "the rating is recorded against the queue that owned the conversation");
         env.Stored.Should().Equal([true, false], "one email survey dispatch yields one rating (#697)");
         (await env.RatingsAsync("ten-a", conversationId)).Should().Equal([5]);
+    }
+
+    [Fact]
+    public async Task SendAsync_ShouldRecordOneDispatch_WhenTheSameSurveyEmailIsSentTwice()
+    {
+        await using var env = await Env.CreateAsync(_postgres);
+        var surveyId = await env.SeedCsatSurveyAsync("ten-a");
+        var conversationId = EntityId.New().Value;
+        var token = env.Signer.Sign("ten-a", conversationId, EntityId.New().Value, Now);
+        var request = new CsatEmailRequest
+        {
+            TenantId = "ten-a",
+            RecipientAddress = "customer@lab.test",
+            Subject = "How did we do?",
+            Body = "Reply with a number from 1 to 5.",
+            ReplyToAddress = $"csat+{token}@{ReplyDomain}",
+        };
+
+        await env.Adapter.SendAsync(request, CancellationToken.None);
+        var again = async () => await env.Adapter.SendAsync(request, CancellationToken.None);
+
+        await again.Should().NotThrowAsync("a repeated send of the same survey email is not an error");
+        using var scope = new AssertionScope();
+        env.Outbox.Should().HaveCount(2);
+        (await env.DispatchCountAsync()).Should().Be(1, "both sends carry the same reply address, so one row resolves it");
+        (await env.ReplyAsync(env.Outbox[^1], "4")).Should().Be(CsatReplyOutcome.Captured);
+        env.Forwarded.Should().Equal(new CsatEmailDispatch("ten-a", surveyId, string.Empty, conversationId));
+        (await env.RatingsAsync("ten-a", conversationId)).Should().Equal([4]);
     }
 
     [Fact]
@@ -231,6 +261,26 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
             };
             await _services.GetRequiredService<ISurveyStore>().SaveAsync(survey, CancellationToken.None);
             return survey.SurveyId.Value;
+        }
+
+        /// <summary>Seeds a closed email conversation owned by a new queue of that name and returns the conversation's id.</summary>
+        public async Task<string> SeedQueueConversationAsync(string tenant, string queueName)
+        {
+            var tenantId = new TenantId(tenant);
+            var queue = new Queue { QueueId = EntityId.New(), TenantId = tenantId, Name = queueName, CreatedAt = Now };
+            await _services.GetRequiredService<IQueueStore>().SaveAsync(queue, CancellationToken.None);
+            var conversation = new Conversation
+            {
+                ConversationId = EntityId.New(),
+                TenantId = tenantId,
+                ContactId = EntityId.New(),
+                Channel = ChannelType.Email,
+                Owner = new ConversationOwner(ConversationOwnerKind.Queue, queue.QueueId),
+                State = ConversationState.Closed,
+                CreatedAt = Now,
+            };
+            await _services.GetRequiredService<IConversationStore>().SaveAsync(conversation, CancellationToken.None);
+            return conversation.ConversationId.Value;
         }
 
         /// <summary>Sends one survey through Pro's email adapter (the orchestrator's call) and returns the email that went out.</summary>
