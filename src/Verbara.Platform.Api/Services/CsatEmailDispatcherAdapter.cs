@@ -36,7 +36,9 @@ namespace Verbara.Platform.Api.Services;
 /// endpoint needs and the token does not (#724). The token is verified here with the same signer Pro signed it
 /// with, so the row's conversation is the one the token binds and its tenant MUST be the request's: a token of
 /// another tenant is refused before anything is written or sent. The survey and queue are resolved the way
-/// <see cref="CsatSmsDispatcherAdapter"/> does (conversation → queue, the tenant's active CSAT survey).
+/// <see cref="CsatSmsDispatcherAdapter"/> does (conversation → queue, the tenant's active CSAT survey); without an
+/// active CSAT survey or a queue owning the conversation the capture endpoint could not record a reply, so the email
+/// is refused the same way.
 /// </para>
 /// <para>
 /// The row is written before the email is sent, so every survey that went out has a row, also when the send is
@@ -116,6 +118,9 @@ internal sealed partial class CsatEmailDispatcherAdapter : ICsatEmailDispatcher
         if (surveyId is null)
             throw new InvalidOperationException(
                 $"CSAT email for tenant '{request.TenantId}' has no active CSAT survey to record a reply against.");
+        if (string.IsNullOrWhiteSpace(queueName))
+            throw new InvalidOperationException(
+                $"CSAT email for tenant '{request.TenantId}' has no queue owning its conversation to record a reply against.");
 
         var dispatchId = string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
@@ -132,7 +137,7 @@ internal sealed partial class CsatEmailDispatcherAdapter : ICsatEmailDispatcher
                 p.Add(new NpgsqlParameter("TenantId", request.TenantId));
                 p.Add(new NpgsqlParameter("Correlator", token));
                 p.Add(new NpgsqlParameter("SurveyId", surveyId));
-                p.Add(new NpgsqlParameter("QueueName", NpgsqlDbType.Text) { Value = (object?)queueName ?? DBNull.Value });
+                p.Add(new NpgsqlParameter("QueueName", NpgsqlDbType.Text) { Value = queueName });
                 p.Add(new NpgsqlParameter("ConversationId", NpgsqlDbType.Text) { Value = bound.ConversationId });
                 p.Add(new NpgsqlParameter("SentAt", NpgsqlDbType.TimestampTz) { Value = now });
                 p.Add(new NpgsqlParameter("ExpiresAt", NpgsqlDbType.TimestampTz) { Value = bound.IssuedAt + _tokenTtl });
@@ -151,7 +156,8 @@ internal sealed partial class CsatEmailDispatcherAdapter : ICsatEmailDispatcher
     }
 
     // survey_id is NOT NULL and the capture endpoint accepts only an entity id there, so with no active CSAT survey
-    // the email is not sent (the conversation-end source only signals a tenant that has one).
+    // the email is not sent (the conversation-end source only signals a tenant that has one). The endpoint also
+    // refuses a blank queue name, so a conversation no queue owns (any more) is not surveyed either.
     private async Task<(string? SurveyId, string? QueueName)> ResolveSurveyAndQueueAsync(
         TenantId tenant, string conversationId, CancellationToken ct)
     {
