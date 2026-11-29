@@ -24,6 +24,18 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Refuses, before platform-api and realtime start, a POSTGRES_DB their connection strings cannot carry
+  # (a "; the name sits in double quotes there). Runs once and exits; see ../check-connection-settings.sh.
+  connection-settings:
+    image: redis:8-alpine
+    network_mode: none
+    entrypoint: ["sh", "/usr/local/bin/check-connection-settings.sh"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-platform}
+    volumes:
+      - ../check-connection-settings.sh:/usr/local/bin/check-connection-settings.sh:ro
+    restart: "no"
+
   asterisk:
     build:
       context: ..
@@ -99,10 +111,10 @@ services:
       # / OSS mode → Pro endpoints return HTTP 402 + ProblemDetails, free
       # endpoints unaffected. Set Licensing__LicenseFilePath to /etc/verbara/license.lic
       # + mount the .lic via secret to unlock Pro features.
-      ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
-      ConnectionStrings__Cluster: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
-      ConnectionStrings__Analytics: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
-      ConnectionStrings__Dialer: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
+      ConnectionStrings__Postgres: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
+      ConnectionStrings__Cluster: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
+      ConnectionStrings__Analytics: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
+      ConnectionStrings__Dialer: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
       # Npgsql reads the password from PGPASSWORD when the connection string has none. Pasted into
       # Password=, a ; quote or space in POSTGRES_PASSWORD would break the string; compose sets PGPASSWORD
       # as given. scripts/check-compose-postgres-password.py keeps every stack this way.
@@ -124,6 +136,8 @@ services:
       # address, and the per-visitor limits (WebChat) become one shared bucket.
       ForwardedHeaders__TrustedProxies__0: ${VERBARA_GATEWAY_IP:-172.31.253.10}/32
     depends_on:
+      connection-settings:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -150,7 +164,7 @@ services:
       # "ConnectionStrings:Cluster (or :Postgres fallback) is required for leader election" and the
       # container crash-loops. Same database platform-api uses; the password comes from PGPASSWORD,
       # as on platform-api above.
-      ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB:-platform};Username=platform
+      ConnectionStrings__Postgres: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
       PGPASSWORD: ${POSTGRES_PASSWORD:-platform_demo}
       ConnectionStrings__Redis: redis:6379
       ConnectionStrings__IdentityRedis: redis:6379
@@ -158,6 +172,8 @@ services:
       Services__PlatformApi__BaseUrl: http://platform-api:5000
       Asterisk__ClusterNodeId: realtime-demo
     depends_on:
+      connection-settings:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       platform-api:
@@ -187,8 +203,9 @@ services:
   nginx-gateway:
     image: nginx:1.27-alpine
     # Fixed address: platform-api trusts X-Forwarded-For from exactly this one
-    # (ForwardedHeaders__TrustedProxies__0). Override VERBARA_GATEWAY_IP and
-    # VERBARA_NETWORK_SUBNET together if the subnet collides with one on your host.
+    # (ForwardedHeaders__TrustedProxies__0). It lies outside the network's ip_range, so
+    # no other service can take it. Override VERBARA_GATEWAY_IP, VERBARA_NETWORK_SUBNET
+    # and VERBARA_NETWORK_IP_RANGE together if the subnet collides with one on your host.
     networks:
       default:
         ipv4_address: ${VERBARA_GATEWAY_IP:-172.31.253.10}
@@ -250,11 +267,16 @@ services:
 
 # The project network gets a fixed subnet so nginx-gateway can have a fixed address
 # that platform-api trusts for X-Forwarded-For (see ForwardedHeaders__TrustedProxies__0).
+# The other services get their addresses from ip_range only (the upper half), so none
+# of them can take the gateway's (.10), whatever order they start in. Moving the
+# subnet? Set VERBARA_NETWORK_SUBNET, VERBARA_NETWORK_IP_RANGE and VERBARA_GATEWAY_IP
+# together (docker/README.md); scripts/check-compose-network-addresses.py keeps it so.
 networks:
   default:
     ipam:
       config:
         - subnet: ${VERBARA_NETWORK_SUBNET:-172.31.253.0/24}
+          ip_range: ${VERBARA_NETWORK_IP_RANGE:-172.31.253.128/25}
 
 volumes:
   pgdata:

@@ -22,6 +22,51 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The hangup of an answered voice call releases the capacity of the agent who holds the call.** The hangup now
+  releases the voice capacity of the Conversation's agent Owner and moves that agent to after-call work. It never
+  takes the agent the call session names last. The Owner is the agent the connect assigned, the agent who placed a
+  click-to-dial, or the agent that a supervisor takeover, reassign or transfer to an agent later made Owner. Each of
+  those reserved the unit the hangup now returns. The callback-rescue leg verdict is judged on that same agent.
+  Before, a call whose Owner a switchboard move had changed released its first member a second time, and left the
+  new Owner's unit reserved. With Verbara.Sdk 2.11.0, which names the latest member on the session, a re-queued call
+  would also have released the second member, who never reserved, and kept the first agent's unit. There is no change
+  on Sdk 2.10.1 for a call that one member answered and nobody moved. An untracked voice connection that names no
+  member is now logged at Debug instead of Warning.
+
+- **The gateway of every compose stack gets its fixed address whatever order the services start in.**
+  `nginx-gateway` has a fixed address in the stack's subnet, and Docker handed the other services addresses from the
+  whole subnet, so once enough other containers were on the network before the gateway (more services, `--scale`,
+  containers of your own), one of them could take that address and the gateway failed to start with "Address already
+  in use". The full, production, SMB reference and demo stacks now give the other services addresses only from the
+  upper half of the subnet (`ip_range`, set with the new `VERBARA_NETWORK_IP_RANGE`), below which the gateway and the
+  scaling overlay's `nginx-lb` keep their addresses; that range holds 126 containers. If you moved the subnet with
+  `VERBARA_NETWORK_SUBNET`, also set `VERBARA_NETWORK_IP_RANGE` to a range inside it before you update: without it
+  Docker refuses to create the network. The update recreates the stack's network, which Docker does only once no
+  container from outside the stack is attached: take those off first (the observability stack, or containers of your
+  own), then update, then bring them back, or the update stops the gateway and leaves it stopped. `docker/README.md`
+  documents the variables together and the update steps, and a new check, `scripts/check-compose-network-addresses.py`,
+  runs in the `Invariant Gates` job and fails when a fixed address lies inside its network's range or a network with
+  a fixed address sets no range. (#706)
+
+- **The SMB reference stack connects with a Postgres user and database name that hold a `;`, a quote, a `=` or a
+  space, and names a Redis password it cannot use.** `docker/docker-compose.reference-smb.yml` pasted `POSTGRES_USER` and `POSTGRES_DB` into the Api's, realtime's
+  and mail's connection strings, so a `;`, a leading quote or a leading or trailing space in them kept those services
+  from connecting, and `postgres`' health check split such a name in its shell line, so the stack never started. The
+  user now reaches the services as `PGUSER`, the database name sits in double quotes in the strings, and the health
+  check reads the container's own user and no longer hands `pg_isready` the database name, which it read as
+  connection settings when the name held a `=`. Two values still go inside a connection string, and a new one-shot
+  `connection-settings` service now stops the stack before the Api, realtime and mail start, with a message that
+  names the setting, when it cannot be carried: a `"` in `POSTGRES_DB`, or a comma or a leading or trailing space or
+  tab in `REDIS_PASSWORD` (a comma used to end the password early and start another option). The demo stack quotes
+  its database name the same way and runs the same check. An existing `.env.reference-smb` needs no change; one
+  whose `POSTGRES_DB` or `REDIS_PASSWORD` holds such a character now stops at `connection-settings`
+  (`docker compose logs connection-settings` says which one to change; Postgres creates the database from
+  `POSTGRES_DB` only on the first start, with an empty data volume). `scripts/check-compose-postgres-password.py`
+  now also fails in CI when a stack pastes the Postgres user into a connection string, a string without one has no
+  `PGUSER` equal to the stack's Postgres user, or a pasted database name or Redis password is unquoted or not checked
+  before the services start, or when `postgres`' health check pastes a value into its shell line or hands
+  `pg_isready` the database name. The demo stack's smoke run waits for the same check. (#681)
+
 - **The demo's Grafana reads its dashboards from the demo's own Postgres.** Its PostgreSQL datasource named a
   `verbara` database the demo never creates and a fixed `platform_demo` password, so its dashboards showed no data, and
   setting your own `POSTGRES_PASSWORD` changed nothing. The datasource now reads the database, user and password from
@@ -39,6 +84,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   priority tier, capacity and tags and returns the node, and `DELETE` removes an `Offline` node and answers 400 for a
   `Draining` one, as it already did for a node in the in-memory view. Any other node the in-memory view lacks still
   answers 404, as before. (#530)
+
+- **Adding a cluster node that another replica serves answers with the node, and the console reports it as
+  added.** When the answering replica does not end up serving the node, usually because a live replica already owns
+  its stored row, `POST /api/v1/management/cluster/nodes` still saves the request's AMI and routing fields and keeps
+  the node connected there as a warm standby. The call answered 202 with no body, which the admin console could not
+  read, so it showed an error and kept the dialog open although the add had worked. It still answers 202, now with
+  the node (id, state, weight, priority tier, capacity) and its `Location`, as the 201 answer for a new node already
+  did. The `state` is the stored row's. (#530)
 
 - **The production stack, the SMB reference stack and the Helm chart run the current console.** They started Web
   `v3.27.1-web`, five releases behind. The reference stack's pair moves together to API `v2.41.3` and Web

@@ -132,13 +132,15 @@ internal static class ManagementClusterEndpoints
             Tags = body.Tags,
         };
 
-        await manager.AddNodeAsync(body.NodeId, nodeOptions, ct);
+        var added = await manager.AddNodeAsync(body.NodeId, nodeOptions, ct);
 
+        // A node this replica does not serve (usually one a live peer owns) stays a warm standby here, absent from the
+        // status view: the add still did its work, so 202 answers with the node the manager returned (#530).
         var status = manager.GetStatus();
         var node = status.Nodes.FirstOrDefault(n => n.NodeId == body.NodeId);
         return node is not null
             ? Results.Created($"/management/cluster/nodes/{body.NodeId}", MapNodeToDto(node))
-            : Results.Accepted($"/management/cluster/nodes/{body.NodeId}", (object?)null);
+            : Results.Accepted($"/management/cluster/nodes/{body.NodeId}", MapNodeToDto(added));
     }
 
     private static async Task<IResult> UpdateNode(

@@ -6,7 +6,9 @@ using Verbara.Platform.Conversations;
 using Verbara.Platform.Conversations.Services;
 using Verbara.Platform.Core;
 using Verbara.Platform.Queues;
+using Verbara.Platform.Queues.Licensing;
 using Verbara.Platform.Queues.Services;
+using Verbara.Platform.Switchboard;
 using Verbara.Sdk;
 using Verbara.Sdk.Ami.Actions;
 using Verbara.Sdk.Enums;
@@ -43,6 +45,9 @@ public sealed class VoiceConversationBridgeTests : IDisposable
     private const string Tenant = "acme";
     private const string AgentGuid = "11111111111111111111111111111111";
     private static readonly string AgentInterface = $"PJSIP/{Tenant}-agent-{AgentGuid}";
+    // A second queue member, for the calls a later member takes (Sdk 2.11.0 names the latest member on the session).
+    private const string SecondAgentGuid = "22222222222222222222222222222222";
+    private static readonly string SecondAgentInterface = $"PJSIP/{Tenant}-agent-{SecondAgentGuid}";
 
     private readonly ICallSessionManager _sessions = Substitute.For<ICallSessionManager>();
     private readonly VerbaraServerPool _serverPool =
@@ -131,10 +136,10 @@ public sealed class VoiceConversationBridgeTests : IDisposable
             VoiceLinkedId = linkedId,
         };
 
-    private static Agent AgentInState(AgentState state) =>
+    private static Agent AgentInState(AgentState state, string agentGuid = AgentGuid) =>
         new()
         {
-            AgentId = EntityId.From(AgentGuid),
+            AgentId = EntityId.From(agentGuid),
             TenantId = new TenantId(Tenant),
             UserId = EntityId.New(),
             DisplayName = "Ana",
@@ -366,6 +371,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var session = MakeSession("link-5", Tenant, AgentInterface);
         _sessions.GetById("s-link-5").Returns(session);
         var conversation = VoiceConversation("link-5", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-5", Arg.Any<CancellationToken>())
             .Returns(conversation);
         var agent = AgentInState(AgentState.Busy);
@@ -444,6 +450,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var session = MakeSession("link-failover", tenant: null, AgentInterface);
         _sessions.GetById("s-link-failover").Returns(session);
         var conversation = VoiceConversation("link-failover", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAcrossTenantsAsync("link-failover", Arg.Any<CancellationToken>())
             .Returns(conversation);
         var agent = AgentInState(AgentState.Busy);
@@ -514,6 +521,115 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         await _agents.DidNotReceive().SaveAsync(Arg.Any<Agent>(), Arg.Any<CancellationToken>());
         events.OfType<AgentStateChangedEvent>().Should().BeEmpty();
         events.OfType<VoiceScreenPopEvent>().Should().BeEmpty();
+    }
+
+    // ─── A connection that names no member (H1 V3, design D3) ───
+    // On Sdk 2.11.0 a connection can name no member: an untracked inbound Dial, or the return of a blind transfer to
+    // an agent. With no tracked Conversation that is expected noise, logged at Debug; with a member it is still a
+    // Warning. With a tracked Active Conversation the connect changes nothing, member or not.
+
+    private const string UntrackedNoMemberRule =
+        "a connection that names no member and has no tracked Conversation is logged at Debug, never at Warning, and changes nothing";
+    private const string MissingWithMemberRule =
+        "a connection that names a member but has no tracked Conversation is still a Warning";
+    private const string NoEffectRule =
+        "a connection on an already Active Conversation changes nothing: no reservation, no save, no screen-pop, no agent move, the Owner kept";
+
+    [Fact]
+    public async Task HandleEventAsync_ShouldLogAtDebugAndChangeNothing_WhenAnUntrackedConnectionNamesNoMember()
+    {
+        var session = MakeSession("link-h1-nomember", Tenant);
+        _sessions.GetById("s-link-h1-nomember").Returns(session);
+        Conversation? noConversation = null;
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-nomember", Arg.Any<CancellationToken>())
+            .Returns(noConversation);
+        using var capture = new LogRecordCapture();
+        using var loggerFactory = new LoggerFactory([capture]);
+        var bridge = CreateBridge(loggerFactory.CreateLogger<VoiceConversationBridge>());
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-nomember", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+
+        using var scope = new AssertionScope();
+        var records = capture.RecordsContaining("s-link-h1-nomember");
+        records.Should().ContainSingle(UntrackedNoMemberRule + ": exactly one record for the session")
+            .Which.Level.Should().Be(LogLevel.Debug, UntrackedNoMemberRule + ": the record is at Debug");
+        records.Should().NotContain(r => r.Level == LogLevel.Warning, UntrackedNoMemberRule + ": no Warning for the session");
+        await _conversations.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+        await _capacity.DidNotReceive().ReserveAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
+        await _agents.DidNotReceive().SaveAsync(Arg.Any<Agent>(), Arg.Any<CancellationToken>());
+    }
+
+    // A parseable member, and one ExtractAgentId cannot parse (design D3: an unparseable member is not "no member").
+    [Theory]
+    [InlineData($"PJSIP/{Tenant}-agent-{AgentGuid}")]
+    [InlineData($"PJSIP/{Tenant}-listen-xyz")]
+    public async Task HandleEventAsync_ShouldStillWarn_WhenAConnectionNamingAMemberHasNoConversation(string memberInterface)
+    {
+        var session = MakeSession("link-h1-member-noconv", Tenant, memberInterface);
+        _sessions.GetById("s-link-h1-member-noconv").Returns(session);
+        Conversation? noConversation = null;
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-member-noconv", Arg.Any<CancellationToken>())
+            .Returns(noConversation);
+        using var capture = new LogRecordCapture();
+        using var loggerFactory = new LoggerFactory([capture]);
+        var bridge = CreateBridge(loggerFactory.CreateLogger<VoiceConversationBridge>());
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-member-noconv", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+
+        using var scope = new AssertionScope();
+        var record = capture.RecordsContaining("s-link-h1-member-noconv")
+            .Should().ContainSingle(MissingWithMemberRule + ": exactly one record for the session").Which;
+        record.Level.Should().Be(LogLevel.Warning, MissingWithMemberRule);
+        record.Message.Should().Contain("no tracked Conversation found on CallConnectedEvent",
+            MissingWithMemberRule + ": it is the missing-Conversation Warning");
+        await _capacity.DidNotReceive().ReserveAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleEventAsync_ShouldChangeNothing_WhenAClickToDialRaisesAConnection()
+    {
+        var session = MakeSession("link-h1-c2d-conn", Tenant);
+        _sessions.GetById("s-link-h1-c2d-conn").Returns(session);
+        var conversation = OutboundConversation(EntityId.From(AgentGuid), voiceLinkedId: "link-h1-c2d-conn");
+        conversation.SetMetadata("direction", "outbound");
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-c2d-conn", Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        var events = CaptureEvents();
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-c2d-conn", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+
+        await AssertConnectionChangedNothingAsync(conversation, events, "a click-to-dial");
+    }
+
+    [Fact]
+    public async Task HandleEventAsync_ShouldChangeNothing_WhenABlindTransferReturnsWithoutAMember()
+    {
+        // The return of a blind transfer to an agent raises a connection that names no member (plan V3, [M14]).
+        var session = MakeSession("link-h1-bxfer", Tenant);
+        _sessions.GetById("s-link-h1-bxfer").Returns(session);
+        var conversation = VoiceConversation("link-h1-bxfer", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-bxfer", Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        var events = CaptureEvents();
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-bxfer", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+
+        await AssertConnectionChangedNothingAsync(conversation, events, "a blind transfer's return");
+    }
+
+    private async Task AssertConnectionChangedNothingAsync(Conversation conversation, List<PlatformEvent> events, string shape)
+    {
+        using var scope = new AssertionScope();
+        await _capacity.DidNotReceive().ReserveAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
+        await _conversations.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+        await _agents.DidNotReceive().SaveAsync(Arg.Any<Agent>(), Arg.Any<CancellationToken>());
+        events.OfType<VoiceScreenPopEvent>().Should().BeEmpty($"{NoEffectRule}: {shape} pops no screen");
+        conversation.State.Should().Be(ConversationState.Active, $"{NoEffectRule}: {shape} leaves the Conversation Active");
+        conversation.Owner.Should().Be(new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)),
+            $"{NoEffectRule}: {shape} keeps the Owner A");
     }
 
     // ─── ResolveTenantFromChannelAsync (the AMI GetVar wire — the tenant-resolution linchpin) ───
@@ -1240,6 +1356,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         session.QueueName = "acme-Support";
         _sessions.GetById("s-link-cb1").Returns(session);
         var conversation = VoiceConversation("link-cb1", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-cb1", Arg.Any<CancellationToken>())
             .Returns(conversation);
         var queue = StubQueue("Support");
@@ -1274,6 +1391,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddCallerWithCallerId(session, "PJSIP/trunk-00000003", "<unknown>");
         _sessions.GetById("s-link-cb-unknown").Returns(session);
         var conversation = VoiceConversation("link-cb-unknown", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-cb-unknown", Arg.Any<CancellationToken>())
             .Returns(conversation);
         StubQueue("Support");
@@ -1342,6 +1460,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000002", ParticipantRole.Destination,
             HangupCause.NormalClearing, _clock.UtcNow);
         var conversation = VoiceConversation("link-hg-clean", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-hg-clean", Arg.Any<CancellationToken>())
             .Returns(conversation);
         _agents.GetByIdAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == AgentGuid), Arg.Any<CancellationToken>())
@@ -1371,6 +1490,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000002", ParticipantRole.Destination,
             HangupCause.NetworkOutOfOrder, agentLeft);
         var conversation = VoiceConversation("link-hg-abn", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-hg-abn", Arg.Any<CancellationToken>())
             .Returns(conversation);
         _agents.GetByIdAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == AgentGuid), Arg.Any<CancellationToken>())
@@ -1418,7 +1538,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-000000b5", ParticipantRole.Destination,
             HangupCause.NetworkOutOfOrder, dropped);
 
-        var (conversation, events) = await EndAnsweredCallAsync("link-384-q", session);
+        var (conversation, events) = await EndAnsweredCallAsync("link-384-q", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("true");
         events.OfType<VoiceAgentHangupEvent>().Should().ContainSingle(ev => ev.Abnormal);
@@ -1472,7 +1593,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"PJSIP/{Tenant}-agent-22222222222222222222222222222222-000000e2",
             ParticipantRole.Destination, HangupCause.NetworkOutOfOrder, dropped);
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-other", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-other", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("false");
     }
@@ -1487,7 +1609,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, "PJSIP/t-1-000000f1", ParticipantRole.Caller, cause: null, gone);
         AddParticipantWithHangup(session, $"{AgentInterface}-000000f2", ParticipantRole.Destination, cause: null, gone);
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-reload", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-reload", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("false");
     }
@@ -1507,7 +1630,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000102", ParticipantRole.Destination,
             HangupCause.NetworkOutOfOrder, dropped);
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-local", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-local", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("true");
     }
@@ -1532,7 +1656,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000203", ParticipantRole.Destination,
             HangupCause.NoAnswer, connected.AddSeconds(75), joinedAt: connected.AddSeconds(70));
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-rering", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-rering", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("false");
     }
@@ -1550,9 +1675,311 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         AddParticipantWithHangup(session, $"{AgentInterface}-00000302", ParticipantRole.Destination,
             HangupCause.NetworkOutOfOrder, dropped.AddMilliseconds(1));
 
-        var (conversation, _) = await EndAnsweredCallAsync("link-384-custfirst", session);
+        var (conversation, _) = await EndAnsweredCallAsync("link-384-custfirst", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
 
         conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("false");
+    }
+
+    // ─── The hangup releases what the connect reserved (voice-conversation-releases-what-it-reserved, V1 + V2) ───
+    // The connect assigns the Owner and reserves the unit for it on the delivery that makes the Conversation Active.
+    // Sdk 2.10.1 keeps that first member on CallSession.AgentInterface; from Sdk 2.11.0 the session names the member of
+    // the latest connection. These tests set that later member by hand, a shape Sdk 2.10.1 never produces.
+
+    private const string OwnerReleaseRule =
+        "the hangup releases the unit of, and moves to after-call work, the Conversation's agent Owner, never the member the session names";
+    private const string OwnerLegRule =
+        "the leg verdict is judged on the Conversation's agent Owner's leg, never on the leg of the member the session names";
+
+    // The agents whose voice unit the substitute capacity service was asked to release, in call order.
+    private List<string> ReleasedVoiceAgents() =>
+        [.. _capacity.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(IAgentCapacityService.ReleaseAsync)
+                && (ChannelType)c.GetArguments()[2]! == ChannelType.Voice)
+            .Select(c => ((EntityId)c.GetArguments()[1]!).Value)];
+
+    // Each agent save, with the state the agent had when it was saved.
+    private List<(string AgentId, AgentState State)> TrackSavedAgents()
+    {
+        var saved = new List<(string AgentId, AgentState State)>();
+        _agents.When(s => s.SaveAsync(Arg.Any<Agent>(), Arg.Any<CancellationToken>()))
+            .Do(ci => { var agent = ci.Arg<Agent>(); saved.Add((agent.AgentId.Value, agent.State)); });
+        return saved;
+    }
+
+    private Agent StubAgent(string agentGuid, AgentState state)
+    {
+        var agent = AgentInState(state, agentGuid);
+        _agents.GetByIdAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == agentGuid), Arg.Any<CancellationToken>())
+            .Returns(agent);
+        return agent;
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldReleaseAndMoveOnlyTheOwner_WhenTheSessionNamesALaterMember()
+    {
+        var session = MakeSession("link-h1-later", Tenant, AgentInterface);
+        session.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: B took a later connection of the call
+        _sessions.GetById("s-link-h1-later").Returns(session);
+        var conversation = VoiceConversation("link-h1-later", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-later", Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        var owner = StubAgent(AgentGuid, AgentState.Busy);
+        StubAgent(SecondAgentGuid, AgentState.Busy); // Busy, so a wrong move of B to after-call work would be saved
+        var savedAgents = TrackSavedAgents();
+        var events = CaptureEvents();
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallEndedEvent("s-link-h1-later", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
+
+        using (new AssertionScope())
+        {
+            conversation.State.Should().Be(ConversationState.WrapUp);
+            ReleasedVoiceAgents().Should().Equal(new[] { AgentGuid }, OwnerReleaseRule + ": A's unit is released once and B's never");
+            owner.State.Should().Be(AgentState.ACW, OwnerReleaseRule + ": A goes to after-call work");
+            savedAgents.Should().Equal(new[] { (AgentGuid, AgentState.ACW) }, OwnerReleaseRule + ": A is saved in after-call work and B is never saved");
+            events.OfType<AgentStateChangedEvent>().Should().NotContain(ev => ev.AgentId == SecondAgentGuid,
+                OwnerReleaseRule + ": B's state never changes");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldLeaveTheOwnersLoadAtItsActiveCalls_WhenTheOwnerHasAnotherActiveCall()
+    {
+        var rows = UseSnapshotConversationStore();
+        var first = VoiceConversation("link-h1-two-1", ConversationState.Queued);
+        var second = VoiceConversation("link-h1-two-2", ConversationState.Queued);
+        rows[first.ConversationId] = first;
+        rows[second.ConversationId] = second;
+        var firstSession = MakeSession("link-h1-two-1", Tenant, AgentInterface);
+        _sessions.GetById("s-link-h1-two-1").Returns(firstSession);
+        _sessions.GetById("s-link-h1-two-2").Returns(MakeSession("link-h1-two-2", Tenant, AgentInterface));
+        _agents.GetByIdAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == AgentGuid), Arg.Any<CancellationToken>())
+            .Returns(_ => AgentInState(AgentState.Available));
+        StubAgent(SecondAgentGuid, AgentState.Busy);
+        var capacity = FreshPersistentCapacity();
+        var bridge = CreateBridge(capacity: capacity);
+        var tenantId = new TenantId(Tenant);
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-two-1", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-two-2", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        var ownerLoadDuringCalls = await capacity.GetCurrentLoadAsync(tenantId, EntityId.From(AgentGuid), ChannelType.Voice, CancellationToken.None);
+        firstSession.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: B took a later connection of the first call
+        await bridge.HandleEventAsync(new CallEndedEvent("s-link-h1-two-1", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
+        var ownerLoad = await capacity.GetCurrentLoadAsync(tenantId, EntityId.From(AgentGuid), ChannelType.Voice, CancellationToken.None);
+        var laterMemberLoad = await capacity.GetCurrentLoadAsync(tenantId, EntityId.From(SecondAgentGuid), ChannelType.Voice, CancellationToken.None);
+
+        using (new AssertionScope())
+        {
+            ownerLoadDuringCalls.Should().Be(2, "A answered both calls and owns both Active Conversations");
+            rows[first.ConversationId].State.Should().Be(ConversationState.WrapUp);
+            rows[second.ConversationId].State.Should().Be(ConversationState.Active);
+            ownerLoad.Should().Be(1, OwnerReleaseRule + ": A's load is the one Active voice Conversation A still owns");
+            laterMemberLoad.Should().Be(0, OwnerReleaseRule + ": B reserved nothing, so B has no load");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldLeaveLiveLoadsEqualToTheRebuild_WhenTheSessionNamesALaterMember()
+    {
+        var rows = UseSnapshotConversationStore();
+        var queued = VoiceConversation("link-h1-rebuild", ConversationState.Queued);
+        rows[queued.ConversationId] = queued;
+        var session = MakeSession("link-h1-rebuild", Tenant, AgentInterface);
+        _sessions.GetById("s-link-h1-rebuild").Returns(session);
+        _agents.GetByIdAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == AgentGuid), Arg.Any<CancellationToken>())
+            .Returns(_ => AgentInState(AgentState.Available));
+        StubAgent(SecondAgentGuid, AgentState.Busy);
+        var live = FreshPersistentCapacity();
+        var bridge = CreateBridge(capacity: live);
+        var tenantId = new TenantId(Tenant);
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-rebuild", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        session.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: B took a later connection of the call
+        await bridge.HandleEventAsync(new CallEndedEvent("s-link-h1-rebuild", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
+        var liveOwner = await live.GetCurrentLoadAsync(tenantId, EntityId.From(AgentGuid), ChannelType.Voice, CancellationToken.None);
+        var liveLaterMember = await live.GetCurrentLoadAsync(tenantId, EntityId.From(SecondAgentGuid), ChannelType.Voice, CancellationToken.None);
+        // A freshly started process: its first use rebuilds the loads from the saved Active Conversations.
+        var rebuilt = FreshPersistentCapacity();
+        var rebuiltOwner = await rebuilt.GetCurrentLoadAsync(tenantId, EntityId.From(AgentGuid), ChannelType.Voice, CancellationToken.None);
+        var rebuiltLaterMember = await rebuilt.GetCurrentLoadAsync(tenantId, EntityId.From(SecondAgentGuid), ChannelType.Voice, CancellationToken.None);
+
+        using (new AssertionScope())
+        {
+            rows[queued.ConversationId].State.Should().Be(ConversationState.WrapUp);
+            liveOwner.Should().Be(rebuiltOwner, OwnerReleaseRule + ": A's live load equals the rebuild, which counts the Active Conversations A owns");
+            liveLaterMember.Should().Be(rebuiltLaterMember, OwnerReleaseRule + ": B's live load equals the rebuild");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldReleaseNothing_WhenTheActiveConversationHasNoAgentOwner()
+    {
+        var session = MakeSession("link-h1-noowner", Tenant, AgentInterface);
+        _sessions.GetById("s-link-h1-noowner").Returns(session);
+        var conversation = VoiceConversation("link-h1-noowner", ConversationState.Active); // no Owner
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-noowner", Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        StubAgent(AgentGuid, AgentState.Busy); // Busy, so a wrong move of A to after-call work would be saved
+        var savedAgents = TrackSavedAgents();
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallEndedEvent("s-link-h1-noowner", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
+
+        using (new AssertionScope())
+        {
+            conversation.State.Should().Be(ConversationState.WrapUp);
+            ReleasedVoiceAgents().Should().BeEmpty(OwnerReleaseRule + ": with no agent Owner no unit was reserved, so none is released");
+            savedAgents.Should().BeEmpty(OwnerReleaseRule + ": with no agent Owner no agent goes to after-call work");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldReleaseTheOwner_WhenAClickToDialIsLaterTakenByAMember()
+    {
+        // Unit level only: no product route reaches this on the shipped dialplan (the console cannot transfer a
+        // click-to-dial), but the rule is the same for every Active voice Conversation.
+        var session = MakeSession("link-h1-c2d", Tenant, SecondAgentInterface);
+        _sessions.GetById("s-link-h1-c2d").Returns(session);
+        var conversation = OutboundConversation(EntityId.From(AgentGuid), voiceLinkedId: "link-h1-c2d");
+        conversation.SetMetadata("direction", "outbound");
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-h1-c2d", Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        var owner = StubAgent(AgentGuid, AgentState.Busy);
+        StubAgent(SecondAgentGuid, AgentState.Busy);
+        var savedAgents = TrackSavedAgents();
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallEndedEvent("s-link-h1-c2d", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
+
+        using (new AssertionScope())
+        {
+            conversation.State.Should().Be(ConversationState.WrapUp);
+            ReleasedVoiceAgents().Should().Equal(new[] { AgentGuid }, OwnerReleaseRule + ": the agent who placed the call is released once, the member never");
+            owner.State.Should().Be(AgentState.ACW, OwnerReleaseRule + ": the agent who placed the call goes to after-call work");
+            savedAgents.Should().Equal(new[] { (AgentGuid, AgentState.ACW) }, OwnerReleaseRule + ": only the agent who placed the call is saved");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldReleaseAndMoveTheNewOwner_WhenTheSwitchboardMovedTheConversationToAnotherAgent()
+    {
+        // A takeover, reassign or transfer-to-agent of an Active voice call goes through
+        // ConversationSwitchboard.TransferToAgentAsync: it releases the old Owner's unit, makes the target the Owner and
+        // reserves the target's unit. The session still names A, the member of the first connection (Sdk 2.10.1).
+        var rows = UseSnapshotConversationStore();
+        var queued = VoiceConversation("link-h1-moved", ConversationState.Queued);
+        rows[queued.ConversationId] = queued;
+        var session = MakeSession("link-h1-moved", Tenant, AgentInterface);
+        _sessions.GetById("s-link-h1-moved").Returns(session);
+        StubAgent(AgentGuid, AgentState.Available);
+        var target = StubAgent(SecondAgentGuid, AgentState.Busy); // Busy, so the move of B to after-call work is saved
+        var writer = Substitute.For<ILicensedAgentOwnershipWriter>();
+        writer.CommitOwnershipAsync(Arg.Any<Conversation>(), Arg.Any<OwnershipChange>(), Arg.Any<CancellationToken>())
+            .Returns(ci => _conversations.SaveAsync(ci.Arg<Conversation>(), ci.Arg<CancellationToken>()));
+        var switchboard = new ConversationSwitchboard(
+            _conversations, _capacity, _agents, _clock, _eventBus, new FakeAgentAccountStatusLookup(), writer);
+        var tenantId = new TenantId(Tenant);
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-moved", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        var moved = await switchboard.TransferToAgentAsync(
+            queued.ConversationId, tenantId, EntityId.From(SecondAgentGuid),
+            new OwnershipChange(OwnershipChangeKind.Transferred, "user-a"), CancellationToken.None);
+        var releasedBeforeHangup = ReleasedVoiceAgents();
+        var savedAgents = TrackSavedAgents();
+        await bridge.HandleEventAsync(new CallEndedEvent("s-link-h1-moved", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
+        var releasedAtHangup = ReleasedVoiceAgents().Skip(releasedBeforeHangup.Count).ToList();
+
+        using (new AssertionScope())
+        {
+            moved.Success.Should().BeTrue("the switchboard moves an Active voice Conversation to another agent");
+            releasedBeforeHangup.Should().Equal(new[] { AgentGuid }, "the switchboard move released A's unit");
+            await _capacity.Received(1).ReserveAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == SecondAgentGuid), ChannelType.Voice, Arg.Any<CancellationToken>());
+            rows[queued.ConversationId].State.Should().Be(ConversationState.WrapUp);
+            releasedAtHangup.Should().Equal(new[] { SecondAgentGuid }, OwnerReleaseRule + ": the hangup releases B, the Owner the move made, once, and never A again");
+            target.State.Should().Be(AgentState.ACW, OwnerReleaseRule + ": B goes to after-call work");
+            savedAgents.Should().Equal(new[] { (SecondAgentGuid, AgentState.ACW) }, OwnerReleaseRule + ": only B is saved at the hangup");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldStampTheOwnersLegVerdict_WhenTheSessionNamesALaterMember()
+    {
+        // Re-queue shape: A took the call and A's leg died abnormally before the caller left; the call went back to
+        // the queue and B took a later connection, which left cleanly. ConnectedAt is the first connection's instant.
+        var session = MakeSession("link-h1-leg", Tenant, AgentInterface);
+        session.QueueName = "acme-Support";
+        var connected = _clock.UtcNow.AddMinutes(-5);
+        session.ConnectedAt = connected;
+        AddParticipantWithHangup(session, "PJSIP/t-1-00000401", ParticipantRole.Caller,
+            HangupCause.NormalClearing, connected.AddSeconds(200), joinedAt: connected.AddSeconds(-60));
+        AddParticipantWithHangup(session, $"{AgentInterface}-00000402", ParticipantRole.Destination,
+            HangupCause.NetworkOutOfOrder, connected.AddSeconds(60), joinedAt: connected.AddSeconds(-5));
+        AddParticipantWithHangup(session, $"{SecondAgentInterface}-00000403", ParticipantRole.Destination,
+            HangupCause.NormalClearing, connected.AddSeconds(190), joinedAt: connected.AddSeconds(70));
+        session.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: the session names the later member
+
+        var (conversation, events) = await EndAnsweredCallAsync("link-h1-leg", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
+
+        using (new AssertionScope())
+        {
+            conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("true",
+                OwnerLegRule + ": A's leg, up at the connection that assigned A, dropped abnormally before the caller");
+            events.OfType<VoiceAgentHangupEvent>().Should().ContainSingle(ev => ev.Abnormal,
+                OwnerLegRule + ": the published verdict is the stamped one");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldStampAgentLegAbnormalFalse_WhenTheOwnersLegIsNormalAndTheLaterMembersLegIsAbnormal()
+    {
+        // Pin, the mirror of the test above: green on the unfixed code only because no leg of B is up at ConnectedAt.
+        // It stops a fix that would judge the latest member's leg.
+        var session = MakeSession("link-h1-leg-mirror", Tenant, AgentInterface);
+        session.QueueName = "acme-Support";
+        var connected = _clock.UtcNow.AddMinutes(-5);
+        session.ConnectedAt = connected;
+        AddParticipantWithHangup(session, "PJSIP/t-1-00000501", ParticipantRole.Caller,
+            HangupCause.NormalClearing, connected.AddSeconds(200), joinedAt: connected.AddSeconds(-60));
+        AddParticipantWithHangup(session, $"{AgentInterface}-00000502", ParticipantRole.Destination,
+            HangupCause.NormalClearing, connected.AddSeconds(60), joinedAt: connected.AddSeconds(-5));
+        AddParticipantWithHangup(session, $"{SecondAgentInterface}-00000503", ParticipantRole.Destination,
+            HangupCause.NetworkOutOfOrder, connected.AddSeconds(190), joinedAt: connected.AddSeconds(70));
+        session.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: the session names the later member
+
+        var (conversation, events) = await EndAnsweredCallAsync("link-h1-leg-mirror", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
+
+        using (new AssertionScope())
+        {
+            conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("false",
+                OwnerLegRule + ": A's leg left cleanly, and B's abnormal leg is not the Owner's");
+            events.OfType<VoiceAgentHangupEvent>().Should().ContainSingle(ev => !ev.Abnormal,
+                OwnerLegRule + ": the published verdict is the stamped one");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallEnded_ShouldJudgeTheOwnersFirstLeg_WhenAClickToDialSessionNamesAMember()
+    {
+        // A click-to-dial has no queue connect (ConnectedAt null, as in the outbound fixtures above), so the Owner's
+        // first leg is the agent leg; the session naming a member must not move the verdict onto that member.
+        var session = MakeSession("link-h1-leg-c2d", Tenant);
+        var dropped = _clock.UtcNow;
+        AddParticipantWithHangup(session, $"{AgentInterface}-00000601", ParticipantRole.Caller,
+            HangupCause.NetworkOutOfOrder, dropped);
+        AddParticipantWithHangup(session, "PJSIP/t-1-00000602", ParticipantRole.Destination,
+            HangupCause.NetworkOutOfOrder, dropped.AddMilliseconds(1));
+        session.AgentInterface = SecondAgentInterface;
+
+        var (conversation, _) = await EndAnsweredCallAsync("link-h1-leg-c2d", session,
+            new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid)));
+
+        conversation.Metadata.Should().ContainKey("agentLegAbnormal").WhoseValue.Should().Be("true",
+            OwnerLegRule + ": the Owner's first leg dropped abnormally before the customer");
     }
 
     [Fact]
@@ -1596,6 +2023,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         session.QueueName = "acme-Support";
         _sessions.GetById("s-link-cb3").Returns(session);
         var conversation = VoiceConversation("link-cb3", ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
         _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-cb3", Arg.Any<CancellationToken>())
             .Returns(conversation);
         StubContactWithVoiceAddress(conversation.ContactId, "anonymous");
