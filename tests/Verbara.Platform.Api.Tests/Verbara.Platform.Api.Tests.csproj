@@ -24,6 +24,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Verbara.Platform.Api\Verbara.Platform.Api.csproj" />
+    <!-- csat-email-reply-recorded (#724): the survey sent by the Api is answered through the mail service's own reply
+         handler and dispatch resolver. Aliased, so the mail service's Program and types never meet the Api's. -->
+    <ProjectReference Include="..\..\src\Verbara.Platform.Mail\Verbara.Platform.Mail.csproj" Aliases="MailService" />
   </ItemGroup>
 
   <ItemGroup>
