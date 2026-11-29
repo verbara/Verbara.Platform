@@ -25,7 +25,7 @@ dotnet run
 # → API on http://localhost:5000
 
 # 5. Or run the full stack via docker-compose
-cd docker
+cd "$(git rev-parse --show-toplevel)/docker"
 cp .env.full.example .env
 # edit .env: SERVICE_KEY=<the output of openssl rand -hex 32>
 docker compose -f docker-compose.full.yml up
