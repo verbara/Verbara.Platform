@@ -109,6 +109,18 @@ public sealed class CallRecordAgentThroughProjectionTests : IAsyncLifetime
         await AssertTwoVisitCallNamesSecondAgentAsync(memberlessReturn: true, "1762430400.511");
     }
 
+    /// <summary>
+    /// sdk-2-11-0-pin-cascade L5 pin (scenario "A call taken in two queue visits names its anchor's agent"; task 4.4): a
+    /// queue call answered by agent a1 and then, after a transfer back to a queue, by agent a2, with no return after it.
+    /// The record names a2 and the CDR list's <c>?agent=</c> filter finds the call. Each member connection names the queue
+    /// and the interface with no positional agent id, so the record can name a2 only through Platform's resolver.
+    /// </summary>
+    [Fact]
+    public async Task CallRecord_ShouldNameTheSecondVisitsAgent_WhenAQueueCallIsTakenInTwoVisits()
+    {
+        await AssertTwoVisitCallNamesSecondAgentAsync(memberlessReturn: false, "1762430400.512");
+    }
+
     private async Task AssertTwoVisitCallNamesSecondAgentAsync(bool memberlessReturn, string linkedId)
     {
         using var source = new Subject<SessionDomainEvent>();
