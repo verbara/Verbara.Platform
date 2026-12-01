@@ -446,14 +446,14 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
             return;
 
         var tenantId = new TenantId(tenant);
-        var agentId = ExtractAgentId(tenant, session.AgentInterface);
+        var agentId = ExtractAgentId(tenant, evt.AgentInterface); // the notification's member, never the session's latest
 
         var conversation = await _conversations.FindByVoiceLinkedIdAsync(tenantId, session.LinkedId, CancellationToken.None).ConfigureAwait(false);
         if (conversation is null)
         {
-            // A connection that names no member and has no tracked Conversation (an untracked inbound Dial) is
-            // expected noise, so it is Debug. One that names a member, parseable or not, is still a Warning.
-            if (string.IsNullOrEmpty(session.AgentInterface))
+            // A connection whose notification names no member and has no tracked Conversation (an untracked inbound
+            // Dial) is expected noise, so it is Debug. One that names a member, parseable or not, is still a Warning.
+            if (string.IsNullOrEmpty(evt.AgentInterface))
                 LogConnectionWithoutMemberUntracked(evt.SessionId);
             else
                 LogConversationMissing(evt.SessionId, nameof(CallConnectedEvent));
