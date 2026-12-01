@@ -586,14 +586,30 @@ internal static class AnalyticsEndpoints
             _ => "Transfer",
         };
 
+    /// <summary>
+    /// The time from the row's start to its answer minus the wait of the call's first connection, clamped at 0, or
+    /// <see langword="null"/> when the call was never answered or that wait is not known. The first wait is the row's
+    /// <see cref="CompletedSessionRow.FirstWaitTimeMs"/>; a row written before that field existed
+    /// (<see cref="CompletedSessionRow.FirstWaitKnown"/> false) stored the first wait as its
+    /// <see cref="CompletedSessionRow.WaitTimeMs"/>, and a newer row with no first wait has no ring time, because its
+    /// <see cref="CompletedSessionRow.WaitTimeMs"/> is the anchor connection's wait, which may be a later visit's.
+    /// </summary>
     private static long? ComputeRingDurationMs(CompletedSessionRow row)
     {
         if (row.ConnectedAt is not { } connected)
             return null;
 
         var totalBeforeAnswer = (long)(connected - row.StartedAt).TotalMilliseconds;
-        var ring = totalBeforeAnswer - (row.WaitTimeMs ?? 0);
-        return ring > 0 ? ring : 0;
+        long? ring = row switch
+        {
+            { FirstWaitTimeMs: { } firstWait } => totalBeforeAnswer - firstWait,
+            { FirstWaitKnown: false } => totalBeforeAnswer - (row.WaitTimeMs ?? 0),
+            _ => null,
+        };
+        if (ring is not { } known)
+            return null;
+
+        return known > 0 ? known : 0;
     }
 
     /// <summary>
