@@ -104,7 +104,12 @@ public sealed class AgentAssistSessionIdentityTests : IDisposable
         return (bus, published);
     }
 
-    private sealed class Session(string sessionId, string? startTenant, CallSession call)
+    /// <summary>
+    /// One announced session; <paramref name="connectedAgentInterface"/> and <paramref name="connectedAgentId"/> are the
+    /// connection identity Pro captured when it admitted it (none by default).
+    /// </summary>
+    private sealed class Session(
+        string sessionId, string? startTenant, CallSession call, string? connectedAgentInterface = null, string? connectedAgentId = null)
     {
         public Subject<TranscriptSegment> Transcripts { get; } = new();
         public Subject<AgentSuggestion> Suggestions { get; } = new();
@@ -114,7 +119,8 @@ public sealed class AgentAssistSessionIdentityTests : IDisposable
         public string SessionId { get; } = sessionId;
 
         public AgentAssistBridge.AssistSessionFeed Feed => new(
-            SessionId, startTenant, Call, Transcripts, Suggestions, Sentiment, Compliance);
+            SessionId, startTenant, Call, Transcripts, Suggestions, Sentiment, Compliance,
+            ConnectedAgentInterface: connectedAgentInterface, ConnectedAgentId: connectedAgentId);
 
         public void Say(string text) =>
             Transcripts.OnNext(new TranscriptSegment(Speaker.Caller, text, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch));
@@ -352,6 +358,50 @@ public sealed class AgentAssistSessionIdentityTests : IDisposable
         events.Select(e => e.Timestamp).Should().BeInAscendingOrder();
         events.Should().AllSatisfy(e => AudienceOf(e).Should().Be(ConversationAudience.ForAgent(AgentGuid),
             "the record is built with the bound agent"));
+    }
+
+    // ─── sdk-2-11-0-pin-cascade L10 (task 4.5 step 2): the admitted agent, after the call lost its member ────────────
+
+    /// <summary>
+    /// A session admitted with <c>PJSIP/acme-agent-a1</c> and a null agent id (app_queue's report), whose call has since
+    /// lost its member (no interface, no agent id) and carries no tenant yet; its start-time tenant is empty.
+    /// </summary>
+    private static Session AttachAdmittedOnAMemberlessCall(AgentAssistBridge bridge, string sessionId)
+    {
+        var call = new CallSession("call-identity-l10", LinkedId, "server-1", CallDirection.Inbound) { QueueName = "support" };
+        var session = new Session(sessionId, startTenant: "", call, connectedAgentInterface: "PJSIP/acme-agent-a1", connectedAgentId: null);
+        bridge.Attach(session.Feed);
+        return session;
+    }
+
+    [Fact]
+    public void Emit_ShouldPublishEveryEventForTheAdmittedAgent_WhenTheTenantBindsAfterTheCallLostItsMember()
+    {
+        var (bus, published) = LocalBus();
+        var session = AttachAdmittedOnAMemberlessCall(Bridge(bus), "as-identity-l10-events");
+
+        session.Say("held while the owner is unknown");
+        session.Call.TenantId = Acme;   // the tenant binds after the call lost its member
+        session.Say("after the bind");
+
+        var events = published.Snapshot();
+        events.Select(TextOf).Should().Equal(["held while the owner is unknown", "after the bind"], "precondition: both are published");
+        events.Select(e => IdentityOf(e).Agent).Should().AllBe("a1", "every event names the agent the session was admitted with");
+    }
+
+    [Fact]
+    public async Task Attach_ShouldFileTheAdmittedAgent_WhenTheCallLostItsMemberBeforeTheTenantBinds()
+    {
+        var store = new MemoryLiveSessionStore(_time);
+        var (bus, _) = LocalBus();
+        var session = AttachAdmittedOnAMemberlessCall(Bridge(bus, store), "as-identity-l10-filed");
+        (await store.ListAsync(Acme, CancellationToken.None)).Should().BeEmpty("precondition: no owner yet");
+
+        session.Call.TenantId = Acme;   // the tenant binds after the call lost its member
+        Advance(BindCheck);
+
+        (await store.ListAsync(Acme, CancellationToken.None)).Should().ContainSingle("precondition: filed under acme")
+            .Which.AgentId.Should().Be("a1", "the bridge hands the filing the admitted identity");
     }
 
     // ─── An owner change with no start-time tenant ──────────────────────────────────────────────────────────────────

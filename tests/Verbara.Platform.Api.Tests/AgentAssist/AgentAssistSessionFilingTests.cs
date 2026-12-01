@@ -193,6 +193,59 @@ public sealed class AgentAssistSessionFilingTests : IDisposable
         _store.Writes.Should().Be(0, "an ownerless session is never filed");
     }
 
+    // ═══ sdk-2-11-0-pin-cascade L10 (task 4.5 steps 2 and 3): the filed record names the admitted agent ═══
+
+    /// <summary>
+    /// Starts the filing of a session admitted with <paramref name="capturedInterface"/> and a null agent id (app_queue's
+    /// report), on a call of <paramref name="callTenant"/> that names <paramref name="liveInterface"/> (none when null) and
+    /// no agent id.
+    /// </summary>
+    private async Task<(AgentAssistSessionFiling Filing, CallSession Call)> StartAdmittedAsync(
+        string startTimeTenant, string? callTenant, string capturedInterface, string? liveInterface)
+    {
+        var call = new CallSession("call-filing-l10", LinkedId, "server-1", CallDirection.Inbound)
+        {
+            TenantId = callTenant, AgentInterface = liveInterface, QueueName = "support",
+        };
+        var filing = AgentAssistSessionFiling.Start(
+            SessionId, startTimeTenant, call, _store, _time, NullLogger.Instance,
+            connectedAgentInterface: capturedInterface, connectedAgentId: null);
+        _filings.Add(filing);
+        await filing.WhenIdleAsync();
+        return (filing, call);
+    }
+
+    [Fact]
+    public async Task Filing_ShouldFileTheAdmittedAgent_WhenTheCallLostItsMemberBeforeTheTenantBinds()
+    {
+        var (filing, call) = await StartAdmittedAsync(string.Empty, callTenant: null, "PJSIP/acme-agent-a1", liveInterface: null);
+        (await _store.ListAsync(Acme, CancellationToken.None)).Should().BeEmpty("precondition: no owner yet");
+
+        call.TenantId = Acme;   // the tenant binds after the call lost its member
+        await AdvanceAsync(_time, filing, AgentAssistSessionFiling.BindCheckInterval);
+
+        (await _store.ListAsync(Acme, CancellationToken.None)).Should().ContainSingle("precondition: filed under acme")
+            .Which.AgentId.Should().Be("a1", "the filed record names the agent the session was admitted with");
+    }
+
+    [Fact]
+    public async Task Filing_ShouldFileTheAdmittedAgent_WhenALaterMemberIsOnTheCall()
+    {
+        await StartAdmittedAsync(Acme, Acme, "PJSIP/acme-agent-a1", liveInterface: "PJSIP/acme-agent-a2");
+
+        (await _store.ListAsync(Acme, CancellationToken.None)).Should().ContainSingle("precondition: filed under acme")
+            .Which.AgentId.Should().Be("a1", "a later member does not rename the kept session");
+    }
+
+    [Fact]
+    public async Task Filing_ShouldFileNoAgent_WhenTheCapturedInterfaceIsOfAnotherTenant()
+    {
+        await StartAdmittedAsync(Acme, Acme, "PJSIP/globex-agent-a1", liveInterface: "PJSIP/acme-agent-a2");
+
+        (await _store.ListAsync(Acme, CancellationToken.None)).Should().ContainSingle("precondition: filed under acme")
+            .Which.AgentId.Should().BeNull("a globex interface names no acme agent, and the captured id is null");
+    }
+
     /// <summary>Pro's setup fence: SessionEnded right after SessionStarted, nothing between.</summary>
     [Fact]
     public async Task Filing_ShouldLeaveNoRowAndRewriteNothing_WhenTheSessionEndsRightAfterItStarted()
