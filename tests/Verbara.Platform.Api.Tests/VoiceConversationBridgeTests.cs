@@ -1812,7 +1812,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
             ownerLoadBeforeHangup.Should().Be(1, OwnerReleaseRule + ": precondition: the connection reserved A's unit, so the hangup has one to release");
             laterMemberLoadBeforeHangup.Should().Be(0, OwnerReleaseRule + ": precondition: B reserved nothing");
             rows[queued.ConversationId].State.Should().Be(ConversationState.WrapUp);
-            liveOwner.Should().Be(rebuiltOwner,OwnerReleaseRule + ": A's live load equals the rebuild, which counts the Active Conversations A owns");
+            liveOwner.Should().Be(rebuiltOwner, OwnerReleaseRule + ": A's live load equals the rebuild, which counts the Active Conversations A owns");
             liveLaterMember.Should().Be(rebuiltLaterMember, OwnerReleaseRule + ": B's live load equals the rebuild");
         }
     }
