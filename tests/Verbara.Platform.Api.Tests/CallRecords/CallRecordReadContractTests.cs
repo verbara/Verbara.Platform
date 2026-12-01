@@ -1,10 +1,14 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using FluentAssertions.Execution;
 using Verbara.Platform.Api.Serialization;
+using Verbara.Sdk.Enums;
 using Verbara.Sdk.Pro.CallAnalytics.Domain;
 using Verbara.Sdk.Pro.EventStore;
+using Verbara.Sdk.Sessions;
 
 namespace Verbara.Platform.Api.Tests.CallRecords;
 
@@ -25,6 +29,7 @@ public sealed partial class CallRecordReadContractTests
     private const string UnansweredId = "0b9e4d217c3a4f58b6e192d4a7c0f3e8";
     private const string PartialId = "5d2a8c419e074b3fa1c67f80e2d94b15";
     private const string OlderId = "9e4b0c7d1a2f4e3b8c5d6a7f0e1b2c3d";
+    private const string DispositionId = "3f6c2a9e8b1d4e7fa05c9d2b6e8f1a43";
 
     private static readonly string[] PopulatedFixtures =
     [
@@ -160,6 +165,58 @@ public sealed partial class CallRecordReadContractTests
         (await response.Content.ReadAsByteArrayAsync()).Should().BeEmpty("a missing record answers 404 with no body");
     }
 
+    // ─── The disposition, value by value ──────────────────────────────────────
+    //
+    // sdk-2-11-0-pin-cascade L3 (spec call-record-read-contract, "A CDR row's disposition SHALL follow its hangup cause
+    // first and its final state second"). The fixture tests above compare shape only, so these read the label itself,
+    // through the list, the detail's cdr and the detail's ended event, with exact equality.
+
+    [Theory]
+    [InlineData(CallSessionState.Failed, HangupCause.UserBusy, "BUSY")]
+    [InlineData(CallSessionState.Failed, HangupCause.NoAnswer, "NO ANSWER")]
+    [InlineData(CallSessionState.Failed, HangupCause.NoUserResponse, "NO ANSWER")]
+    public async Task ListAndDetailCdr_ShouldLabelTheRowByItsCause_WhenAFailedRowsCauseSaysBusyOrNoAnswer(
+        CallSessionState finalState, HangupCause hangupCause, string expected)
+    {
+        await AssertDispositionAsync(
+            DispositionRow(finalState, hangupCause), expected,
+            $"the cause is read first in every final state, so {finalState} with cause {(int)hangupCause} is {expected}");
+    }
+
+    [Theory]
+    [InlineData("P-1", CallSessionState.Completed, HangupCause.UserBusy, "BUSY")]
+    [InlineData("P-2", CallSessionState.Completed, HangupCause.NoUserResponse, "NO ANSWER")]
+    [InlineData("P-3", CallSessionState.Completed, HangupCause.NoAnswer, "NO ANSWER")]
+    [InlineData("P-4", CallSessionState.Completed, HangupCause.CallRejected, "ANSWERED")]
+    [InlineData("P-5", CallSessionState.Completed, null, "ANSWERED")]
+    [InlineData("P-6", CallSessionState.Failed, null, "FAILED")]
+    [InlineData("P-7", CallSessionState.Failed, HangupCause.NormalClearing, "FAILED")]
+    [InlineData("P-8", CallSessionState.Created, null, "OTHER")]
+    [InlineData("P-9", CallSessionState.Created, HangupCause.UserBusy, "BUSY")]
+    public async Task ListAndDetailCdr_ShouldKeepTheRowsLabel_WhenTheRowIsOneTheRequirementNames(
+        string pin, CallSessionState finalState, HangupCause? hangupCause, string expected)
+    {
+        await AssertDispositionAsync(
+            DispositionRow(finalState, hangupCause), expected,
+            $"{pin}: {finalState} with cause {(hangupCause is { } c ? ((int)c).ToString(CultureInfo.InvariantCulture) : "none")} is {expected}");
+    }
+
+    [Fact]
+    public async Task ListAndDetailCdr_ShouldLabelTheAnsweredFixtureRowAnswered_WhenItIsCompletedWithANormalClearing()
+    {
+        await AssertDispositionAsync(
+            AnsweredRow(AnsweredId, DateTimeOffset.UtcNow.AddMinutes(-10)), "ANSWERED",
+            "E-1: the fixture's answered row (cause 16, Completed) is ANSWERED, as cdr-list-response.v1.json and cdr-detail-response.v1.json carry it");
+    }
+
+    [Fact]
+    public async Task ListAndDetailCdr_ShouldLabelTheUnansweredFixtureRowNoAnswer_WhenItsCauseIsNoAnswerInStateZero()
+    {
+        await AssertDispositionAsync(
+            UnansweredRow(UnansweredId, DateTimeOffset.UtcNow.AddMinutes(-10)), "NO ANSWER",
+            "E-2: the fixture's unanswered row (cause 19, state 0) is NO ANSWER, as cdr-list-response.v1.json and cdr-detail-response.sparse.v1.json carry it");
+    }
+
     // ─── Through ApiJsonContext itself ────────────────────────────────────────
 
     [Fact]
@@ -267,6 +324,15 @@ public sealed partial class CallRecordReadContractTests
         CreatedAt = startedAt,
     };
 
+    // A row built like UnansweredRow, with the final state and the cause under test.
+    private static CompletedSessionRow DispositionRow(CallSessionState finalState, HangupCause? hangupCause)
+    {
+        var row = UnansweredRow(DispositionId, DateTimeOffset.UtcNow.AddMinutes(-10));
+        row.FinalState = (int)finalState;
+        row.HangupCause = (int?)hangupCause;
+        return row;
+    }
+
     private static CallAnalysisResult ScoredAnalysis(string sessionId) => new()
     {
         SessionId = sessionId,
@@ -349,6 +415,25 @@ public sealed partial class CallRecordReadContractTests
 
                 break;
         }
+    }
+
+    // Serves the one row, then reads its disposition through the list element, the detail's cdr and the detail's ended
+    // event, each with exact equality.
+    private static async Task AssertDispositionAsync(CompletedSessionRow row, string expected, string because)
+    {
+        await using var factory = new UnifiedPlatformApiFactory();
+        using var client = factory.CreateAuthenticatedClient();
+        await factory.CdrStore.UpsertAsync(row);
+
+        var list = await GetObjectAsync(client, ListPath);
+        var detail = await GetObjectAsync(client, $"{ListPath}/{row.SessionId}");
+
+        var listed = list["data"]!.AsArray().Single(r => r!["sessionId"]!.GetValue<string>() == row.SessionId)!;
+        var ended = detail["timeline"]!.AsArray().Single(e => e!["event"]!.GetValue<string>() == "ended")!;
+        using var scope = new AssertionScope();
+        listed["disposition"]!.GetValue<string>().Should().Be(expected, $"through the list, {because}");
+        detail["cdr"]!["disposition"]!.GetValue<string>().Should().Be(expected, $"through the detail's cdr, {because}");
+        ended["detail"]!.GetValue<string>().Should().Be(expected, $"through the detail's ended event, {because}");
     }
 
     private static List<string> SessionIdsOf(JsonObject list) =>
