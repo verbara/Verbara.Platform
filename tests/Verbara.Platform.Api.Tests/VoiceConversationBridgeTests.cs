@@ -341,7 +341,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var events = CaptureEvents();
         var bridge = CreateBridge();
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-4", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-4", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
 
         conversation.State.Should().Be(ConversationState.Active);
         conversation.Owner.Should().NotBeNull();
@@ -433,7 +433,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
             .Returns(_ => AgentInState(AgentState.Available));
         var bridge = CreateBridge();
 
-        var connected = new CallConnectedEvent("s-link-redeliver", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2));
+        var connected = new CallConnectedEvent("s-link-redeliver", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)) { AgentInterface = AgentInterface };
         await bridge.HandleEventAsync(connected);
         await bridge.HandleEventAsync(connected); // re-delivery: conversation is already Active
 
@@ -476,7 +476,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
             .Returns((Conversation?)null);
         var bridge = CreateBridge();
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-noconv", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-noconv", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)) { AgentInterface = AgentInterface });
 
         await _conversations.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
         await _capacity.DidNotReceive().ReserveAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
@@ -495,7 +495,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
             .Returns(conversation);
         var bridge = CreateBridge();
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-badiface", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-badiface", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)) { AgentInterface = $"PJSIP/{Tenant}-agent-   " });
 
         conversation.State.Should().Be(ConversationState.Active);
         await _capacity.DidNotReceive().ReserveAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
@@ -514,7 +514,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var events = CaptureEvents();
         var bridge = CreateBridge();
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-listen", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-listen", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)) { AgentInterface = $"PJSIP/{Tenant}-agent-sup-7d2c9e4b1a5f4c3e8b6d0f1a2c3e4b5d" });
 
         conversation.Owner.Should().BeNull("a listen slot is never an agent");
         await _capacity.DidNotReceive().ReserveAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
@@ -574,7 +574,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         using var loggerFactory = new LoggerFactory([capture]);
         var bridge = CreateBridge(loggerFactory.CreateLogger<VoiceConversationBridge>());
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-member-noconv", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-member-noconv", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(2)) { AgentInterface = memberInterface });
 
         using var scope = new AssertionScope();
         var record = capture.RecordsContaining("s-link-h1-member-noconv")
@@ -1006,7 +1006,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
     {
         await bridge.HandleEventAsync(new CallStartedEvent(sessionId, "primary", _clock.UtcNow, CallDirection.Inbound, null));
         await bridge.HandleEventAsync(new CallQueuedEvent(sessionId, "primary", _clock.UtcNow, "acme-Support", 1));
-        await bridge.HandleEventAsync(new CallConnectedEvent(sessionId, "primary", _clock.UtcNow, AgentInterface, "acme-Support", TimeSpan.FromSeconds(2)));
+        await bridge.HandleEventAsync(new CallConnectedEvent(sessionId, "primary", _clock.UtcNow, AgentInterface, "acme-Support", TimeSpan.FromSeconds(2)) { AgentInterface = AgentInterface });
         await bridge.HandleEventAsync(new CallEndedEvent(sessionId, "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(28)));
     }
 
@@ -1245,7 +1245,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var events = CaptureEvents();
         var bridge = CreateBridge();
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-rescue-conn", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-rescue-conn", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
 
         // Activated + owner assigned exactly like a normal inbound queue call.
         conversation.State.Should().Be(ConversationState.Active);
@@ -1762,8 +1762,8 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var bridge = CreateBridge(capacity: capacity);
         var tenantId = new TenantId(Tenant);
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-two-1", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-two-2", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-two-1", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-two-2", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
         var ownerLoadDuringCalls = await capacity.GetCurrentLoadAsync(tenantId, EntityId.From(AgentGuid), ChannelType.Voice, CancellationToken.None);
         firstSession.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: B took a later connection of the first call
         await bridge.HandleEventAsync(new CallEndedEvent("s-link-h1-two-1", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
@@ -1795,7 +1795,9 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var bridge = CreateBridge(capacity: live);
         var tenantId = new TenantId(Tenant);
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-rebuild", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-rebuild", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
+        var ownerLoadBeforeHangup = await live.GetCurrentLoadAsync(tenantId, EntityId.From(AgentGuid), ChannelType.Voice, CancellationToken.None);
+        var laterMemberLoadBeforeHangup = await live.GetCurrentLoadAsync(tenantId, EntityId.From(SecondAgentGuid), ChannelType.Voice, CancellationToken.None);
         session.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: B took a later connection of the call
         await bridge.HandleEventAsync(new CallEndedEvent("s-link-h1-rebuild", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
         var liveOwner = await live.GetCurrentLoadAsync(tenantId, EntityId.From(AgentGuid), ChannelType.Voice, CancellationToken.None);
@@ -1807,8 +1809,10 @@ public sealed class VoiceConversationBridgeTests : IDisposable
 
         using (new AssertionScope())
         {
+            ownerLoadBeforeHangup.Should().Be(1, OwnerReleaseRule + ": precondition: the connection reserved A's unit, so the hangup has one to release");
+            laterMemberLoadBeforeHangup.Should().Be(0, OwnerReleaseRule + ": precondition: B reserved nothing");
             rows[queued.ConversationId].State.Should().Be(ConversationState.WrapUp);
-            liveOwner.Should().Be(rebuiltOwner, OwnerReleaseRule + ": A's live load equals the rebuild, which counts the Active Conversations A owns");
+            liveOwner.Should().Be(rebuiltOwner,OwnerReleaseRule + ": A's live load equals the rebuild, which counts the Active Conversations A owns");
             liveLaterMember.Should().Be(rebuiltLaterMember, OwnerReleaseRule + ": B's live load equals the rebuild");
         }
     }
@@ -1883,7 +1887,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var tenantId = new TenantId(Tenant);
         var bridge = CreateBridge();
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-moved", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-h1-moved", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
         var moved = await switchboard.TransferToAgentAsync(
             queued.ConversationId, tenantId, EntityId.From(SecondAgentGuid),
             new OwnershipChange(OwnershipChangeKind.Transferred, "user-a"), CancellationToken.None);
@@ -2237,7 +2241,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var bridge = CreateBridge();
 
         await StartAndQueueAsync(bridge, "link-camp-3");
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-camp-3", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-camp-3", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
 
         saved.Should().ContainSingle();
         addressOf[saved[0].ContactId].Should().Be(DialedNumber,
@@ -2305,7 +2309,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var bridge = CreateBridge();
 
         await StartAndQueueAsync(bridge, "link-camp-6");
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-camp-6", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-camp-6", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
         await bridge.HandleEventAsync(new CallEndedEvent("s-link-camp-6", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(30)));
 
         saved.Should().ContainSingle();
@@ -2381,7 +2385,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         var tenantId = new TenantId(Tenant);
         var agentId = EntityId.From(AgentGuid);
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-boot", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-boot", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
         var duringCall = await capacity.GetCurrentLoadAsync(tenantId, agentId, ChannelType.Voice, CancellationToken.None);
         await bridge.HandleEventAsync(new CallEndedEvent("s-link-boot", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
         var afterHangup = await capacity.GetCurrentLoadAsync(tenantId, agentId, ChannelType.Voice, CancellationToken.None);
@@ -2402,7 +2406,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
             .ThrowsAsync(new InvalidOperationException("store down"));
         var bridge = CreateBridge();
 
-        var act = () => bridge.HandleEventAsync(new CallConnectedEvent("s-link-save-fails", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        var act = () => bridge.HandleEventAsync(new CallConnectedEvent("s-link-save-fails", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
 
         await act.Should().NotThrowAsync("the handler logs a failed event instead of stopping the host");
         await _capacity.Received(1).ReserveAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == AgentGuid), ChannelType.Voice, Arg.Any<CancellationToken>());
@@ -2423,7 +2427,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
             .Returns(AgentInState(AgentState.Available));
         var bridge = CreateBridge();
 
-        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-reserve-fails", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)));
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-reserve-fails", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
 
         await _conversations.Received(1).SaveAsync(Arg.Is<Conversation>(c => c != null && c.State == ConversationState.Active), Arg.Any<CancellationToken>());
         await _capacity.DidNotReceive().ReleaseAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<CancellationToken>());
@@ -2528,6 +2532,85 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         saved.Should().ContainSingle("both events are handled, and the call queued once");
         saved[0].Metadata.Should().ContainKey("campaignId").WhoseValue.Should().Be("11",
             "CallStarted finished stamping the campaign before CallQueued read it");
+    }
+
+    // ─── The connection's member is the notification's (L2, design DD-3) ───
+    // From Sdk 2.11.0 CallSession.AgentInterface names the member of the call's latest connection, so a first
+    // connection handled late (or re-delivered after a leadership failover) can find the session already naming a
+    // later member. The connections are built as app_queue's report announces them: a null positional AgentId, the
+    // queue, and the member's interface on AgentInterface.
+
+    private const string NotificationMemberRule =
+        "the connecting member is the one the CallConnectedEvent names, never the member the session names when it is handled";
+    private const string LaterMemberRule =
+        "a later connection naming another member changes nothing: the Owner stays the first member, and the later member gets no unit and no screen-pop";
+
+    // The agents whose voice unit the substitute capacity service was asked to reserve, in call order.
+    private List<string> ReservedVoiceAgents() =>
+        [.. _capacity.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(IAgentCapacityService.ReserveAsync)
+                && (ChannelType)c.GetArguments()[2]! == ChannelType.Voice)
+            .Select(c => ((EntityId)c.GetArguments()[1]!).Value)];
+
+    [Fact]
+    public async Task OnCallConnected_ShouldOwnReserveAndPopForTheNotificationsMember_WhenTheSessionAlreadyNamesALaterMember()
+    {
+        var session = MakeSession("link-l2-late", Tenant, AgentInterface);
+        session.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: B took a later connection before A's is handled
+        _sessions.GetById("s-link-l2-late").Returns(session);
+        var conversation = VoiceConversation("link-l2-late", ConversationState.Queued);
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-l2-late", Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        var first = StubAgent(AgentGuid, AgentState.Available);
+        var later = StubAgent(SecondAgentGuid, AgentState.Available);
+        var events = CaptureEvents();
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-l2-late", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
+
+        using (new AssertionScope())
+        {
+            conversation.State.Should().Be(ConversationState.Active);
+            (conversation.Owner?.OwnerId?.Value).Should().Be(AgentGuid, NotificationMemberRule + ": A, the member the notification names, is the Owner");
+            ReservedVoiceAgents().Should().Equal(new[] { AgentGuid }, NotificationMemberRule + ": one unit is reserved for A and none for B");
+            events.OfType<VoiceScreenPopEvent>().Select(ev => ev.AgentId).Should().Equal(new[] { AgentGuid },
+                NotificationMemberRule + ": the screen-pop goes to A and only A");
+            first.State.Should().Be(AgentState.Busy, NotificationMemberRule + ": A goes Busy");
+            later.State.Should().Be(AgentState.Available, NotificationMemberRule + ": B's state never changes");
+        }
+    }
+
+    [Fact]
+    public async Task OnCallConnected_ShouldChangeNothing_WhenASecondMemberConnectsAfterAReQueue()
+    {
+        var session = MakeSession("link-l2-requeue", Tenant, AgentInterface);
+        _sessions.GetById("s-link-l2-requeue").Returns(session);
+        var conversation = VoiceConversation("link-l2-requeue", ConversationState.Queued);
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-l2-requeue", Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        StubAgent(AgentGuid, AgentState.Available);
+        var later = StubAgent(SecondAgentGuid, AgentState.Available);
+        var events = CaptureEvents();
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-l2-requeue", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
+        using (new AssertionScope())
+        {
+            (conversation.Owner?.OwnerId?.Value).Should().Be(AgentGuid, LaterMemberRule + ": precondition: the first connection made A the Owner");
+            ReservedVoiceAgents().Should().Equal(new[] { AgentGuid }, LaterMemberRule + ": precondition: the first connection reserved A's unit");
+        }
+        session.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: the call went back to a queue and B took it
+        await bridge.HandleEventAsync(new CallConnectedEvent("s-link-l2-requeue", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = SecondAgentInterface });
+
+        using (new AssertionScope())
+        {
+            conversation.State.Should().Be(ConversationState.Active);
+            (conversation.Owner?.OwnerId?.Value).Should().Be(AgentGuid, LaterMemberRule + ": the Owner stays A");
+            ReservedVoiceAgents().Should().Equal(new[] { AgentGuid }, LaterMemberRule + ": no unit is reserved for B");
+            events.OfType<VoiceScreenPopEvent>().Select(ev => ev.AgentId).Should().Equal(new[] { AgentGuid },
+                LaterMemberRule + ": B gets no screen-pop");
+            later.State.Should().Be(AgentState.Available, LaterMemberRule + ": B's state never changes");
+        }
     }
 
     private sealed class AcceptingOriginateExecutor : Verbara.Sdk.Pro.Dialer.Execution.OriginateExecutorBase
