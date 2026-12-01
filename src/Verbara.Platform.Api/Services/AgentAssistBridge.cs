@@ -115,7 +115,8 @@ internal sealed partial class AgentAssistBridge : IHostedService, IDisposable
         {
             var sessionId = session.SessionId;
             var identity = new AgentAssistSessionIdentity(
-                sessionId, session.StartTenant, session.Call, _conversationStore, _eventBus, _time, _logger, _heldMetrics);
+                sessionId, session.StartTenant, session.Call, _conversationStore, _eventBus, _time, _logger, _heldMetrics,
+                connectedAgentInterface: session.ConnectedAgentInterface, connectedAgentId: session.ConnectedAgentId);
 
             // The Monitor record (design D12): filed under the session's owner tenant, re-evaluated on each event below,
             // at each heartbeat and at each bind check, and removed at the end.
@@ -124,7 +125,8 @@ internal sealed partial class AgentAssistBridge : IHostedService, IDisposable
             {
                 filing = AgentAssistSessionFiling.Start(
                     sessionId, session.StartTenant, session.Call, _liveSessionStore, _time, _logger,
-                    session.LatestCallerSentiment);
+                    session.LatestCallerSentiment,
+                    connectedAgentInterface: session.ConnectedAgentInterface, connectedAgentId: session.ConnectedAgentId);
             }
 
             var suggestionSub = session.Suggestions.Subscribe(s =>
@@ -178,7 +180,7 @@ internal sealed partial class AgentAssistBridge : IHostedService, IDisposable
     /// <summary>
     /// Derives the platform agentId for agent-assist events: the id parsed from the realtime member
     /// interface (<c>PJSIP/{tenant}-agent-{id}</c>) when the tenant is known, else the raw
-    /// <paramref name="fallbackAgentId"/> (<c>CallSession.AgentId</c>, often empty for app_queue),
+    /// <paramref name="fallbackAgentId"/> (the admitting connection's agent id, null for app_queue),
     /// else empty. Guarding the parse on a non-empty tenant avoids a blank-prefix match that would
     /// silently collapse the id and drop every agent-targeted event client-side (review finding #13).
     /// </summary>
@@ -225,7 +227,8 @@ internal sealed partial class AgentAssistBridge : IHostedService, IDisposable
     {
         internal static AssistSessionFeed Of(AgentAssistSession session) => new(
             session.SessionId, session.TenantId, session.CallSession, session.Transcripts, session.Suggestions,
-            session.Sentiment, session.ComplianceAlerts, () => AgentAssistLiveSessions.LatestCallerSentimentOf(session));
+            session.Sentiment, session.ComplianceAlerts, () => AgentAssistLiveSessions.LatestCallerSentimentOf(session),
+            ConnectedAgentInterface: session.ConnectedAgentInterface, ConnectedAgentId: session.ConnectedAgentId);
     }
 
     private sealed record Attached(IDisposable Subscriptions, AgentAssistSessionIdentity Identity, AgentAssistSessionFiling? Filing);

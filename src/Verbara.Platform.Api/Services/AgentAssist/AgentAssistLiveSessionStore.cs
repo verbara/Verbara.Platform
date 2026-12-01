@@ -23,20 +23,21 @@ internal sealed record LiveSessionRecord(
 {
     /// <summary>
     /// The record of session <paramref name="sessionId"/> on <paramref name="call"/>, filed under
-    /// <paramref name="ownerTenant"/>. The agent id is the one the session's live events carry
-    /// (<see cref="AgentAssistBridge.DeriveAgentId"/> in the owner tenant), or <see langword="null"/> when none is known.
+    /// <paramref name="ownerTenant"/>. The agent id is the one the session's live events carry: the agent of the connection
+    /// that admitted the session, <see cref="AgentAssistBridge.DeriveAgentId"/> in the owner tenant over the identity Pro
+    /// captured then (<paramref name="connectedAgentInterface"/>, else <paramref name="connectedAgentId"/>), never the live
+    /// call's member, which a later connection renames or clears; <see langword="null"/> when none is known. The call
+    /// gives the record its other members only.
     /// </summary>
     public static LiveSessionRecord Of(
         string sessionId, string ownerTenant, CallSession? call, string? sentiment = null,
         string? connectedAgentInterface = null, string? connectedAgentId = null) =>
-        new(sessionId, ownerTenant, AgentIdOf(ownerTenant, call), call?.QueueName, call?.CallerIdNum, call?.ConnectedAt,
-            call?.LinkedId, sentiment);
+        new(sessionId, ownerTenant, AgentIdOf(ownerTenant, connectedAgentInterface, connectedAgentId), call?.QueueName,
+            call?.CallerIdNum, call?.ConnectedAt, call?.LinkedId, sentiment);
 
-    private static string? AgentIdOf(string ownerTenant, CallSession? call)
+    private static string? AgentIdOf(string ownerTenant, string? connectedAgentInterface, string? connectedAgentId)
     {
-        if (call is null)
-            return null;
-        var agentId = AgentAssistBridge.DeriveAgentId(ownerTenant, call.AgentInterface, call.AgentId);
+        var agentId = AgentAssistBridge.DeriveAgentId(ownerTenant, connectedAgentInterface, connectedAgentId);
         return string.IsNullOrWhiteSpace(agentId) ? null : agentId;
     }
 }
@@ -96,7 +97,8 @@ internal sealed class InProcessAgentAssistLiveSessionStore(IAgentAssistLiveSessi
         [
             .. liveSessions.Snapshot()
                 .Where(s => string.Equals(s.OwnerTenant, tenant, StringComparison.Ordinal))
-                .Select(s => LiveSessionRecord.Of(s.SessionId, tenant, s.Call, s.Sentiment)),
+                .Select(s => LiveSessionRecord.Of(
+                    s.SessionId, tenant, s.Call, s.Sentiment, s.ConnectedAgentInterface, s.ConnectedAgentId)),
         ]);
 
     /// <inheritdoc />
@@ -108,7 +110,9 @@ internal sealed class InProcessAgentAssistLiveSessionStore(IAgentAssistLiveSessi
                 && string.Equals(session.OwnerTenant, callerTenant, StringComparison.Ordinal))
             {
                 return Task.FromResult<LiveSessionRecord?>(
-                    LiveSessionRecord.Of(session.SessionId, callerTenant, session.Call, session.Sentiment));
+                    LiveSessionRecord.Of(
+                        session.SessionId, callerTenant, session.Call, session.Sentiment,
+                        session.ConnectedAgentInterface, session.ConnectedAgentId));
             }
         }
 

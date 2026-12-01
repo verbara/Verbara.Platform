@@ -67,6 +67,10 @@ public class CrossPodStreamCostBench
     private const string SessionId = "as-5c4b3a29";
     private const string LinkedId = "1712345678.77";
     private const string AgentGuid = "11111111111111111111111111111111";
+
+    // The bench call's member interface, and the identity Pro captured when it admitted the session (sdk-2-11-0-pin-cascade
+    // L10: the bridge names the admitted agent, never the live call's member). The call sets no agent id.
+    private const string MemberInterface = $"PJSIP/{Tenant}-agent-{AgentGuid}";
     private const int Held = 128;
 
     private static readonly string Text120 = new('x', 120);
@@ -345,7 +349,7 @@ public class CrossPodStreamCostBench
     private static CallSession Call(string? tenant) =>
         new("call-bench-1", LinkedId, "server-1", CallDirection.Inbound)
         {
-            TenantId = tenant, AgentInterface = $"PJSIP/{Tenant}-agent-{AgentGuid}", QueueName = "support",
+            TenantId = tenant, AgentInterface = MemberInterface, QueueName = "support",
         };
 
     /// <summary>One announced session as the bridge reads it, with the fixture's example values pre-built.</summary>
@@ -367,7 +371,8 @@ public class CrossPodStreamCostBench
         public CallSession Call { get; } = call;
 
         public AgentAssistBridge.AssistSessionFeed Feed => new(
-            SessionId, StartTenant: null, Call, _transcripts, _suggestions, _sentiment, _compliance);
+            SessionId, StartTenant: null, Call, _transcripts, _suggestions, _sentiment, _compliance,
+            ConnectedAgentInterface: MemberInterface, ConnectedAgentId: null);
 
         public void Say() => _transcripts.OnNext(Segment);
         public void Suggest() => _suggestions.OnNext(Suggestion);

@@ -69,7 +69,7 @@ public sealed class AgentAssistLiveSessionsRegisteredSessionTests
 
         var live = new AgentAssistLiveSessions(engine.Supervisor).Snapshot();
 
-        live.Should().ContainSingle().Which.Should().Be(new LiveAssistSession(call.SessionId, null, call),
+        live.Should().ContainSingle().Which.Should().Be(new LiveAssistSession(call.SessionId, null, call, ConnectedAgentInterface: null, ConnectedAgentId: "agent-1"),
             "a session whose call and recorded tenant disagree is owned by no tenant");
     }
 
@@ -85,7 +85,7 @@ public sealed class AgentAssistLiveSessionsRegisteredSessionTests
 
         var live = new AgentAssistLiveSessions(engine.Supervisor).Snapshot();
 
-        live.Should().ContainSingle().Which.Should().Be(new LiveAssistSession(call.SessionId, Acme, call),
+        live.Should().ContainSingle().Which.Should().Be(new LiveAssistSession(call.SessionId, Acme, call, ConnectedAgentInterface: null, ConnectedAgentId: "agent-1"),
             "the call's late stamp is read through the registered session's call");
     }
 

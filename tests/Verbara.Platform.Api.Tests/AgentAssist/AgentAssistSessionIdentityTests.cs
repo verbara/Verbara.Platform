@@ -137,7 +137,8 @@ public sealed class AgentAssistSessionIdentityTests : IDisposable
 
     private static Session Start(AgentAssistBridge bridge, string? startTenant, string? callTenant, string sessionId = "as-identity-1")
     {
-        var session = new Session(sessionId, startTenant, Call(callTenant));
+        var call = Call(callTenant);
+        var session = new Session(sessionId, startTenant, call, call.AgentInterface, call.AgentId);
         bridge.Attach(session.Feed);
         return session;
     }

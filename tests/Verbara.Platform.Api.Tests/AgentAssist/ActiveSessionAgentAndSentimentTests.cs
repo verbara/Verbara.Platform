@@ -75,7 +75,9 @@ public sealed class ActiveSessionAgentAndSentimentTests : IDisposable
     {
         var call = Call($"PJSIP/{Acme}-agent-{AgentGuid}");
 
-        var row = (await ListAsync(LiveSessionRecord.Of("as-d13-parsed", Acme, call))).Should().ContainSingle().Subject;
+        var row = (await ListAsync(LiveSessionRecord.Of(
+            "as-d13-parsed", Acme, call, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId)))
+            .Should().ContainSingle().Subject;
 
         row.AgentId.Should().Be(AgentGuid, "the id parsed from the queue-member interface");
         row.AgentId.Should().Be(AgentAssistBridge.DeriveAgentId(Acme, call.AgentInterface, call.AgentId),
@@ -90,7 +92,7 @@ public sealed class ActiveSessionAgentAndSentimentTests : IDisposable
     [InlineData(null)]
     public async Task GetActiveSessions_ShouldWriteNullAgentIdAndName_WhenTheInterfaceDoesNotParse(string? agentInterface)
     {
-        var items = await ListAsync(LiveSessionRecord.Of("as-d13-unparsed", Acme, Call(agentInterface)));
+        var items = await ListAsync(LiveSessionRecord.Of("as-d13-unparsed", Acme, Call(agentInterface), connectedAgentInterface: agentInterface));
 
         var row = items.Should().ContainSingle().Subject;
         row.AgentId.Should().BeNull();
@@ -107,7 +109,9 @@ public sealed class ActiveSessionAgentAndSentimentTests : IDisposable
     {
         var call = Call(agentInterface: null, rawAgentId: "7d1e0f5a2b3c4d5e6f708192a3b4c5d6");
 
-        var row = (await ListAsync(LiveSessionRecord.Of("as-d13-norow", Acme, call))).Should().ContainSingle().Subject;
+        var row = (await ListAsync(LiveSessionRecord.Of(
+            "as-d13-norow", Acme, call, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId)))
+            .Should().ContainSingle().Subject;
 
         row.AgentId.Should().Be("7d1e0f5a2b3c4d5e6f708192a3b4c5d6", "the call's own agent id is the helper's fallback");
         row.AgentName.Should().BeNull("no agent row resolves in the caller's tenant");
@@ -129,7 +133,8 @@ public sealed class ActiveSessionAgentAndSentimentTests : IDisposable
     {
         var live = new FakeLiveSessions();
         var call = Call($"PJSIP/{Acme}-agent-{AgentGuid}");
-        live.Add(AgentAssistLiveSessions.ToLive("as-d13-inproc", call, Acme, "Frustrated"));
+        live.Add(AgentAssistLiveSessions.ToLive(
+            "as-d13-inproc", call, Acme, "Frustrated", connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId));
         var store = new InProcessAgentAssistLiveSessionStore(live);
 
         var row = (await ListAsync([.. await store.ListAsync(Acme, CancellationToken.None)])).Should().ContainSingle().Subject;
@@ -144,8 +149,10 @@ public sealed class ActiveSessionAgentAndSentimentTests : IDisposable
     {
         var store = new MemoryLiveSessionStore(_time);
         string? latest = null;
+        var call = Call($"PJSIP/{Acme}-agent-{AgentGuid}");
         var filing = AgentAssistSessionFiling.Start(
-            "as-d13-filing", Acme, Call($"PJSIP/{Acme}-agent-{AgentGuid}"), store, _time, NullLogger.Instance, () => latest);
+            "as-d13-filing", Acme, call, store, _time, NullLogger.Instance, () => latest,
+            connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId);
         _filings.Add(filing);
         await filing.WhenIdleAsync();
 

@@ -65,7 +65,9 @@ public sealed class AgentAssistSessionFilingTests : IDisposable
 
     private async Task<AgentAssistSessionFiling> StartAsync(string startTimeTenant, CallSession call)
     {
-        var filing = AgentAssistSessionFiling.Start(SessionId, startTimeTenant, call, _store, _time, NullLogger.Instance);
+        var filing = AgentAssistSessionFiling.Start(
+            SessionId, startTimeTenant, call, _store, _time, NullLogger.Instance,
+            connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId);
         _filings.Add(filing);
         await filing.WhenIdleAsync();
         return filing;

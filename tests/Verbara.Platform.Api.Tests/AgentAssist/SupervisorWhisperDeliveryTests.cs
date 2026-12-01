@@ -329,7 +329,8 @@ public sealed class SupervisorWhisperDeliveryTests : IClassFixture<SupervisorWhi
         var acmeConversation = await TrackConversationAsync(Acme, $"{sessionId}.call");
         await TrackConversationAsync(Globex, $"{sessionId}.call");
         var call = Call(sessionId, Acme);
-        var filing = await StartFilingAsync(sessionId, Acme, call);
+        var filing = await StartFilingAsync(
+            sessionId, Acme, call, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId);
 
         call.TenantId = Globex;   // the call's tenant now conflicts with the start-time tenant; no event yet
 
@@ -355,7 +356,9 @@ public sealed class SupervisorWhisperDeliveryTests : IClassFixture<SupervisorWhi
     {
         var sessionId = NewId("expired");
         await TrackConversationAsync(Acme, $"{sessionId}.call");
-        var filing = await StartFilingAsync(sessionId, Acme, Call(sessionId, Acme));
+        var call = Call(sessionId, Acme);
+        var filing = await StartFilingAsync(
+            sessionId, Acme, call, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId);
         filing.Dispose();   // the engine's replica stopped: the record is no longer re-filed
 
         _factory.Time.Advance(AgentAssistSessionFiling.RecordTtl - TimeSpan.FromSeconds(1));

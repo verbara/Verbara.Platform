@@ -51,7 +51,10 @@ internal sealed class AgentAssistLiveSessions : IAgentAssistLiveSessions
         if (_supervisor is null)
             return [];
 
-        return [.. _supervisor.ActiveSessions.Values.Select(s => ToLive(s.SessionId, s.CallSession, s.TenantId, LatestCallerSentimentOf(s)))];
+        // The agent is the admitting connection's, captured by Pro, never the live call's latest member (sdk-2-11-0-pin-cascade L10).
+        return [.. _supervisor.ActiveSessions.Values.Select(s => ToLive(
+            s.SessionId, s.CallSession, s.TenantId, LatestCallerSentimentOf(s),
+            connectedAgentInterface: s.ConnectedAgentInterface, connectedAgentId: s.ConnectedAgentId))];
     }
 
     /// <summary>
@@ -70,12 +73,13 @@ internal sealed class AgentAssistLiveSessions : IAgentAssistLiveSessions
     /// <summary>
     /// Maps one session: the call's tenant is read when this is called (it can be stamped after the session started),
     /// and the owner is <see cref="OwnerTenantOf"/> the call's tenant and the session's start-time
-    /// <paramref name="sessionTenant"/>.
+    /// <paramref name="sessionTenant"/>. <paramref name="connectedAgentInterface"/> and <paramref name="connectedAgentId"/>
+    /// are the connection identity Pro captured when it admitted the session, carried as they are.
     /// </summary>
     internal static LiveAssistSession ToLive(
         string sessionId, CallSession? call, string? sessionTenant, string? sentiment = null,
         string? connectedAgentInterface = null, string? connectedAgentId = null) =>
-        new(sessionId, OwnerTenantOf(call?.TenantId, sessionTenant), call, sentiment);
+        new(sessionId, OwnerTenantOf(call?.TenantId, sessionTenant), call, sentiment, connectedAgentInterface, connectedAgentId);
 
     /// <summary>
     /// The one tenant a live session's call and its start-time snapshot agree on: the call's when only it is set, the

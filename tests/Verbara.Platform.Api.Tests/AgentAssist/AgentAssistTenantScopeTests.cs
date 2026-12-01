@@ -58,7 +58,11 @@ public sealed class AgentAssistTenantScopeTests : IClassFixture<AgentAssistTenan
     private string AddSession(string tenant, string label, bool deliversWhispers = true)
     {
         var id = NewId(label);
-        _factory.Live.Add(AgentAssistLiveSessions.ToLive(id, Call($"{id}.call", tenant), tenant), deliversWhispers);
+        var call = Call($"{id}.call", tenant);
+        _factory.Live.Add(
+            AgentAssistLiveSessions.ToLive(
+                id, call, tenant, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId),
+            deliversWhispers);
         return id;
     }
 
@@ -369,7 +373,8 @@ public sealed class AgentAssistTenantScopeTests : IClassFixture<AgentAssistTenan
     {
         var id = NewId("own-listed");
         var call = Call($"{id}.call", Acme);
-        _factory.Live.Add(AgentAssistLiveSessions.ToLive(id, call, Acme));
+        _factory.Live.Add(AgentAssistLiveSessions.ToLive(
+            id, call, Acme, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId));
         var conversation = new Conversation
         {
             ConversationId = EntityId.From($"conv-{Guid.NewGuid():N}"),

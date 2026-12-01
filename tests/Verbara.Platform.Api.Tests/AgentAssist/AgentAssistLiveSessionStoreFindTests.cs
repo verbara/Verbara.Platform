@@ -41,7 +41,7 @@ public sealed class AgentAssistLiveSessionStoreFindTests : IDisposable
 
     private async Task<AgentAssistSessionFiling> FileAsync(MemoryLiveSessionStore store, string startTimeTenant, CallSession call)
     {
-        var filing = AgentAssistSessionFiling.Start(SessionId, startTimeTenant, call, store, _time, NullLogger.Instance);
+        var filing = AgentAssistSessionFiling.Start(SessionId, startTimeTenant, call, store, _time, NullLogger.Instance, connectedAgentId: call.AgentId);
         _filings.Add(filing);
         await filing.WhenIdleAsync();
         return filing;
@@ -54,12 +54,15 @@ public sealed class AgentAssistLiveSessionStoreFindTests : IDisposable
     {
         var live = new FakeLiveSessions();
         var call = Call(Acme);
-        live.Add(AgentAssistLiveSessions.ToLive(SessionId, call, Acme, "Frustrated"));
+        live.Add(AgentAssistLiveSessions.ToLive(
+            SessionId, call, Acme, "Frustrated", connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId));
         var store = new InProcessAgentAssistLiveSessionStore(live);
 
         var found = await FindAsync(store, Acme);
 
-        found.Should().Be(LiveSessionRecord.Of(SessionId, Acme, call, "Frustrated"), "the record ListAsync maps for the same session");
+        found.Should().Be(LiveSessionRecord.Of(
+                SessionId, Acme, call, "Frustrated", connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId),
+            "the record ListAsync maps for the same session");
         found!.AgentId.Should().Be(AgentGuid);
         found.LinkedId.Should().Be(LinkedId);
     }
@@ -123,7 +126,8 @@ public sealed class AgentAssistLiveSessionStoreFindTests : IDisposable
 
         var found = await FindAsync(store, Acme);
 
-        found.Should().Be(LiveSessionRecord.Of(SessionId, Acme, call));
+        found!.AgentId.Should().Be(AgentGuid, "precondition: the filed record names the call's agent");
+        found.Should().Be(LiveSessionRecord.Of(SessionId, Acme, call, connectedAgentId: call.AgentId));
         (await store.ListAsync(Acme, CancellationToken.None)).Should().Equal([found!], "FindAsync returns the record ListAsync returns");
     }
 

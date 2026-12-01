@@ -47,6 +47,8 @@ internal sealed partial class AgentAssistSessionFiling : IDisposable
     private readonly string _sessionId;
     private readonly string? _sessionTenant;
     private readonly CallSession? _call;
+    private readonly string? _connectedAgentInterface;
+    private readonly string? _connectedAgentId;
     private readonly Func<string?> _sentiment;
     private readonly IAgentAssistLiveSessionStore _store;
     private readonly TimeProvider _time;
@@ -71,11 +73,13 @@ internal sealed partial class AgentAssistSessionFiling : IDisposable
 
     private AgentAssistSessionFiling(
         string sessionId, string? sessionTenant, CallSession? call, IAgentAssistLiveSessionStore store, TimeProvider time,
-        ILogger logger, Func<string?>? sentiment)
+        ILogger logger, Func<string?>? sentiment, string? connectedAgentInterface, string? connectedAgentId)
     {
         _sessionId = sessionId;
         _sessionTenant = sessionTenant;
         _call = call;
+        _connectedAgentInterface = connectedAgentInterface;
+        _connectedAgentId = connectedAgentId;
         _sentiment = sentiment ?? NoSentiment;
         _store = store;
         _time = time;
@@ -89,12 +93,15 @@ internal sealed partial class AgentAssistSessionFiling : IDisposable
     /// Starts keeping the record of session <paramref name="sessionId"/>, whose start-time tenant is
     /// <paramref name="sessionTenant"/>, on <paramref name="call"/>: evaluates it now, then on every heartbeat.
     /// <paramref name="sentiment"/> reads the label of the session's latest caller sentiment reading (none when omitted).
+    /// The record's agent is derived from <paramref name="connectedAgentInterface"/> and <paramref name="connectedAgentId"/>,
+    /// the connection identity Pro captured when it admitted the session, never from the live call's member.
     /// </summary>
     public static AgentAssistSessionFiling Start(
         string sessionId, string? sessionTenant, CallSession? call, IAgentAssistLiveSessionStore store, TimeProvider time,
         ILogger logger, Func<string?>? sentiment = null, string? connectedAgentInterface = null, string? connectedAgentId = null)
     {
-        var filing = new AgentAssistSessionFiling(sessionId, sessionTenant, call, store, time, logger, sentiment);
+        var filing = new AgentAssistSessionFiling(
+            sessionId, sessionTenant, call, store, time, logger, sentiment, connectedAgentInterface, connectedAgentId);
         filing.Enqueue();
         return filing;
     }
@@ -208,7 +215,7 @@ internal sealed partial class AgentAssistSessionFiling : IDisposable
         }
 
         var sentiment = _sentiment();
-        var record = LiveSessionRecord.Of(_sessionId, owner, _call, sentiment);
+        var record = LiveSessionRecord.Of(_sessionId, owner, _call, sentiment, _connectedAgentInterface, _connectedAgentId);
         var expiresAt = _time.GetUtcNow() + RecordTtl;
         _filedUntil = expiresAt;   // before the write: a write that times out may still have landed
         await _store.FileAsync(record, expiresAt, CancellationToken.None).ConfigureAwait(false);
