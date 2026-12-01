@@ -5,10 +5,18 @@ namespace Verbara.Platform.Api.Services.AgentAssist;
 
 /// <summary>
 /// One live Agent Assist session as the supervisor routes read it: its id, the one tenant that owns it (or
-/// <see langword="null"/> when none can be told), its call and the label of its latest caller sentiment reading (or
-/// <see langword="null"/> before the first one). Internal, never serialized.
+/// <see langword="null"/> when none can be told), its call, the label of its latest caller sentiment reading (or
+/// <see langword="null"/> before the first one) and the connection identity Pro captured when it admitted the session
+/// (<see cref="ConnectedAgentInterface"/>, <see cref="ConnectedAgentId"/>; <see langword="null"/> when that connection
+/// named none). Internal, never serialized.
 /// </summary>
-internal sealed record LiveAssistSession(string SessionId, string? OwnerTenant, CallSession? Call, string? Sentiment = null);
+internal sealed record LiveAssistSession(
+    string SessionId,
+    string? OwnerTenant,
+    CallSession? Call,
+    string? Sentiment = null,
+    string? ConnectedAgentInterface = null,
+    string? ConnectedAgentId = null);
 
 /// <summary>
 /// The live Agent Assist sessions of this process, seen through Platform. The Pro registry
@@ -64,7 +72,9 @@ internal sealed class AgentAssistLiveSessions : IAgentAssistLiveSessions
     /// and the owner is <see cref="OwnerTenantOf"/> the call's tenant and the session's start-time
     /// <paramref name="sessionTenant"/>.
     /// </summary>
-    internal static LiveAssistSession ToLive(string sessionId, CallSession? call, string? sessionTenant, string? sentiment = null) =>
+    internal static LiveAssistSession ToLive(
+        string sessionId, CallSession? call, string? sessionTenant, string? sentiment = null,
+        string? connectedAgentInterface = null, string? connectedAgentId = null) =>
         new(sessionId, OwnerTenantOf(call?.TenantId, sessionTenant), call, sentiment);
 
     /// <summary>

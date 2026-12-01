@@ -206,7 +206,11 @@ internal sealed partial class AgentAssistBridge : IHostedService, IDisposable
         _sessions.Clear();
     }
 
-    /// <summary>One announced session as the bridge reads it: its id, start-time tenant, call and four streams.</summary>
+    /// <summary>
+    /// One announced session as the bridge reads it: its id, start-time tenant, call, four streams, its latest caller
+    /// sentiment and the connection identity Pro captured when it admitted the session (<see langword="null"/> when that
+    /// connection named none).
+    /// </summary>
     internal sealed record AssistSessionFeed(
         string SessionId,
         string? StartTenant,
@@ -215,7 +219,9 @@ internal sealed partial class AgentAssistBridge : IHostedService, IDisposable
         IObservable<AgentSuggestion> Suggestions,
         IObservable<SentimentReading> Sentiment,
         IObservable<ComplianceAlert> ComplianceAlerts,
-        Func<string?>? LatestCallerSentiment = null)
+        Func<string?>? LatestCallerSentiment = null,
+        string? ConnectedAgentInterface = null,
+        string? ConnectedAgentId = null)
     {
         internal static AssistSessionFeed Of(AgentAssistSession session) => new(
             session.SessionId, session.TenantId, session.CallSession, session.Transcripts, session.Suggestions,

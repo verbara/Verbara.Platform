@@ -92,7 +92,7 @@ internal sealed partial class AgentAssistSessionFiling : IDisposable
     /// </summary>
     public static AgentAssistSessionFiling Start(
         string sessionId, string? sessionTenant, CallSession? call, IAgentAssistLiveSessionStore store, TimeProvider time,
-        ILogger logger, Func<string?>? sentiment = null)
+        ILogger logger, Func<string?>? sentiment = null, string? connectedAgentInterface = null, string? connectedAgentId = null)
     {
         var filing = new AgentAssistSessionFiling(sessionId, sessionTenant, call, store, time, logger, sentiment);
         filing.Enqueue();

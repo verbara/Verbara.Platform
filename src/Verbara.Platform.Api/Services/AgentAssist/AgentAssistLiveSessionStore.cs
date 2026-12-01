@@ -26,7 +26,9 @@ internal sealed record LiveSessionRecord(
     /// <paramref name="ownerTenant"/>. The agent id is the one the session's live events carry
     /// (<see cref="AgentAssistBridge.DeriveAgentId"/> in the owner tenant), or <see langword="null"/> when none is known.
     /// </summary>
-    public static LiveSessionRecord Of(string sessionId, string ownerTenant, CallSession? call, string? sentiment = null) =>
+    public static LiveSessionRecord Of(
+        string sessionId, string ownerTenant, CallSession? call, string? sentiment = null,
+        string? connectedAgentInterface = null, string? connectedAgentId = null) =>
         new(sessionId, ownerTenant, AgentIdOf(ownerTenant, call), call?.QueueName, call?.CallerIdNum, call?.ConnectedAt,
             call?.LinkedId, sentiment);
 
