@@ -72,13 +72,13 @@ public sealed class CallRecordAgentThroughProjectionTests : IAsyncLifetime
         await subscriber.StartAsync(CancellationToken.None);
         try
         {
-            RaiseQueueCall(source, platformMember.SessionId, sdkAgentId: null, offsetSeconds: 0);
-            RaiseQueueCall(source, localMember.SessionId, sdkAgentId: SdkAgentId, offsetSeconds: 1);
+            RaiseQueueCall(source, platformMember.SessionId, sdkAgentId: null, agentInterface: platformMember.AgentInterface, offsetSeconds: 0);
+            RaiseQueueCall(source, localMember.SessionId, sdkAgentId: SdkAgentId, agentInterface: localMember.AgentInterface, offsetSeconds: 1);
 
             var store = host.Services.GetRequiredService<ICompletedSessionStore>();
             var platformRecord = await WaitForRecordAsync(store, platformMember.SessionId);
             var localRecord = await WaitForRecordAsync(store, localMember.SessionId);
-
+            localRecord.AgentInterface.Should().Be($"Local/{SdkAgentId}@from-queue/n", "precondition: the resolver was handed an interface outside Platform's scheme");
             localRecord.AgentId.Should().Be(SdkAgentId,
                 "an interface outside Platform's scheme keeps the agent the Sdk recorded");
             platformRecord.AgentId.Should().Be(PlatformAgentId,
@@ -238,12 +238,12 @@ public sealed class CallRecordAgentThroughProjectionTests : IAsyncLifetime
     }
 
     private static void RaiseQueueCall(
-        Subject<SessionDomainEvent> source, string sessionId, string? sdkAgentId, int offsetSeconds)
+        Subject<SessionDomainEvent> source, string sessionId, string? sdkAgentId, string? agentInterface, int offsetSeconds)
     {
         var start = BaseTime.AddSeconds(offsetSeconds);
         source.OnNext(new CallStartedEvent(sessionId, ServerId, start, CallDirection.Inbound, "5551234"));
         source.OnNext(new CallConnectedEvent(
-            sessionId, ServerId, start.AddSeconds(5), sdkAgentId, QueueName, TimeSpan.FromSeconds(5)));
+            sessionId, ServerId, start.AddSeconds(5), sdkAgentId, QueueName, TimeSpan.FromSeconds(5)) { AgentInterface = agentInterface });
         source.OnNext(new CallEndedEvent(
             sessionId, ServerId, start.AddSeconds(30), HangupCause.NormalClearing, TimeSpan.FromSeconds(30), null));
     }
