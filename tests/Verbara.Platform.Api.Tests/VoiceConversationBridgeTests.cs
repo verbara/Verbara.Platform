@@ -2571,7 +2571,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         using (new AssertionScope())
         {
             conversation.State.Should().Be(ConversationState.Active);
-            (conversation.Owner?.OwnerId?.Value).Should().Be(AgentGuid, NotificationMemberRule + ": A, the member the notification names, is the Owner");
+            OwnerIdOf(conversation).Should().Be(AgentGuid, NotificationMemberRule + ": A, the member the notification names, is the Owner");
             ReservedVoiceAgents().Should().Equal(new[] { AgentGuid }, NotificationMemberRule + ": one unit is reserved for A and none for B");
             events.OfType<VoiceScreenPopEvent>().Select(ev => ev.AgentId).Should().Equal(new[] { AgentGuid },
                 NotificationMemberRule + ": the screen-pop goes to A and only A");
@@ -2596,7 +2596,7 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         await bridge.HandleEventAsync(new CallConnectedEvent("s-link-l2-requeue", "primary", _clock.UtcNow, null, "acme-Support", TimeSpan.FromSeconds(3)) { AgentInterface = AgentInterface });
         using (new AssertionScope())
         {
-            (conversation.Owner?.OwnerId?.Value).Should().Be(AgentGuid, LaterMemberRule + ": precondition: the first connection made A the Owner");
+            OwnerIdOf(conversation).Should().Be(AgentGuid, LaterMemberRule + ": precondition: the first connection made A the Owner");
             ReservedVoiceAgents().Should().Equal(new[] { AgentGuid }, LaterMemberRule + ": precondition: the first connection reserved A's unit");
         }
         session.AgentInterface = SecondAgentInterface; // Sdk 2.11.0: the call went back to a queue and B took it
@@ -2605,13 +2605,18 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         using (new AssertionScope())
         {
             conversation.State.Should().Be(ConversationState.Active);
-            (conversation.Owner?.OwnerId?.Value).Should().Be(AgentGuid, LaterMemberRule + ": the Owner stays A");
+            OwnerIdOf(conversation).Should().Be(AgentGuid, LaterMemberRule + ": the Owner stays A");
             ReservedVoiceAgents().Should().Equal(new[] { AgentGuid }, LaterMemberRule + ": no unit is reserved for B");
             events.OfType<VoiceScreenPopEvent>().Select(ev => ev.AgentId).Should().Equal(new[] { AgentGuid },
                 LaterMemberRule + ": B gets no screen-pop");
             later.State.Should().Be(AgentState.Available, LaterMemberRule + ": B's state never changes");
         }
     }
+
+    // The Owner's id as text, or null when the conversation has no Owner or the Owner names no id. A pattern, not
+    // `Owner?.OwnerId?.Value`: CodeQL reads that chain as a possible null dereference of the nullable `OwnerId`.
+    private static string? OwnerIdOf(Conversation conversation) =>
+        conversation.Owner is { OwnerId: { } ownerId } ? ownerId.Value : null;
 
     private sealed class AcceptingOriginateExecutor : Verbara.Sdk.Pro.Dialer.Execution.OriginateExecutorBase
     {
