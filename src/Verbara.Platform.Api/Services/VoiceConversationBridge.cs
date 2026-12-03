@@ -912,13 +912,16 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
 
     /// <summary>
     /// Outbound click-to-dial linkage (3B.2d.3). An agent-initiated outbound call is NOT a queue call,
-    /// so the SDK raises no <c>CallConnectedEvent</c> for it — only this <c>CallStartedEvent</c> on the
-    /// originating (agent) leg, which is also the one moment that leg is live enough to read the
-    /// <c>VERBARA_OUTBOUND_ID</c> channel var (it returns <c>Error</c> by <c>CallEndedEvent</c>). The
-    /// dial service stamped that var = the pre-created Conversation id, so we link by id (the call's
-    /// direction is misclassified Inbound because <c>outbound-agent</c> isn't a configured outbound
-    /// context — we therefore key off the VAR, not the direction). Every inbound call also raises
-    /// CallStarted on its trunk leg; the var is absent there, so a single GetVar cleanly self-filters.
+    /// so it is not linked through <c>CallConnectedEvent</c>: from Sdk 2.11.0 the SDK raises one when its
+    /// leg answers, naming no member, and <see cref="OnCallConnectedAsync"/> does not act on it because the
+    /// dial service created that Conversation already Active. The link happens here instead, on this
+    /// <c>CallStartedEvent</c> on the originating (agent) leg, which is also the one moment that leg is
+    /// live enough to read the <c>VERBARA_OUTBOUND_ID</c> channel var (it returns <c>Error</c> by
+    /// <c>CallEndedEvent</c>). The dial service stamped that var = the pre-created Conversation id, so we
+    /// link by id (the call's direction is misclassified Inbound because <c>outbound-agent</c> isn't a
+    /// configured outbound context — we therefore key off the VAR, not the direction). Every inbound call
+    /// also raises CallStarted on its trunk leg; the var is absent there, so a single GetVar cleanly
+    /// self-filters.
     /// </summary>
     private async Task OnCallStartedAsync(CallStartedEvent evt)
     {
