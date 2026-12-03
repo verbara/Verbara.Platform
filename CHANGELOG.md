@@ -60,6 +60,13 @@ Platform consumes, and what it does about each:
   these rows, and retention keeps them as any other `session_events` row.
 - **Pro stores each call's final state with no reader yet.** `CallEndedPayload.FinalState` is in the stored event
   payload from `2.34.0-pro`. Nothing reads it until a follow-up projects it, so no CDR label changes.
+- **`GET /metrics` reads the same on OpenTelemetry `1.21.0`.** Its three scrape changes (a `# UNIT` line dropped when
+  the unit is not a suffix of the metric name, array and map attributes written as JSON, a duplicated series dropped)
+  reach no Platform series in the lab's boot scrape. The metric names, the `# TYPE` and `# UNIT` lines and the label
+  keys are the same as on Sdk `2.10.1`, in the plain text and the OpenMetrics formats, with no duplicated series and
+  no array or map label value. The one visible difference is `target_info`'s `telemetry_sdk_version`, `1.20.1` →
+  `1.21.0`. That scrape is a boot with no calls and no licence, so a meter that records only during calls is not in
+  it.
 
 ### Fixed
 
