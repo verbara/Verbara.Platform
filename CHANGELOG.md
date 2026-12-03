@@ -399,6 +399,14 @@ Platform consumes, and what it does about each:
   fix is owned by Pro's `analytics-aggregator-receives-live-events`. After a transfer, the first agent's Agent Assist
   session can keep transcribing and publishing to that agent while the second agent gets no assistance; its fix is
   owned by Pro's `agent-assist-host-call-filter`.
+- **Agent Assist produces no rule-based suggestions and no live compliance alerts yet.** The `2.40.0` notes say that
+  suggestions and compliance alerts reach the agent. The path that delivers them works, but nothing produces them: the
+  engine runs with Pro's default keyword provider over an empty list and no compliance monitor, and the keyword and
+  compliance rules the Platform tenant writes through `/api/v1/admin/agent-assist/keyword-rules` and
+  `.../compliance-rules` are kept in the Api process and read by no part of the engine. What an agent receives today:
+  the live transcript, the caller's sentiment and, since `2.41.0`, a supervisor's text whisper as an
+  `agentassist.suggestion`. Post-call QA compliance (`GET /api/v1/analytics/qa-availability`) is a separate feature and
+  is not affected. Rules that each tenant writes and the engine reads are the follow-up `agent-assist-rules-per-tenant`.
 
 ## [2.41.3] - 2026-11-25
 

@@ -19,6 +19,14 @@ in `GET /api/v1/supervisor/sessions/active` (the console's Monitor list). It nee
 4. The replica streams the audio to the speech provider and publishes the results for the agent the call is
    connected to, and for the users of the call's tenant who read every conversation.
 
+## What the agent receives
+
+An assisted call gives the agent the live transcript and the caller's sentiment, and a supervisor's text whisper
+arrives as a suggestion. No rule-based suggestion and no live compliance alert is produced yet: the engine is given
+no rules, and the keyword and compliance rules stored through `/api/v1/admin/agent-assist/keyword-rules` and
+`.../compliance-rules` are not read by it. Do not rely on Agent Assist to flag a missing compliance phrase. Post-call
+QA compliance is a separate feature.
+
 ## Settings
 
 | Setting (environment form) | Default | What it does |
