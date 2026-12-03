@@ -29,21 +29,21 @@ Platform consumes, and what it does about each:
 - **The voice bridge takes the connecting member from the connection, not from the call session.** The member that
   becomes the Conversation's Owner, reserves the voice unit and gets the screen-pop is now read from the event's
   `AgentInterface`, with no fallback to the session. A first connection handled late, or handled again after a
-  leadership failover, no longer gives the call to a later member.
+  leadership failover, no longer gives the call to a later member. (#748)
 - **A CDR row's disposition is read through the Sdk's call state and hangup cause, cause first.** The CDR list and
   detail read `BUSY` for cause 17 and `NO ANSWER` for cause 18 or 19 in every final state, then `FAILED` for a failed
   call, `ANSWERED` for a completed one and `OTHER` otherwise, through the Sdk's enums instead of hand-written numbers.
-  Every row Pro writes today is completed, so every label read today stays the same.
+  Every row Pro writes today is completed, so every label read today stays the same. (#748)
 - **A CDR row's `ringDurationMs` subtracts the wait of the call's first connection.** It is the time from the row's
   start to its answer minus that wait (`CompletedSessionRow.FirstWaitTimeMs`, new in Pro `2.34.0-pro`), clamped at 0.
   A row written before the upgrade subtracts its stored wait, which was the first, so it reads as before. A newer row
   that carries no first wait has no `ringDurationMs`, because its stored wait can be a later visit's. A call never
-  answered still has none.
+  answered still has none. (#748)
 - **A queue call answered in two visits is listed under its later agent.** Pro now writes the call record from one
   anchor connection, the last that names a queue or a member, so the record and `GET /api/v1/analytics/cdr?agent=`
   name the agent of the later visit, and a return that names no member (back from a transfer) keeps that agent.
   Platform's resolver names the agent from that connection's member interface. A record written before the upgrade
-  keeps the agent it was written with.
+  keeps the agent it was written with. (#748)
 - **Agent Assist names the agent it admitted.** The supervisor Monitor (`GET /api/v1/supervisor/sessions/active`, with
   or without the Redis backplane), the filed session record and the whisper target name the agent of the connection
   that admitted the session (Pro's `AgentAssistSession.ConnectedAgentInterface` and `ConnectedAgentId`), not the
@@ -52,21 +52,21 @@ Platform consumes, and what it does about each:
   publishes an empty agent. On a re-queued call the second agent gets a session of their own: Pro now gives each setup
   its own snoop ids (`assist-in-<session>-<generation>`), and no Platform code matches a snoop id. Measured in the lab
   on the same Pro code: no session published an empty agent, every Monitor row and whisper target named the admitted
-  agent, and on a re-queued call the Monitor row and the whisper named the second agent in 5 of 5 calls.
+  agent, and on a re-queued call the Monitor row and the whisper named the second agent in 5 of 5 calls. (#748)
 - **The event store keeps one `CallRingNoAnswer` row per unanswered ring.** Sdk `2.11.0` raises the event and Pro
   stores it, so a ringall queue writes more `session_events` rows. Measured in the lab (two runs of 20 calls): 1.0
   stored row per ring (80 of 80 rings), 4 rows per call on a 30 s ring, which extrapolates to 10 rows for a call that
   waits 60 s on 10 members and 30 on 30 members, under the frozen thresholds of 15 and 45. No Platform code reads
-  these rows, and retention keeps them as any other `session_events` row.
+  these rows, and retention keeps them as any other `session_events` row. (#748)
 - **Pro stores each call's final state with no reader yet.** `CallEndedPayload.FinalState` is in the stored event
-  payload from `2.34.0-pro`. Nothing reads it until a follow-up projects it, so no CDR label changes.
+  payload from `2.34.0-pro`. Nothing reads it until a follow-up projects it, so no CDR label changes. (#748)
 - **`GET /metrics` reads the same on OpenTelemetry `1.21.0`.** Its three scrape changes (a `# UNIT` line dropped when
   the unit is not a suffix of the metric name, array and map attributes written as JSON, a duplicated series dropped)
   reach no Platform series in the lab's boot scrape. The metric names, the `# TYPE` and `# UNIT` lines and the label
   keys are the same as on Sdk `2.10.1`, in the plain text and the OpenMetrics formats, with no duplicated series and
   no array or map label value. The one visible difference is `target_info`'s `telemetry_sdk_version`, `1.20.1` →
   `1.21.0`. That scrape is a boot with no calls and no licence, so a meter that records only during calls is not in
-  it.
+  it. (#748)
 
 ### Fixed
 
@@ -366,7 +366,7 @@ Platform consumes, and what it does about each:
   and `.Extensions.Hosting` `1.20.1` → `1.21.0`, and `.Exporter.Prometheus.AspNetCore` `1.20.1-beta.1` →
   `1.21.0-beta.1` (Sdk floors). With them `System.Diagnostics.DiagnosticSource` `11.0.0` appears, declared by
   `OpenTelemetry.Api` `1.21.0`, where the shared framework's copy served before. None of them is pinned centrally, no
-  central pin moves besides the 29, and no package resolves lower, drops or crosses a major.
+  central pin moves besides the 29, and no package resolves lower, drops or crosses a major. (#748)
 - **Pro `2.34.0-pro` reaches Platform** through the event store, the CDR endpoints and Agent Assist the Api registers:
   - The call record's anchor connection (see **Changed**), through the event store and Platform's call-agent resolver.
   - `CompletedSessionRow.FirstWaitTimeMs` and its marker `FirstWaitKnown`, read by the CDR ring time (see **Changed**).
@@ -375,7 +375,7 @@ Platform consumes, and what it does about each:
     record written before it keeps its agent and fields.
   - Agent Assist's member-less admission, its admitted connection identity and its per-setup snoop ids, through the
     Agent Assist host the Api registers (see **Changed**).
-  - Inert on Platform: the stored `CallEndedPayload.FinalState` (see **Changed**).
+  - Inert on Platform: the stored `CallEndedPayload.FinalState` (see **Changed**). (#748)
 
 ### Known limitations
 
