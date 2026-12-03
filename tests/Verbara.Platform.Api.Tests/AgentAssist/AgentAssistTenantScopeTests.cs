@@ -58,7 +58,11 @@ public sealed class AgentAssistTenantScopeTests : IClassFixture<AgentAssistTenan
     private string AddSession(string tenant, string label, bool deliversWhispers = true)
     {
         var id = NewId(label);
-        _factory.Live.Add(AgentAssistLiveSessions.ToLive(id, Call($"{id}.call", tenant), tenant), deliversWhispers);
+        var call = Call($"{id}.call", tenant);
+        _factory.Live.Add(
+            AgentAssistLiveSessions.ToLive(
+                id, call, tenant, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId),
+            deliversWhispers);
         return id;
     }
 
@@ -369,7 +373,8 @@ public sealed class AgentAssistTenantScopeTests : IClassFixture<AgentAssistTenan
     {
         var id = NewId("own-listed");
         var call = Call($"{id}.call", Acme);
-        _factory.Live.Add(AgentAssistLiveSessions.ToLive(id, call, Acme));
+        _factory.Live.Add(AgentAssistLiveSessions.ToLive(
+            id, call, Acme, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId));
         var conversation = new Conversation
         {
             ConversationId = EntityId.From($"conv-{Guid.NewGuid():N}"),
@@ -457,6 +462,74 @@ public sealed class AgentAssistTenantScopeTests : IClassFixture<AgentAssistTenan
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await response.Content.ReadAsStringAsync()).Should().BeEmpty();
+    }
+
+    // ═══ sdk-2-11-0-pin-cascade L10 (task 4.5 steps 2 and 3): with no backplane, the whisper reads the admitted agent ═══
+
+    /// <summary>
+    /// A live session of <see cref="Acme"/> on this replica (no Redis backplane), admitted with
+    /// <paramref name="capturedInterface"/> and a null agent id (app_queue's report), on a call that now names
+    /// <paramref name="liveInterface"/> (none when null) and no agent id; its call's conversation is tracked in acme.
+    /// </summary>
+    private async Task<string> AddAdmittedSessionAsync(string label, string capturedInterface, string? liveInterface)
+    {
+        var id = NewId(label);
+        var call = new CallSession($"s-{id}.call", $"{id}.call", "primary", CallDirection.Inbound)
+        {
+            TenantId = Acme,
+            AgentInterface = liveInterface,
+            QueueName = "support",
+            ConnectedAt = new DateTimeOffset(2026, 11, 6, 15, 1, 0, TimeSpan.Zero),
+        };
+        _factory.Live.Add(AgentAssistLiveSessions.ToLive(
+            id, call, Acme, connectedAgentInterface: capturedInterface, connectedAgentId: null));
+        await TrackConversationAsync(Acme, call.LinkedId);
+        return id;
+    }
+
+    [Fact]
+    public async Task PostWhisper_ShouldTargetTheAdmittedAgent_WhenNoBackplaneIsConfiguredAndTheCallLostItsMember()
+    {
+        var acmeSession = await AddAdmittedSessionAsync("whisper-lost-member", "PJSIP/acme-agent-a1", liveInterface: null);
+        using var recorder = new SuggestionRecorder(_factory.Services.GetRequiredService<PlatformEventBus>());
+        using var acme = _factory.SupervisorClient(Acme);
+
+        using var response = await acme.PostAsJsonAsync(WhisperRoute(acmeSession), new { text = "offer the refund" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent, because: await response.Content.ReadAsStringAsync());
+        recorder.For(acmeSession).Should().ContainSingle().Which.AgentId.Should().Be("a1",
+            "the whisper targets the agent the session was admitted with");
+    }
+
+    [Fact]
+    public async Task PostWhisper_ShouldTargetTheAdmittedAgent_WhenNoBackplaneIsConfiguredAndALaterMemberIsOnTheCall()
+    {
+        var acmeSession = await AddAdmittedSessionAsync("whisper-later-member", "PJSIP/acme-agent-a1", liveInterface: "PJSIP/acme-agent-a2");
+        using var recorder = new SuggestionRecorder(_factory.Services.GetRequiredService<PlatformEventBus>());
+        using var acme = _factory.SupervisorClient(Acme);
+
+        using var response = await acme.PostAsJsonAsync(WhisperRoute(acmeSession), new { text = "offer the refund" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent, because: await response.Content.ReadAsStringAsync());
+        recorder.For(acmeSession).Should().ContainSingle().Which.AgentId.Should().Be("a1",
+            "a later member does not rename the kept session");
+    }
+
+    [Fact]
+    public async Task PostWhisper_ShouldAnswer409_WhenNoBackplaneIsConfiguredAndTheCapturedInterfaceIsOfAnotherTenant()
+    {
+        var acmeSession = await AddAdmittedSessionAsync("whisper-foreign-capture", "PJSIP/globex-agent-a1", liveInterface: "PJSIP/acme-agent-a2");
+        using var recorder = new SuggestionRecorder(_factory.Services.GetRequiredService<PlatformEventBus>());
+        using var acme = _factory.SupervisorClient(Acme);
+
+        using var response = await acme.PostAsJsonAsync(WhisperRoute(acmeSession), new { text = "offer the refund" });
+
+        var body = await response.Content.ReadAsStringAsync();
+        var publishedFor = string.Join(", ", recorder.For(acmeSession).Select(e => e.AgentId));
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict,
+            because: $"a globex interface names no acme agent; the response was {body}, published for agents [{publishedFor}]");
+        JsonNode.Parse(body)!["error"]!.GetValue<string>().Should().Be("whisper-session-not-bound");
+        recorder.For(acmeSession).Should().BeEmpty("nothing is published for a session with no bound agent");
     }
 
     [Fact]

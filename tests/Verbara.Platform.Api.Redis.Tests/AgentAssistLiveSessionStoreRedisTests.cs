@@ -83,7 +83,7 @@ public sealed class AgentAssistLiveSessionStoreRedisTests : IAsyncLifetime
 
     private async Task<AgentAssistSessionFiling> StartOnAAsync(string sessionId, string startTimeTenant, CallSession call)
     {
-        var filing = AgentAssistSessionFiling.Start(sessionId, startTimeTenant, call, StoreA, _time, NullLogger.Instance);
+        var filing = AgentAssistSessionFiling.Start(sessionId, startTimeTenant, call, StoreA, _time, NullLogger.Instance, connectedAgentId: call.AgentId);
         _filings.Add(filing);
         await filing.WhenIdleAsync();
         return filing;
@@ -234,7 +234,11 @@ public sealed class AgentAssistLiveSessionStoreRedisTests : IAsyncLifetime
         var inProcess = new InProcessAgentAssistLiveSessionStore(registry);
         foreach (var tenant in new[] { _demo, _acme })
         {
-            (await ListAsync(StoreB, tenant)).Should().BeEquivalentTo(await ListAsync(inProcess, tenant),
+            var inProcessRows = await ListAsync(inProcess, tenant);
+            inProcessRows.Select(r => r.AgentId).Should().AllBe("agent-7", "precondition: every listed row names the call's agent");
+            if (state == State.Bound && tenant == _demo)
+                inProcessRows.Should().ContainSingle("precondition: the bound session is listed to demo");
+            (await ListAsync(StoreB, tenant)).Should().BeEquivalentTo(inProcessRows,
                 $"state {state}, tenant {(tenant == _demo ? "demo" : "acme")}: the shared list matches this replica's own");
         }
     }
@@ -248,7 +252,8 @@ public sealed class AgentAssistLiveSessionStoreRedisTests : IAsyncLifetime
 
         var found = await StoreB.FindAsync(_demo, "as-find-shown", CancellationToken.None);
 
-        found.Should().Be(LiveSessionRecord.Of("as-find-shown", _demo, Call(_demo)),
+        found!.AgentId.Should().Be("agent-7", "precondition: the filed record names the call's agent");
+        found.Should().Be(LiveSessionRecord.Of("as-find-shown", _demo, Call(_demo), connectedAgentId: "agent-7"),
             "replica B reads what replica A filed");
         (await StoreB.FindAsync(_acme, "as-find-shown", CancellationToken.None)).Should().BeNull("another tenant never finds it");
         (await StoreB.FindAsync(_demo, "as-find-unknown", CancellationToken.None)).Should().BeNull("an unknown id is not found");
@@ -349,7 +354,7 @@ public sealed class AgentAssistLiveSessionStoreRedisTests : IAsyncLifetime
         public bool Ended { get; set; }
 
         public IReadOnlyList<LiveAssistSession> Snapshot() =>
-            Ended ? [] : [AgentAssistLiveSessions.ToLive(sessionId, call, startTimeTenant)];
+            Ended ? [] : [AgentAssistLiveSessions.ToLive(sessionId, call, startTimeTenant, connectedAgentId: call.AgentId)];
 
         public bool TryWhisper(string id, string text) => false;
     }

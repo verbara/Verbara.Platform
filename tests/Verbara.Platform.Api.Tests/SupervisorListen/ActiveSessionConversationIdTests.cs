@@ -28,7 +28,9 @@ public sealed class ActiveSessionConversationIdTests
         _agents.GetByIdsAsync(Arg.Any<TenantId>(), Arg.Any<IReadOnlyCollection<EntityId>>(), Arg.Any<CancellationToken>())
             .Returns(Array.Empty<Agent>());
 
-    private static LiveSessionRecord Live(string sessionId, CallSession? call) => LiveSessionRecord.Of(sessionId, Caller.Value, call);
+    private static LiveSessionRecord Live(string sessionId, CallSession? call) =>
+        LiveSessionRecord.Of(
+            sessionId, Caller.Value, call, connectedAgentInterface: call?.AgentInterface, connectedAgentId: call?.AgentId);
 
     private static CallSession Call(string linkedId) => new($"s-{linkedId}", linkedId, "primary", CallDirection.Inbound)
     {

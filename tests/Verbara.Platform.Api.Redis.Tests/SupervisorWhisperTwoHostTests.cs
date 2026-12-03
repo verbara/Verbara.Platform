@@ -108,7 +108,7 @@ public sealed class SupervisorWhisperTwoHostTests : IAsyncLifetime
         };
         var filing = AgentAssistSessionFiling.Start(
             sessionId, Tenant, call, engine.Services.GetRequiredService<IAgentAssistLiveSessionStore>(), TimeProvider.System,
-            NullLogger.Instance);
+            NullLogger.Instance, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId);
         _filings.Add(filing);
         await filing.WhenIdleAsync();
         return sessionId;
@@ -464,7 +464,9 @@ public sealed class SupervisorWhisperRedisRouteTests : IAsyncLifetime
             }, CancellationToken.None);
         }
 
-        var filing = AgentAssistSessionFiling.Start(sessionId, owner, call, Store, _time, NullLogger.Instance);
+        var filing = AgentAssistSessionFiling.Start(
+            sessionId, owner, call, Store, _time, NullLogger.Instance,
+            connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId);
         _filings.Add(filing);
         await filing.WhenIdleAsync();
         return (sessionId, call, filing);

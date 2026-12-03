@@ -7,6 +7,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using FluentAssertions.Execution;
+using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Services.AgentAssist;
 using Verbara.Sdk;
 using Verbara.Sdk.Ami.Connection;
@@ -47,6 +49,12 @@ public sealed class AgentAssistLiveSessionsRegisteredSessionTests
     private const string AudioSocketUuidVariable = "AUDIOSOCKET_UUID";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(15);
 
+    // sdk-2-11-0-pin-cascade L10 (task 4.5): app_queue admits a queue call with the member's interface and a null agent id.
+    private const string AdmittedInterface = "PJSIP/acme-agent-a1";
+    private const string AdmittedAgent = "a1";
+    private const string LaterInterface = "PJSIP/acme-agent-a2";
+    private const string OtherTenantsInterface = "PJSIP/globex-agent-a1";
+
     [Fact]
     public async Task Snapshot_ShouldOwnNothing_WhenARegisteredSessionsSnapshotTenantDiffersFromItsRestampedCall()
     {
@@ -61,7 +69,7 @@ public sealed class AgentAssistLiveSessionsRegisteredSessionTests
 
         var live = new AgentAssistLiveSessions(engine.Supervisor).Snapshot();
 
-        live.Should().ContainSingle().Which.Should().Be(new LiveAssistSession(call.SessionId, null, call),
+        live.Should().ContainSingle().Which.Should().Be(new LiveAssistSession(call.SessionId, null, call, ConnectedAgentInterface: null, ConnectedAgentId: "agent-1"),
             "a session whose call and recorded tenant disagree is owned by no tenant");
     }
 
@@ -77,7 +85,7 @@ public sealed class AgentAssistLiveSessionsRegisteredSessionTests
 
         var live = new AgentAssistLiveSessions(engine.Supervisor).Snapshot();
 
-        live.Should().ContainSingle().Which.Should().Be(new LiveAssistSession(call.SessionId, Acme, call),
+        live.Should().ContainSingle().Which.Should().Be(new LiveAssistSession(call.SessionId, Acme, call, ConnectedAgentInterface: null, ConnectedAgentId: "agent-1"),
             "the call's late stamp is read through the registered session's call");
     }
 
@@ -92,6 +100,106 @@ public sealed class AgentAssistLiveSessionsRegisteredSessionTests
         var live = new AgentAssistLiveSessions(engine.Supervisor).Snapshot();
 
         live.Should().ContainSingle().Which.Sentiment.Should().BeNull("the list's sentiment is null before the first reading");
+    }
+
+    // ═══ sdk-2-11-0-pin-cascade L10 (task 4.5 steps 2 and 3): the host names the agent Pro admitted ═══
+
+    /// <summary>
+    /// A queue call whose member is <see cref="AdmittedInterface"/> when Pro admits the session (interface only, as
+    /// app_queue's report announces it), then loses that member: the live call names no member and no agent id.
+    /// </summary>
+    private static async Task<(CallSession Call, RegisteredEngine Engine)> AdmitThenLoseMemberAsync(string sessionId, string linkedId)
+    {
+        var call = new CallSession(sessionId, linkedId, ServerId, CallDirection.Inbound) { TenantId = Acme, AgentInterface = AdmittedInterface };
+        var engine = await RegisteredEngine.StartAsync(call, agentInterface: AdmittedInterface, agentId: null);
+        call.AgentInterface = null;   // the call lost its member after admission
+        call.AgentId = null;
+        return (call, engine);
+    }
+
+    private static InProcessAgentAssistLiveSessionStore InProcessStore(RegisteredEngine engine) =>
+        new InProcessAgentAssistLiveSessionStore(new AgentAssistLiveSessions(engine.Supervisor));
+
+    [Fact]
+    public async Task InProcessListAsync_ShouldNameTheAdmittedAgent_WhenTheCallLostItsMemberAfterAdmission()
+    {
+        var (call, engine) = await AdmitThenLoseMemberAsync("aa-reg-lost-list", "1712345678.23");
+        await using var _ = engine;
+
+        var records = await InProcessStore(engine).ListAsync(Acme, CancellationToken.None);
+
+        records.Should().ContainSingle("precondition: the session is owned by acme").Which.AgentId.Should().Be(AdmittedAgent,
+            "the Monitor names the agent of the connection that admitted the session, not the live call's member");
+        call.AgentInterface.Should().BeNull("precondition: the live call names no member");
+    }
+
+    [Fact]
+    public async Task InProcessFindAsync_ShouldNameTheAdmittedAgent_WhenTheCallLostItsMemberAfterAdmission()
+    {
+        var (call, engine) = await AdmitThenLoseMemberAsync("aa-reg-lost-find", "1712345678.24");
+        await using var _ = engine;
+
+        var record = await InProcessStore(engine).FindAsync(Acme, call.SessionId, CancellationToken.None);
+
+        record.Should().NotBeNull("precondition: acme finds its own session");
+        record!.AgentId.Should().Be(AdmittedAgent, "the whisper target is the agent the session was admitted with");
+    }
+
+    [Fact]
+    public async Task AssistSessionFeedOf_ShouldCarryTheAdmittedIdentity_WhenTheCallLostItsMemberAfterAdmission()
+    {
+        // The Sdk's one connect that publishes an agent id (OnAgentConnected) publishes it with the frame's interface.
+        var call = new CallSession("aa-reg-lost-feed", "1712345678.25", ServerId, CallDirection.Inbound) { TenantId = Acme, AgentInterface = AdmittedInterface, AgentId = AdmittedAgent };
+        await using var engine = await RegisteredEngine.StartAsync(call, agentInterface: AdmittedInterface, agentId: AdmittedAgent);
+        call.AgentInterface = null;   // the call lost its member after admission
+        call.AgentId = null;
+
+        var feed = AgentAssistBridge.AssistSessionFeed.Of(engine.Supervisor.ActiveSessions[call.SessionId]);
+
+        (feed.ConnectedAgentInterface, feed.ConnectedAgentId).Should().Be((AdmittedInterface, AdmittedAgent),
+            "the bridge's feed carries both values of the connection that admitted the session");
+    }
+
+    /// <summary>Step 3: a member that joins the kept session later (Pro keeps it) does not rename it.</summary>
+    [Fact]
+    public async Task InProcessListAndFindAsync_ShouldNameTheAdmittedAgent_WhenALaterMemberIsOnTheCall()
+    {
+        var call = new CallSession("aa-reg-later", "1712345678.26", ServerId, CallDirection.Inbound) { TenantId = Acme, AgentInterface = AdmittedInterface };
+        await using var engine = await RegisteredEngine.StartAsync(call, agentInterface: AdmittedInterface, agentId: null);
+        call.AgentInterface = LaterInterface;   // a later member of the same call
+
+        var store = InProcessStore(engine);
+        var listed = await store.ListAsync(Acme, CancellationToken.None);
+        var found = await store.FindAsync(Acme, call.SessionId, CancellationToken.None);
+
+        using (new AssertionScope())
+        {
+            listed.Should().ContainSingle("precondition: the session is owned by acme").Which.AgentId.Should().Be(AdmittedAgent,
+                "the list names the admitted agent, not the later member");
+            found.Should().NotBeNull("precondition: acme finds its own session");
+            found?.AgentId.Should().Be(AdmittedAgent, "the whisper target is the admitted agent, not the later member");
+        }
+    }
+
+    /// <summary>Step 3: a captured interface of another tenant names no agent of the owner tenant.</summary>
+    [Fact]
+    public async Task InProcessListAndFindAsync_ShouldNameNoAgent_WhenTheCapturedInterfaceIsOfAnotherTenant()
+    {
+        var call = new CallSession("aa-reg-foreign", "1712345678.27", ServerId, CallDirection.Inbound) { TenantId = Acme, AgentInterface = OtherTenantsInterface };
+        await using var engine = await RegisteredEngine.StartAsync(call, agentInterface: OtherTenantsInterface, agentId: null);
+        call.AgentInterface = LaterInterface;   // the live call now names an acme agent
+
+        var store = InProcessStore(engine);
+        var listed = await store.ListAsync(Acme, CancellationToken.None);
+        var found = await store.FindAsync(Acme, call.SessionId, CancellationToken.None);
+
+        using (new AssertionScope())
+        {
+            listed.Should().ContainSingle("precondition: the session is owned by acme").Which.AgentId.Should().BeNull(
+                "a globex interface names no acme agent, and the captured id is null");
+            found.Should().NotBeNull("precondition: acme finds its own session");
+            found?.AgentId.Should().BeNull("a globex interface names no acme agent, and the captured id is null");
+        }
     }
 
     /// <summary>The Pro engine running in a bare container, with one session registered for a given call.</summary>
@@ -115,7 +223,12 @@ public sealed class AgentAssistLiveSessionsRegisteredSessionTests
 
         public AgentAssistSupervisor Supervisor { get; }
 
-        public static async Task<RegisteredEngine> StartAsync(CallSession call)
+        /// <summary>
+        /// Starts the engine and registers one session for <paramref name="call"/>, admitted by a
+        /// <see cref="CallConnectedEvent"/> whose positional agent id is <paramref name="agentId"/> and whose
+        /// <c>AgentInterface</c> is <paramref name="agentInterface"/> (by default <c>"agent-1"</c> and none).
+        /// </summary>
+        public static async Task<RegisteredEngine> StartAsync(CallSession call, string? agentInterface = null, string? agentId = "agent-1")
         {
             using var guard = new CancellationTokenSource(Bound);
             var events = new SubscribedSignal();
@@ -153,7 +266,10 @@ public sealed class AgentAssistLiveSessionsRegisteredSessionTests
                            registered.TrySetResult();
                    }))
             {
-                events.OnNext(new CallConnectedEvent(call.SessionId, ServerId, DateTimeOffset.UtcNow, "agent-1", "support", TimeSpan.Zero));
+                events.OnNext(new CallConnectedEvent(call.SessionId, ServerId, DateTimeOffset.UtcNow, agentId, "support", TimeSpan.Zero)
+                {
+                    AgentInterface = agentInterface,
+                });
                 await registered.Task.WaitAsync(guard.Token);
             }
 

@@ -83,7 +83,7 @@ public sealed class CallRecordUpgradeKeepsOldRowsTests : IAsyncLifetime
             var start = BaseTime;
             source.OnNext(new CallStartedEvent(call.SessionId, ServerId, start, CallDirection.Inbound, "5551234"));
             source.OnNext(new CallConnectedEvent(
-                call.SessionId, ServerId, start.AddSeconds(5), null, QueueName, TimeSpan.FromSeconds(5)));
+                call.SessionId, ServerId, start.AddSeconds(5), null, QueueName, TimeSpan.FromSeconds(5)) { AgentInterface = call.AgentInterface });
             source.OnNext(new CallEndedEvent(
                 call.SessionId, ServerId, start.AddSeconds(30), HangupCause.NormalClearing, TimeSpan.FromSeconds(30), null));
 

@@ -122,7 +122,8 @@ public sealed class AgentAssistBoundEmissionAllocationTests(ITestOutputHelper ou
             TenantId = Tenant, AgentInterface = $"PJSIP/{Tenant}-agent-{AgentGuid}", QueueName = "support",
         };
         bridge.Attach(new AgentAssistBridge.AssistSessionFeed(
-            SessionId, StartTenant: null, call, _transcripts, _suggestions, _sentiment, _compliance));
+            SessionId, StartTenant: null, call, _transcripts, _suggestions, _sentiment, _compliance,
+            ConnectedAgentInterface: call.AgentInterface, ConnectedAgentId: call.AgentId));
 
         // The lookup answers synchronously, so the first emission is already bound and published, not held.
         var published = _published;

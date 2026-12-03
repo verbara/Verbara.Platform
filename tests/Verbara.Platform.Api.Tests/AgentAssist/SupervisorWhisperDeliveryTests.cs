@@ -112,9 +112,12 @@ public sealed class SupervisorWhisperDeliveryTests : IClassFixture<SupervisorWhi
         return (sessionId, conversationId);
     }
 
-    private async Task<AgentAssistSessionFiling> StartFilingAsync(string sessionId, string startTimeTenant, CallSession call)
+    private async Task<AgentAssistSessionFiling> StartFilingAsync(
+        string sessionId, string startTimeTenant, CallSession call, string? connectedAgentInterface = null, string? connectedAgentId = null)
     {
-        var filing = AgentAssistSessionFiling.Start(sessionId, startTimeTenant, call, _factory.Monitor, _factory.Time, NullLogger.Instance);
+        var filing = AgentAssistSessionFiling.Start(
+            sessionId, startTimeTenant, call, _factory.Monitor, _factory.Time, NullLogger.Instance,
+            connectedAgentInterface: connectedAgentInterface, connectedAgentId: connectedAgentId);
         _filings.Add(filing);
         await filing.WhenIdleAsync();
         return filing;
@@ -326,7 +329,8 @@ public sealed class SupervisorWhisperDeliveryTests : IClassFixture<SupervisorWhi
         var acmeConversation = await TrackConversationAsync(Acme, $"{sessionId}.call");
         await TrackConversationAsync(Globex, $"{sessionId}.call");
         var call = Call(sessionId, Acme);
-        var filing = await StartFilingAsync(sessionId, Acme, call);
+        var filing = await StartFilingAsync(
+            sessionId, Acme, call, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId);
 
         call.TenantId = Globex;   // the call's tenant now conflicts with the start-time tenant; no event yet
 
@@ -352,7 +356,9 @@ public sealed class SupervisorWhisperDeliveryTests : IClassFixture<SupervisorWhi
     {
         var sessionId = NewId("expired");
         await TrackConversationAsync(Acme, $"{sessionId}.call");
-        var filing = await StartFilingAsync(sessionId, Acme, Call(sessionId, Acme));
+        var call = Call(sessionId, Acme);
+        var filing = await StartFilingAsync(
+            sessionId, Acme, call, connectedAgentInterface: call.AgentInterface, connectedAgentId: call.AgentId);
         filing.Dispose();   // the engine's replica stopped: the record is no longer re-filed
 
         _factory.Time.Advance(AgentAssistSessionFiling.RecordTtl - TimeSpan.FromSeconds(1));
@@ -364,6 +370,64 @@ public sealed class SupervisorWhisperDeliveryTests : IClassFixture<SupervisorWhi
             await ShouldBeRefusalAsync(after, HttpStatusCode.NotFound, error: null);
 
         PublishedFor(sessionId).Select(e => e.Text).Should().Equal(["before expiry"], "nothing is published from the expiry on");
+    }
+
+    // ═══ sdk-2-11-0-pin-cascade L10 (task 4.5 steps 2 and 3): the record filed for the admitted agent ═══
+
+    /// <summary>
+    /// Files, through <see cref="AgentAssistSessionFiling.Start"/>, a session of acme admitted with
+    /// <paramref name="capturedInterface"/> and a null agent id (app_queue's report), on a call that names
+    /// <paramref name="liveInterface"/> (none when null) and no agent id; its call's conversation is tracked in acme.
+    /// </summary>
+    private async Task<string> FileAdmittedAsync(string label, string capturedInterface, string? liveInterface)
+    {
+        var sessionId = NewId(label);
+        await TrackConversationAsync(Acme, $"{sessionId}.call");
+        var call = new CallSession($"call-{sessionId}", $"{sessionId}.call", "server-1", CallDirection.Inbound)
+        {
+            TenantId = Acme, AgentInterface = liveInterface, QueueName = "support",
+        };
+        await StartFilingAsync(sessionId, Acme, call, connectedAgentInterface: capturedInterface, connectedAgentId: null);
+        return sessionId;
+    }
+
+    [Fact]
+    public async Task PostWhisper_ShouldTargetTheAdmittedAgent_WhenTheRecordWasFiledAfterTheCallLostItsMember()
+    {
+        var sessionId = await FileAdmittedAsync("lost-member", "PJSIP/acme-agent-a1", liveInterface: null);
+
+        using var response = await WhisperAsync(Acme, sessionId, new { text = "offer the refund" });
+
+        await ShouldBeNoContentAsync(response);
+        PublishedFor(sessionId).Should().ContainSingle().Which.AgentId.Should().Be("a1",
+            "the record names the agent the session was admitted with");
+    }
+
+    [Fact]
+    public async Task PostWhisper_ShouldTargetTheAdmittedAgent_WhenTheRecordWasFiledWithALaterMemberOnTheCall()
+    {
+        var sessionId = await FileAdmittedAsync("later-member", "PJSIP/acme-agent-a1", liveInterface: "PJSIP/acme-agent-a2");
+
+        using var response = await WhisperAsync(Acme, sessionId, new { text = "offer the refund" });
+
+        await ShouldBeNoContentAsync(response);
+        PublishedFor(sessionId).Should().ContainSingle().Which.AgentId.Should().Be("a1",
+            "a later member does not rename the kept session");
+    }
+
+    [Fact]
+    public async Task PostWhisper_ShouldAnswer409WhisperSessionNotBound_WhenTheCapturedInterfaceIsOfAnotherTenant()
+    {
+        var sessionId = await FileAdmittedAsync("foreign-capture", "PJSIP/globex-agent-a1", liveInterface: "PJSIP/acme-agent-a2");
+
+        using var response = await WhisperAsync(Acme, sessionId, new { text = "offer the refund" });
+
+        var body = await response.Content.ReadAsStringAsync();
+        var publishedFor = string.Join(", ", PublishedFor(sessionId).Select(e => e.AgentId));
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict,
+            because: $"a globex interface names no acme agent; the response was {body}, published for agents [{publishedFor}]");
+        JsonNode.Parse(body)!["error"]!.GetValue<string>().Should().Be("whisper-session-not-bound");
+        PublishedFor(sessionId).Should().BeEmpty("nothing is published for a session with no bound agent");
     }
 
     // ═══ 400: invalid text ═════════════════════════════════════════════════════

@@ -12,8 +12,10 @@ namespace Verbara.Platform.Api.Services;
 /// It answers <see langword="null"/>, which keeps the agent id the Sdk recorded, for an interface outside Platform's
 /// scheme (a <c>Local/…</c> member), of another tenant, of a supervisor's listen slot
 /// (<see cref="AgentInterfaceParser.ListenSlotPrefix"/>) or with a blank id. A pure in-memory parse with no I/O, as the
-/// seam asks, so it does not observe the token. Pro records the interface of the first member that took the call, so a
-/// call answered in two queue visits names its first agent (Pro's first-member limitation, not decided here).
+/// seam asks, so it does not observe the token. Pro passes the interface of the call's anchor connection, the last
+/// connection before the end that named a queue or a member (Pro 2.34.0-pro), so a call answered in two queue visits
+/// names the agent of its later visit and a return that names no member keeps it. A record written before Pro
+/// 2.34.0-pro keeps the agent it was written with: the upgrade does not rewrite it.
 /// </remarks>
 internal sealed class AgentInterfaceCallAgentResolver : ICallAgentResolver
 {

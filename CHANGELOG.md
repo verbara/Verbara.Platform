@@ -20,6 +20,54 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `data/authorized-digests.json`, it also checks both digests against the release ledger. The release workflow's
   digest reminder now also asks for a pull request that moves the chart to the new release. (#468)
 
+### Changed
+
+Verbara.Sdk `2.11.0` announces one `CallConnectedEvent` per answer, each with its own queue, member and wait, and the
+call session names the member of its latest connection. Pro `2.34.0-pro` follows it (see **Dependencies**). What
+Platform consumes, and what it does about each:
+
+- **The voice bridge takes the connecting member from the connection, not from the call session.** The member that
+  becomes the Conversation's Owner, reserves the voice unit and gets the screen-pop is now read from the event's
+  `AgentInterface`, with no fallback to the session. A first connection handled late, or handled again after a
+  leadership failover, no longer gives the call to a later member.
+- **A CDR row's disposition is read through the Sdk's call state and hangup cause, cause first.** The CDR list and
+  detail read `BUSY` for cause 17 and `NO ANSWER` for cause 18 or 19 in every final state, then `FAILED` for a failed
+  call, `ANSWERED` for a completed one and `OTHER` otherwise, through the Sdk's enums instead of hand-written numbers.
+  Every row Pro writes today is completed, so every label read today stays the same.
+- **A CDR row's `ringDurationMs` subtracts the wait of the call's first connection.** It is the time from the row's
+  start to its answer minus that wait (`CompletedSessionRow.FirstWaitTimeMs`, new in Pro `2.34.0-pro`), clamped at 0.
+  A row written before the upgrade subtracts its stored wait, which was the first, so it reads as before. A newer row
+  that carries no first wait has no `ringDurationMs`, because its stored wait can be a later visit's. A call never
+  answered still has none.
+- **A queue call answered in two visits is listed under its later agent.** Pro now writes the call record from one
+  anchor connection, the last that names a queue or a member, so the record and `GET /api/v1/analytics/cdr?agent=`
+  name the agent of the later visit, and a return that names no member (back from a transfer) keeps that agent.
+  Platform's resolver names the agent from that connection's member interface. A record written before the upgrade
+  keeps the agent it was written with.
+- **Agent Assist names the agent it admitted.** The supervisor Monitor (`GET /api/v1/supervisor/sessions/active`, with
+  or without the Redis backplane), the filed session record and the whisper target name the agent of the connection
+  that admitted the session (Pro's `AgentAssistSession.ConnectedAgentInterface` and `ConnectedAgentId`), not the
+  call's current member, which changes on every answer and is cleared by a return that names none. A connection that
+  names no member starts no session (Pro counts `agentassist.sessions.skipped{reason=no_member}`), so no session
+  publishes an empty agent. On a re-queued call the second agent gets a session of their own: Pro now gives each setup
+  its own snoop ids (`assist-in-<session>-<generation>`), and no Platform code matches a snoop id. Measured in the lab
+  on the same Pro code: no session published an empty agent, every Monitor row and whisper target named the admitted
+  agent, and on a re-queued call the Monitor row and the whisper named the second agent in 5 of 5 calls.
+- **The event store keeps one `CallRingNoAnswer` row per unanswered ring.** Sdk `2.11.0` raises the event and Pro
+  stores it, so a ringall queue writes more `session_events` rows. Measured in the lab (two runs of 20 calls): 1.0
+  stored row per ring (80 of 80 rings), 4 rows per call on a 30 s ring, which extrapolates to 10 rows for a call that
+  waits 60 s on 10 members and 30 on 30 members, under the frozen thresholds of 15 and 45. No Platform code reads
+  these rows, and retention keeps them as any other `session_events` row.
+- **Pro stores each call's final state with no reader yet.** `CallEndedPayload.FinalState` is in the stored event
+  payload from `2.34.0-pro`. Nothing reads it until a follow-up projects it, so no CDR label changes.
+- **`GET /metrics` reads the same on OpenTelemetry `1.21.0`.** Its three scrape changes (a `# UNIT` line dropped when
+  the unit is not a suffix of the metric name, array and map attributes written as JSON, a duplicated series dropped)
+  reach no Platform series in the lab's boot scrape. The metric names, the `# TYPE` and `# UNIT` lines and the label
+  keys are the same as on Sdk `2.10.1`, in the plain text and the OpenMetrics formats, with no duplicated series and
+  no array or map label value. The one visible difference is `target_info`'s `telemetry_sdk_version`, `1.20.1` →
+  `1.21.0`. That scrape is a boot with no calls and no licence, so a meter that records only during calls is not in
+  it.
+
 ### Fixed
 
 - **A customer's reply to a CSAT survey sent by email is recorded as a rating.** The Api now keeps a record of each
@@ -309,6 +357,48 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `2.33.0-pro` pin are gone, so the Native AOT image carries one Pro package fewer; no other package leaves the
   restored graph, and no behavior or endpoint changes. The ADR-0023 guard that keeps the package out of the non-AOT
   microservices stays as it is. (#669)
+- **Verbara.Sdk `2.10.1` → `2.11.0` and Verbara.Sdk.Pro `2.33.0-pro` → `2.34.0-pro`**, the 8 `Verbara.Sdk.*` and 21
+  `Verbara.Sdk.Pro.*` pins in one commit: Pro `2.34.0-pro` is built on Sdk `2.11.0`, so moving one side alone
+  downgrades a transitive Sdk package (`NU1605`). The triple is **Sdk `2.11.0` × Pro `2.34.0-pro` × Platform**.
+  `2.34.0-pro` is the only Pro release the hop crosses, and it reaches Platform (below). Floors the restore moved,
+  diffed by package name over the 71 `project.assets.json`, in the Api and its two test projects only:
+  `OpenTelemetry`, `.Api`, `.Api.ProviderBuilderExtensions`, `.Exporter.Console`, `.Exporter.OpenTelemetryProtocol`
+  and `.Extensions.Hosting` `1.20.1` → `1.21.0`, and `.Exporter.Prometheus.AspNetCore` `1.20.1-beta.1` →
+  `1.21.0-beta.1` (Sdk floors). With them `System.Diagnostics.DiagnosticSource` `11.0.0` appears, declared by
+  `OpenTelemetry.Api` `1.21.0`, where the shared framework's copy served before. None of them is pinned centrally, no
+  central pin moves besides the 29, and no package resolves lower, drops or crosses a major.
+- **Pro `2.34.0-pro` reaches Platform** through the event store, the CDR endpoints and Agent Assist the Api registers:
+  - The call record's anchor connection (see **Changed**), through the event store and Platform's call-agent resolver.
+  - `CompletedSessionRow.FirstWaitTimeMs` and its marker `FirstWaitKnown`, read by the CDR ring time (see **Changed**).
+    The event store's first boot on `2.34.0-pro` runs an additive migration (`V006`: the nullable
+    `completed_sessions.first_wait_time_ms` and `first_wait_known`, `false` by default); nothing is rewritten, and a
+    record written before it keeps its agent and fields.
+  - Agent Assist's member-less admission, its admitted connection identity and its per-setup snoop ids, through the
+    Agent Assist host the Api registers (see **Changed**).
+  - Inert on Platform: the stored `CallEndedPayload.FinalState` (see **Changed**).
+
+### Known limitations
+
+- **Until `voice-conversation-follows-the-call` ships, a transferred voice call stays the first agent's
+  conversation.** After agent A's call is transferred to agent B:
+  - A moves to after-call work and is paused when B hangs up, even while A is on another call;
+  - B talks with no voice capacity unit and can receive chats meanwhile;
+  - B cannot transfer the call (`403` `not-owner`);
+  - the callback rescue and the leg verdict are judged on A;
+  - and A's pending pause does not drain.
+- **A first agent who goes Offline past the grace period while B talks leaves the call `failoverStuck`**, shown as
+  escalated on the supervisor board, until the same follow-up.
+- **On a re-queued call the CDR names B, while the conversation, its wrap-up and its typification are A's**, until the
+  same follow-up.
+- **Gate F.** No Platform release that carries this change is delivered outside the test lab with voice transfer
+  enabled before `voice-conversation-follows-the-call` (queue, agent and external transfers) merges, unless the owner
+  signs that release. The same gate holds the follow-ups that project the stored final state and the Asterisk instance
+  identity.
+- **Pro `2.34.0-pro`'s Known limitations that reach Platform.** Live statistics count Sdk `2.11.0` connections wrongly:
+  Platform registers and reads the live aggregator, but nothing feeds it, so the limitation stays dormant here; its
+  fix is owned by Pro's `analytics-aggregator-receives-live-events`. After a transfer, the first agent's Agent Assist
+  session can keep transcribing and publishing to that agent while the second agent gets no assistance; its fix is
+  owned by Pro's `agent-assist-host-call-filter`.
 
 ## [2.41.3] - 2026-11-25
 

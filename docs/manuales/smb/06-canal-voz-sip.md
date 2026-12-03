@@ -438,9 +438,9 @@ Igual que §6 — el agente necesita `extension` + `sipPassword`. Desde la UI de
 | Registrar + recibir ring + **atender** + **colgar** | ✅ | la tarjeta de llamada suena en `/agent`; audio WebRTC bidireccional |
 | **Auto-answer** (opt-in) | ✅ | flag por-agente con cascada al default de la cola; zip-tone al auto-atender; gated en mic concedido |
 | **Hold / Mute / Teclado DTMF** | ✅ | control client-side (SimpleUser) |
-| **Transferencia ciega** a cola / a otro agente / a número externo | ✅ | server-side (AMI Redirect, leader-gated) |
+| **Transferencia ciega** a cola / a otro agente / a número externo | ✅ con límites | server-side (AMI Redirect, leader-gated). **Por ahora la conversación no pasa a quien atiende:** la conversación, el wrap-up y la tipificación quedan con el primer agente, que conserva la llamada en su carga hasta el cuelgue, y sólo ese agente puede transferirla (al segundo la API le responde `403` `not-owner`). Que la conversación siga a quien atiende llega en una versión posterior |
 | **Llamada saliente** (click-to-dial) | ✅ | reusa el stack del Dialer Pro: DNC → ruta→trunk → caller-ID del tenant; rastreada como conversación saliente |
-| **Screen-pop + agent-assist + wrap-up** | ✅ | la llamada es una conversación de voz rastreada (contacto/historial, transcripción/sentimiento, disposición al colgar) |
+| **Screen-pop + agent-assist + wrap-up** | ✅ | la llamada es una conversación de voz rastreada (contacto/historial, transcripción/sentimiento, disposición al colgar). **Agent-assist cubre las llamadas que entran por una cola:** una llamada saliente (click-to-dial) no arranca asistencia, y tras una transferencia directa a otro agente la asistencia sigue con el primer agente |
 
 > El **caller-ID saliente** se setea por tenant (Configuración → caller-ID saliente). Sin él, se usa el default del trunk.
 

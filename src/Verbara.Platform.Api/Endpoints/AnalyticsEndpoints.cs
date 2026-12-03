@@ -6,11 +6,13 @@ using Verbara.Platform.Bot;
 using Verbara.Platform.Core;
 using Verbara.Platform.Queues;
 using Verbara.Platform.Typification.Licensing;
+using Verbara.Sdk.Enums;
 using Verbara.Sdk.Pro.Analytics;
 using Verbara.Sdk.Pro.CallAnalytics.Domain;
 using Verbara.Sdk.Pro.CallAnalytics.Store;
 using Verbara.Sdk.Pro.EventStore;
 using Verbara.Sdk.Pro.Licensing;
+using Verbara.Sdk.Sessions;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 
@@ -551,16 +553,23 @@ internal static class AnalyticsEndpoints
 
     // ─── CDR Helpers ──────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// A CDR row's disposition: its hangup cause first, in every final state, then its final state, both read through
+    /// the Sdk's enums (the row stores them as numbers). Busy is <c>BUSY</c>; no user response and no answer are
+    /// <c>NO ANSWER</c>; otherwise <see cref="CallSessionState.Failed"/> is <c>FAILED</c>,
+    /// <see cref="CallSessionState.Completed"/> is <c>ANSWERED</c> and any other state is <c>OTHER</c>.
+    /// </summary>
     private static string MapDisposition(int? hangupCause, int finalState)
     {
-        // FinalState values: Connected=4, Completed=8, Failed=9
-        if (finalState == 9) return "FAILED";
-        if (hangupCause == 17) return "BUSY";
-        if (hangupCause is 18 or 19) return "NO ANSWER";
-        if (hangupCause == 16 && finalState == 8) return "ANSWERED";
-        if (hangupCause is null && finalState == 8) return "ANSWERED";
-        if (finalState == 8) return "ANSWERED";
-        return "OTHER";
+        var state = (CallSessionState)finalState;
+        return (HangupCause?)hangupCause switch
+        {
+            HangupCause.UserBusy => "BUSY",
+            HangupCause.NoUserResponse or HangupCause.NoAnswer => "NO ANSWER",
+            _ when state == CallSessionState.Failed => "FAILED",
+            _ when state == CallSessionState.Completed => "ANSWERED",
+            _ => "OTHER",
+        };
     }
 
     private static bool ComputeSlaMet(long? waitTimeMs, long thresholdMs)
@@ -577,14 +586,30 @@ internal static class AnalyticsEndpoints
             _ => "Transfer",
         };
 
+    /// <summary>
+    /// The time from the row's start to its answer minus the wait of the call's first connection, clamped at 0, or
+    /// <see langword="null"/> when the call was never answered or that wait is not known. The first wait is the row's
+    /// <see cref="CompletedSessionRow.FirstWaitTimeMs"/>; a row written before that field existed
+    /// (<see cref="CompletedSessionRow.FirstWaitKnown"/> false) stored the first wait as its
+    /// <see cref="CompletedSessionRow.WaitTimeMs"/>, and a newer row with no first wait has no ring time, because its
+    /// <see cref="CompletedSessionRow.WaitTimeMs"/> is the anchor connection's wait, which may be a later visit's.
+    /// </summary>
     private static long? ComputeRingDurationMs(CompletedSessionRow row)
     {
         if (row.ConnectedAt is not { } connected)
             return null;
 
         var totalBeforeAnswer = (long)(connected - row.StartedAt).TotalMilliseconds;
-        var ring = totalBeforeAnswer - (row.WaitTimeMs ?? 0);
-        return ring > 0 ? ring : 0;
+        long? ring = row switch
+        {
+            { FirstWaitTimeMs: { } firstWait } => totalBeforeAnswer - firstWait,
+            { FirstWaitKnown: false } => totalBeforeAnswer - (row.WaitTimeMs ?? 0),
+            _ => null,
+        };
+        if (ring is not { } known)
+            return null;
+
+        return known > 0 ? known : 0;
     }
 
     /// <summary>

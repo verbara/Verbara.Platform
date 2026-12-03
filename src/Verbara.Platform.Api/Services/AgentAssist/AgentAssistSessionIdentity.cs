@@ -10,8 +10,8 @@ namespace Verbara.Platform.Api.Services.AgentAssist;
 /// <list type="bullet">
 /// <item><c>owner</c>: <see cref="AgentAssistLiveSessions.OwnerTenantOf"/> the call's tenant (read live) and the
 /// session's start-time tenant, the function the Monitor list uses;</item>
-/// <item><c>agentId</c>: <see cref="AgentAssistBridge.DeriveAgentId"/> in the owner, re-derived whenever the owner
-/// changes;</item>
+/// <item><c>agentId</c>: <see cref="AgentAssistBridge.DeriveAgentId"/> in the owner over the connection identity Pro
+/// captured when it admitted the session (never the live call's member), re-derived whenever the owner changes;</item>
 /// <item><c>conversationId</c>: the conversation of the call's linked id in the owner, looked up at most once per
 /// <see cref="LookupInterval"/> while unresolved. A change of owner drops the resolved conversation and discards a
 /// lookup started under the former owner, so an event never pairs one tenant with another tenant's conversation.</item>
@@ -48,6 +48,8 @@ internal sealed partial class AgentAssistSessionIdentity : IDisposable
     private readonly string _sessionId;
     private readonly string? _startTenant;
     private readonly CallSession? _call;
+    private readonly string? _connectedAgentInterface;
+    private readonly string? _connectedAgentId;
     private readonly IConversationStore _conversations;
     private readonly PlatformEventBus _bus;
     private readonly TimeProvider _time;
@@ -73,11 +75,14 @@ internal sealed partial class AgentAssistSessionIdentity : IDisposable
 
     public AgentAssistSessionIdentity(
         string sessionId, string? startTenant, CallSession? call, IConversationStore conversations, PlatformEventBus bus,
-        TimeProvider time, ILogger logger, AgentAssistHeldEventMetrics? metrics)
+        TimeProvider time, ILogger logger, AgentAssistHeldEventMetrics? metrics,
+        string? connectedAgentInterface = null, string? connectedAgentId = null)
     {
         _sessionId = sessionId;
         _startTenant = startTenant;
         _call = call;
+        _connectedAgentInterface = connectedAgentInterface;
+        _connectedAgentId = connectedAgentId;
         _conversations = conversations;
         _bus = bus;
         _time = time;
@@ -289,7 +294,7 @@ internal sealed partial class AgentAssistSessionIdentity : IDisposable
         _generation++;
         _conversationId = null;
         _lastLookupAt = DateTimeOffset.MinValue;
-        _agentId = owner is null ? string.Empty : AgentAssistBridge.DeriveAgentId(owner, _call?.AgentInterface, _call?.AgentId);
+        _agentId = owner is null ? string.Empty : AgentAssistBridge.DeriveAgentId(owner, _connectedAgentInterface, _connectedAgentId);
     }
 
     private bool IsBoundLocked(DateTimeOffset now) =>
