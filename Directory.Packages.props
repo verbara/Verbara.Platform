@@ -20,7 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageVersion Include="Npgsql" Version="10.0.3" />
+    <PackageVersion Include="Npgsql" Version="11.0.0" />
     <PackageVersion Include="Verbara.Sdk.Data.Npgsql" Version="2.11.0" />
     <PackageVersion Include="Verbara.Sdk.Cluster.Primitives" Version="2.11.0" />
     <PackageVersion Include="Verbara.Sdk.Cluster.Postgres" Version="2.11.0" />
