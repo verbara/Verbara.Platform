@@ -92,6 +92,11 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     internal const string DialerContactIdKey = "dialerContactId";
     /// <summary>Session and Conversation metadata key of the originate's action id, the key of the dialer's disposition.</summary>
     internal const string DialerActionIdKey = "dialerActionId";
+    /// <summary>
+    /// Session metadata key of the <see cref="OutboundIdVariable"/> value read at <c>CallStarted</c>: the Conversation the
+    /// call's leg names. The queue path links that Conversation instead of creating one (#759).
+    /// </summary>
+    private const string OutboundConversationIdKey = "outboundConversationId";
 
     private readonly ICallSessionManager _sessions;
     private readonly VerbaraServerPool _serverPool;
@@ -340,15 +345,21 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
 
         var tenantId = new TenantId(tenant);
 
-        // Idempotent per call (LinkedId): a re-emission for the same physical call is a no-op.
-        // This early-return is ALSO what prevents a duplicate Conversation for a W5b callback-rescue
-        // call: CallbackOriginator pre-created the tracked Conversation, and the preceding CallStarted →
-        // LinkOutboundCallAsync already stamped its VoiceLinkedId by then (CallStarted precedes
-        // CallQueued, and the per-session stripe lock preserves that order), so FindByVoiceLinkedIdAsync
-        // finds it here and we skip the create — the rescue Conversation flows through the queue unchanged.
+        // Idempotent per call (LinkedId): a re-emission for the same physical call is a no-op. For a W5b
+        // callback-rescue call this normally finds the Conversation CallbackOriginator saved before its Originate,
+        // which the preceding CallStarted → LinkOutboundCallAsync stamped (CallStarted precedes CallQueued, and the
+        // per-session stripe lock preserves that order).
         var existing = await _conversations.FindByVoiceLinkedIdAsync(tenantId, session.LinkedId, CancellationToken.None).ConfigureAwait(false);
         if (existing is not null)
             return;
+
+        // A call whose leg names a Conversation in VERBARA_OUTBOUND_ID never gets a second one (#759): when CallStarted
+        // found no row to link, the queue entry links the named Conversation now, or creates nothing if it is gone.
+        if (OutboundConversationIdOf(session) is { } outboundId)
+        {
+            await LinkNamedConversationAsync(tenantId, session, outboundId).ConfigureAwait(false);
+            return;
+        }
 
         // The caller leg: the inbound trunk leg, or a campaign call's originated trunk leg. The tenant
         // resolution read TENANT_ID off it, and the reason and dialer vars ride alongside it.
@@ -954,6 +965,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
             return;
         }
 
+        // Stash the named Conversation on the session: if the link below finds no row yet, the queue path links it
+        // instead of creating a second Conversation for the call (#759).
+        session.SetMetadata(OutboundConversationIdKey, correlationId);
+
         var tenant = await GetChannelVarAsync(server, channel, TenantVariable).ConfigureAwait(false);
         if (string.IsNullOrEmpty(tenant))
             return;
@@ -980,9 +995,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         // already correlated via the dial response; the screen-pop carries the correlationId for other
         // consumers + consistency. session.Extension is the dialed number (Originate Exten).
         //
-        // This method ALSO links W5b voice caller-rescue Conversations: CallbackOriginator pre-creates
-        // them with Owner=null (no agent placed the call — it's a system callback to the dropped customer)
-        // and the same VERBARA_OUTBOUND_ID correlation var, so the link/stamp above runs for them too. For
+        // This method ALSO links W5b voice caller-rescue Conversations: CallbackOriginator saves them before
+        // its Originate with Owner=null (no agent placed the call — it's a system callback to the dropped customer)
+        // and the same VERBARA_OUTBOUND_ID correlation var, so the link/stamp above runs for them too (and, should
+        // the row be missing here, OnCallQueuedAsync links it from the stashed id). For
         // those the Owner=null screen-pop / Busy block below is intentionally SKIPPED:
         // a rescue call has no owning agent yet — it enters the [stasis-queue] like any inbound queue call
         // and is activated normally (owner assigned, screen-pop, capacity, Busy) by OnCallConnectedAsync
@@ -1029,6 +1045,32 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         if (!string.IsNullOrWhiteSpace(dialerActionId))
             session.SetMetadata(DialerActionIdKey, dialerActionId);
     }
+
+    /// <summary>
+    /// Links the Conversation a call's leg named in <c>VERBARA_OUTBOUND_ID</c> at queue entry, when the <c>CallStarted</c>
+    /// link found no row (#759): stamps the call's linked id on it if unset. A missing row is logged and nothing is
+    /// created, so the call never gets a second Conversation.
+    /// </summary>
+    private async Task LinkNamedConversationAsync(TenantId tenantId, CallSession session, string outboundId)
+    {
+        var conversation = await _conversations.GetByIdAsync(tenantId, EntityId.From(outboundId), CancellationToken.None).ConfigureAwait(false);
+        if (conversation is null)
+        {
+            LogNamedConversationMissing(session.SessionId, outboundId, tenantId.Value);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(conversation.VoiceLinkedId))
+            return;
+
+        conversation.VoiceLinkedId = session.LinkedId;
+        conversation.UpdatedAt = _clock.UtcNow;
+        await _conversations.SaveAsync(conversation, CancellationToken.None).ConfigureAwait(false);
+        LogOutboundLinked(conversation.ConversationId.Value, tenantId.Value, session.LinkedId);
+    }
+
+    /// <summary>The Conversation id the call's leg named, stashed at <c>CallStarted</c>, or <see langword="null"/>.</summary>
+    private static string? OutboundConversationIdOf(CallSession session) => MetadataOf(session, OutboundConversationIdKey);
 
     /// <summary>A non-blank session metadata value, or <see langword="null"/>.</summary>
     private static string? MetadataOf(CallSession session, string key) =>
@@ -1099,6 +1141,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-CONV] Session {SessionId}: no tracked Conversation found on {Event} — skipping its update.")]
     private partial void LogConversationMissing(string sessionId, string @event);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "[VOICE-CONV] Session {SessionId}: queued call names Conversation {ConversationId} of tenant {TenantId}, which does not exist — creating none.")]
+    private partial void LogNamedConversationMissing(string sessionId, string conversationId, string tenantId);
 
     [LoggerMessage(Level = LogLevel.Debug,
         Message = "[VOICE-CONV] Session {SessionId}: a connection that names no member has no tracked Conversation — nothing to update.")]

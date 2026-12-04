@@ -1221,6 +1221,57 @@ public sealed class VoiceConversationBridgeTests : IDisposable
     }
 
     [Fact]
+    public async Task OnCallQueued_ShouldLinkTheNamedRescueConversationAndCreateNone_WhenCallStartFoundNoRow()
+    {
+        // callback-rescue-links-its-conversation (#759): CallStarted reached the bridge before the rescue row existed,
+        // so its link found nothing. The queue entry must link the conversation the leg names, never create a second.
+        AddPrimaryServer();
+        StubContact();
+        var conv = RescueConversation(EntityId.New().Value, "1");
+        Conversation? notSavedYet = null;
+        _conversations.GetByIdAsync(new TenantId(Tenant), conv.ConversationId, Arg.Any<CancellationToken>())
+            .Returns(notSavedYet, conv);
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-rescue-late", Arg.Any<CancellationToken>())
+            .ReturnsNull();
+        StubGetVarFor("VERBARA_OUTBOUND_ID", conv.ConversationId.Value);
+        StubGetVarFor("TENANT_ID", Tenant);
+        var session = new CallSession("s-rescue-late", "link-rescue-late", "primary", CallDirection.Inbound);
+        _sessions.GetById("s-rescue-late").Returns(session);
+        var bridge = CreateBridge();
+
+        await bridge.LinkOutboundCallAsync(session, "PJSIP/t-7-00000001");
+        await bridge.HandleEventAsync(new CallQueuedEvent("s-rescue-late", "primary", _clock.UtcNow, "acme-Support", 10));
+
+        await _conversations.DidNotReceive().SaveAsync(
+            Arg.Is<Conversation>(c => c != null && c.ConversationId != conv.ConversationId), Arg.Any<CancellationToken>());
+        await _conversations.Received(1).SaveAsync(
+            Arg.Is<Conversation>(c => c != null && c.ConversationId == conv.ConversationId && c.VoiceLinkedId == "link-rescue-late"),
+            Arg.Any<CancellationToken>());
+        conv.Metadata.Should().ContainKey("direction").WhoseValue.Should().Be("callback-rescue");
+    }
+
+    [Fact]
+    public async Task OnCallQueued_ShouldCreateNoConversation_WhenTheNamedRescueConversationIsMissing()
+    {
+        AddPrimaryServer();
+        StubContact();
+        var named = EntityId.New();
+        _conversations.GetByIdAsync(Arg.Any<TenantId>(), named, Arg.Any<CancellationToken>()).ReturnsNull();
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), "link-rescue-gone", Arg.Any<CancellationToken>())
+            .ReturnsNull();
+        StubGetVarFor("VERBARA_OUTBOUND_ID", named.Value);
+        StubGetVarFor("TENANT_ID", Tenant);
+        var session = new CallSession("s-rescue-gone", "link-rescue-gone", "primary", CallDirection.Inbound);
+        _sessions.GetById("s-rescue-gone").Returns(session);
+        var bridge = CreateBridge();
+
+        await bridge.LinkOutboundCallAsync(session, "PJSIP/t-7-00000002");
+        await bridge.HandleEventAsync(new CallQueuedEvent("s-rescue-gone", "primary", _clock.UtcNow, "acme-Support", 10));
+
+        await _conversations.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task OnCallConnected_ShouldActivateRescueConversationPreservingMetadata_WhenAnswered()
     {
         var session = MakeSession("link-rescue-conn", Tenant, AgentInterface);

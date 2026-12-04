@@ -70,6 +70,13 @@ Platform consumes, and what it does about each:
 
 ### Fixed
 
+- **A rescue callback keeps one conversation.** When an agent's call dropped and Platform called the customer back,
+  the call could end up on a second conversation: the agent, the wrap-up and the call were recorded there, without
+  the rescue details (`direction`, `rescuedFrom`, `callbackAttempts`) or the customer's contact, while the rescue
+  conversation was later closed as abandoned. The rescue conversation now exists before the callback is dialed, and
+  the call is linked to it; a callback the trunk refuses still leaves no conversation behind. Conversations
+  already split this way are not merged. (#759)
+
 - **A customer's reply to a CSAT survey sent by email is recorded as a rating.** The Api now keeps a record of each
   CSAT survey email it sends, with the conversation, survey and queue the reply belongs to, and the mail service finds
   it from the reply address. Before, the reply was read but matched no survey, and no rating was stored. A survey is

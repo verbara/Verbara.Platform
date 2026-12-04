@@ -22,7 +22,7 @@ namespace Verbara.Platform.Api.Tests.Services;
 /// resolved trunk into the inbound <c>[stasis-queue]</c> contract, sets the QUEUE_NAME + correlation +
 /// front-of-queue (QUEUE_PRIO) channel vars, and persists a tracked Voice/Queued rescue Conversation
 /// (direction=callback-rescue, rescuedFrom + callbackAttempts metadata, ContactId reused from the original)
-/// ONLY on a successful Originate.
+/// BEFORE the Originate is sent, removed again when the Originate is rejected (#759).
 /// </summary>
 public sealed class CallbackOriginatorTests
 {
@@ -140,16 +140,66 @@ public sealed class CallbackOriginatorTests
     }
 
     [Fact]
-    public async Task OriginateCallbackAsync_ShouldReturnFalseAndNotSaveConversation_WhenOriginateRejected()
+    public async Task OriginateCallbackAsync_ShouldSaveTheRescueConversationBeforeTheOriginate_WhenDialing()
+    {
+        // callback-rescue-links-its-conversation (#759): the bridge links the call at CallStarted, which arrives while
+        // the Originate is still in flight, so the row must already exist when the dial goes out.
+        var savedBeforeOriginate = false;
+        _executor.OnExecute = () => savedBeforeOriginate = _conversations.ReceivedCalls()
+            .Any(c => c.GetMethodInfo().Name == nameof(IConversationStore.SaveAsync));
+        var sut = CreateService();
+
+        await sut.OriginateCallbackAsync(TenantId, "+15551234567", _queueId, _rescuedFrom, 1, CancellationToken.None);
+
+        savedBeforeOriginate.Should().BeTrue("the rescue conversation is persisted before the Originate is sent");
+        await _conversations.Received(1).SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task OriginateCallbackAsync_ShouldReturnFalseAndLeaveNoConversation_WhenOriginateRejected()
     {
         _executor.Result = new OriginateResult(false, null, "trunk-down");
+        Conversation? saved = null;
+        await _conversations.SaveAsync(Arg.Do<Conversation>(c => saved = c), Arg.Any<CancellationToken>());
         var sut = CreateService();
 
         var accepted = await sut.OriginateCallbackAsync(
             TenantId, "+15551234567", _queueId, _rescuedFrom, 1, CancellationToken.None);
 
         accepted.Should().BeFalse();
-        await _conversations.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+        saved.Should().NotBeNull();
+        await _conversations.Received(1).DeleteIfNoMessagesAsync(TenantId, saved!.ConversationId, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task OriginateCallbackAsync_ShouldReturnFalse_WhenTheRejectedConversationCannotBeRemoved()
+    {
+        _executor.Result = new OriginateResult(false, null, "trunk-down");
+        _conversations.DeleteIfNoMessagesAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>())
+            .Returns<Task<bool>>(_ => throw new InvalidOperationException("db down"));
+        var sut = CreateService();
+
+        var accepted = await sut.OriginateCallbackAsync(
+            TenantId, "+15551234567", _queueId, _rescuedFrom, 1, CancellationToken.None);
+
+        accepted.Should().BeFalse("a failed cleanup is logged, never thrown into the rescue worker");
+    }
+
+    [Fact]
+    public async Task OriginateCallbackAsync_ShouldReturnFalseAndKeepTheConversation_WhenOriginateThrows()
+    {
+        // The channel may exist after a thrown Originate; deleting a row the bridge is about to link would bring the
+        // duplicate back. An unanswered row is closed by the queue-timeout sweep.
+        _executor.Throw = new TimeoutException("ami timeout");
+        var sut = CreateService();
+
+        var accepted = await sut.OriginateCallbackAsync(
+            TenantId, "+15551234567", _queueId, _rescuedFrom, 1, CancellationToken.None);
+
+        accepted.Should().BeFalse();
+        await _conversations.Received(1).SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+        await _conversations.DidNotReceive().DeleteIfNoMessagesAsync(
+            Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -231,6 +281,8 @@ public sealed class CallbackOriginatorTests
         public OriginateAction? LastAction;
         public string? LastNode;
         public OriginateResult Result = new(true, "act-1", null);
+        public Exception? Throw;
+        public Action? OnExecute;
 
         // Pro/ADR-0016: the spend-point license check lives on the non-virtual ExecuteAsync
         // template method; derived executors override ExecuteCoreAsync. No guard is passed, so
@@ -239,6 +291,9 @@ public sealed class CallbackOriginatorTests
         {
             LastAction = action;
             LastNode = nodeId;
+            OnExecute?.Invoke();
+            if (Throw is not null)
+                throw Throw;
             return ValueTask.FromResult(Result);
         }
     }

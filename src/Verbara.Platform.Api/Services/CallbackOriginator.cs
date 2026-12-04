@@ -16,7 +16,8 @@ internal interface ICallbackOriginator
     /// Originates a rescue callback to <paramref name="number"/>, routing the answered customer into
     /// their origin queue (<paramref name="originQueueId"/>) at the FRONT (Asterisk QUEUE_PRIO). Creates a
     /// tracked Conversation (Queued, Voice, metadata rescuedFrom + callbackAttempts + direction=callback-rescue)
-    /// ONLY after a successful Originate (no orphan on failure). Returns true iff the Originate was accepted.
+    /// BEFORE the Originate is sent, so the bridge can link the call to it at CallStarted; a rejected Originate
+    /// removes it again (no orphan), a thrown one keeps it. Returns true iff the Originate was accepted.
     /// Caller MUST be leader-gated (the AMI single-writer contract) — the CallbackRescueWorker is.
     /// </summary>
     Task<bool> OriginateCallbackAsync(TenantId tenantId, string number, EntityId originQueueId, EntityId rescuedFrom, int callbackAttempts, CancellationToken ct);
@@ -40,8 +41,12 @@ internal interface ICallbackOriginator
 /// <c>VERBARA_OUTBOUND_ID</c> channel variable: <see cref="VoiceConversationBridge"/>'s
 /// <c>OnCallStarted</c>/<c>LinkOutboundCallAsync</c> already reads it on every start leg and stamps the
 /// real <c>VoiceLinkedId</c> onto the matching pre-created Conversation (for a Queue/null-owned conv it
-/// just links — the agent-only screen-pop branch is skipped). The Conversation row is persisted only
-/// AFTER a successful Originate so a rejected dial never leaves an orphan.</para>
+/// just links — the agent-only screen-pop branch is skipped). The Conversation row is persisted BEFORE the
+/// Originate: the async Originate returns only once the customer answers or the dial fails, while CallStarted reaches
+/// the bridge as soon as the leg exists, so a row saved afterwards is missed and the bridge would create a second
+/// Conversation for the call (issue #759). A rejected Originate deletes the row again, so a refused dial never leaves
+/// an orphan; a thrown Originate keeps it, because the call may exist (an unanswered row is closed by the queue-timeout
+/// sweep).</para>
 ///
 /// <para>DNC is intentionally SKIPPED — a rescue callback returns a call to someone who just called us;
 /// DNC (cold-outbound compliance) does not apply. The caller (<c>CallbackRescueWorker</c>, task A6) MUST
@@ -121,10 +126,34 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         var tenant = await _tenants.GetAsync(tenantId.Value, ct).ConfigureAwait(false);
         var callerId = tenant?.Options.OutboundCallerId ?? "";
 
-        // The Conversation id IS the correlation id stamped on the Originate — the bridge links by id.
-        // Generated up front so the channel var carries it; the row is persisted only after a successful
-        // Originate so a rejected dial leaves no orphan.
+        // The Conversation id IS the correlation id stamped on the Originate — the bridge links by id. The row is
+        // persisted before the Originate (see the class remarks, #759) and never saved again by this method: once the
+        // dial is out the bridge may already have stamped the call's linked id on it, and a second save of this copy
+        // would clear that link.
         var conversationId = EntityId.New();
+
+        // Same customer as the dropped call → reuse the original conversation's ContactId. The original
+        // is in WrapUp (the dead-leg flow parks it there) so it should always load; if it is gone, resolve
+        // the contact by the dialed number via the inbound identity resolver.
+        var contactId = await ResolveContactIdAsync(tenantId, dialNumber, rescuedFrom, ct).ConfigureAwait(false);
+
+        var conversation = new Conversation
+        {
+            ConversationId = conversationId,
+            TenantId = tenantId,
+            ContactId = contactId,
+            Channel = ChannelType.Voice,
+            State = ConversationState.Queued,
+            Owner = null,
+            CreatedAt = _clock.UtcNow,
+            // Reporting parity with W5 digital; VOICE front-of-queue ordering is via QUEUE_PRIO below,
+            // not this column (which only orders the digital QueueDistributionWorker).
+            QueuePriority = -1,
+        };
+        conversation.SetMetadata("direction", "callback-rescue");
+        conversation.SetMetadata("rescuedFrom", rescuedFrom.Value);
+        conversation.SetMetadata("callbackAttempts", callbackAttempts.ToString(CultureInfo.InvariantCulture));
+        await _conversations.SaveAsync(conversation, ct).ConfigureAwait(false);
 
         var action = new OriginateAction
         {
@@ -149,6 +178,8 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         }
         catch (Exception ex)
         {
+            // The outcome is unknown and the call may exist: keep the row so the bridge can link it. If no call
+            // follows, the queue-timeout sweep closes it Abandoned.
             LogOriginateThrew(conversationId.Value, dialNumber, ex.Message);
             return false;
         }
@@ -156,34 +187,28 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         if (!result.Success)
         {
             LogOriginateRejected(conversationId.Value, dialNumber, result.ErrorMessage ?? "rejected");
+            await RemoveRejectedAsync(tenantId, conversationId).ConfigureAwait(false);
             return false;
         }
 
-        // Same customer as the dropped call → reuse the original conversation's ContactId. The original
-        // is in WrapUp (the dead-leg flow parks it there) so it should always load; if it is gone, resolve
-        // the contact by the dialed number via the inbound identity resolver.
-        var contactId = await ResolveContactIdAsync(tenantId, dialNumber, rescuedFrom, ct).ConfigureAwait(false);
-
-        var conversation = new Conversation
-        {
-            ConversationId = conversationId,
-            TenantId = tenantId,
-            ContactId = contactId,
-            Channel = ChannelType.Voice,
-            State = ConversationState.Queued,
-            Owner = null,
-            CreatedAt = _clock.UtcNow,
-            // Reporting parity with W5 digital; VOICE front-of-queue ordering is via QUEUE_PRIO above,
-            // not this column (which only orders the digital QueueDistributionWorker).
-            QueuePriority = -1,
-        };
-        conversation.SetMetadata("direction", "callback-rescue");
-        conversation.SetMetadata("rescuedFrom", rescuedFrom.Value);
-        conversation.SetMetadata("callbackAttempts", callbackAttempts.ToString(CultureInfo.InvariantCulture));
-        await _conversations.SaveAsync(conversation, ct).ConfigureAwait(false);
-
         LogCallback(conversationId.Value, dialNumber, asteriskQueue, rescuedFrom.Value);
         return true;
+    }
+
+    /// <summary>
+    /// Removes the rescue Conversation of a rejected dial, so a refused callback leaves no orphan. Only an empty row is
+    /// removed; a failure is logged, never thrown, and leaves the row to the queue-timeout sweep.
+    /// </summary>
+    private async Task RemoveRejectedAsync(TenantId tenantId, EntityId conversationId)
+    {
+        try
+        {
+            await _conversations.DeleteIfNoMessagesAsync(tenantId, conversationId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogRejectedCleanupFailed(conversationId.Value, ex.Message);
+        }
     }
 
     private async Task<EntityId> ResolveContactIdAsync(TenantId tenantId, string number, EntityId rescuedFrom, CancellationToken ct)
@@ -219,4 +244,8 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
     [LoggerMessage(EventId = 9156, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] No dialable host on trunk {TrunkId} (rescue of {RescuedFrom}) — aborting callback")]
     private partial void LogTrunkNotDialable(long trunkId, string rescuedFrom);
+
+    [LoggerMessage(EventId = 9157, Level = LogLevel.Warning,
+        Message = "[VOICE-RESCUE] Rescue conversation {ConversationId} of a rejected callback could not be removed: {Reason}")]
+    private partial void LogRejectedCleanupFailed(string conversationId, string reason);
 }
