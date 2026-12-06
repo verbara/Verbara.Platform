@@ -17,12 +17,14 @@ namespace Verbara.Platform.Api.Services;
 /// <param name="QueueName">The queue the conversation was handled on (fixture <c>q</c>).</param>
 /// <param name="Channel">The signed capture channel (fixture <c>ch</c>).</param>
 /// <param name="IssuedAt">The instant the token was issued (TTL is measured from here).</param>
+/// <param name="ConversationId">The conversation the token is bound to (fixture <c>cid</c>), or <see langword="null"/> for a token minted without one.</param>
 internal sealed record CsatWebChatToken(
     string TenantId,
     string SurveyId,
     string QueueName,
     string Channel,
-    DateTimeOffset IssuedAt);
+    DateTimeOffset IssuedAt,
+    string? ConversationId = null);
 
 /// <summary>
 /// Verifies the Platform-minted, session-signed WebChat CSAT <c>responseToken</c>
@@ -54,7 +56,9 @@ internal interface ICsatWebChatTokenVerifier
 internal sealed class HmacCsatWebChatTokenVerifier : ICsatWebChatTokenVerifier
 {
     private const string Version = "v1";
-    private static readonly TimeSpan s_ttl = TimeSpan.FromDays(7);
+
+    /// <summary>How long a token is accepted after its <c>iat</c>. A recorded solicitation is pending no longer.</summary>
+    internal static readonly TimeSpan Ttl = TimeSpan.FromDays(7);
 
     private readonly byte[] _secret;
 
@@ -111,7 +115,7 @@ internal sealed class HmacCsatWebChatTokenVerifier : ICsatWebChatTokenVerifier
 
         // TTL: reject expired tokens (issued more than the TTL before now). Tokens issued in
         // the far future are also rejected as malformed clock-skew abuse.
-        if (now - issuedAt > s_ttl || issuedAt - now > TimeSpan.FromMinutes(5))
+        if (now - issuedAt > Ttl || issuedAt - now > TimeSpan.FromMinutes(5))
             return null;
 
         return new CsatWebChatToken(
@@ -119,7 +123,8 @@ internal sealed class HmacCsatWebChatTokenVerifier : ICsatWebChatTokenVerifier
             payload.SurveyId,
             payload.QueueName,
             payload.Channel,
-            issuedAt);
+            issuedAt,
+            payload.ConversationId);
     }
 
     /// <summary>
@@ -154,7 +159,8 @@ internal sealed class HmacCsatWebChatTokenVerifier : ICsatWebChatTokenVerifier
 
 /// <summary>
 /// The compact JSON payload carried in the WebChat CSAT token's middle segment
-/// (<c>{ tid, svi, q, ch, iat }</c>). Serialized via source-gen (Native AOT, no reflection).
+/// (<c>{ tid, svi, q, ch, cid, iat }</c>, <c>_examples.tokenPayload</c> of <c>csat-webchat-context.v1.json</c>).
+/// Serialized via source-gen (Native AOT, no reflection). <c>cid</c> is omitted when unset.
 /// </summary>
 internal sealed record CsatWebChatTokenPayload
 {
@@ -162,6 +168,11 @@ internal sealed record CsatWebChatTokenPayload
     [JsonPropertyName("svi")] public string SurveyId { get; init; } = "";
     [JsonPropertyName("q")] public string QueueName { get; init; } = "";
     [JsonPropertyName("ch")] public string Channel { get; init; } = "";
+
+    [JsonPropertyName("cid")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ConversationId { get; init; }
+
     [JsonPropertyName("iat")] public long IssuedAtUnixSeconds { get; init; }
 }
 

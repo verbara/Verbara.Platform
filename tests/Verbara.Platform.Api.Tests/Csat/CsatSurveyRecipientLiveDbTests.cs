@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 using System.Reactive.Subjects;
 using FluentAssertions.Execution;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -40,6 +41,8 @@ public sealed class CsatSurveyRecipientLiveDbTests
     : IClassFixture<Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer>
 {
     private const string Tenant = "ten-42";
+    private const string SessionAddress = "webchat-0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    private const string WebChatTokenSecret = "csat-webchat-secret-0123456789abcdef";
     private static readonly DateTimeOffset Now = new(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
 
     private readonly Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer _postgres;
@@ -85,6 +88,31 @@ public sealed class CsatSurveyRecipientLiveDbTests
         log.Message.Should().Contain(conversationId).And.Contain("email").And.Contain("webchat");
     }
 
+    // Task 2.6 (audit round 06, F1): the same fallback through Platform's real CsatConversationSignalAdapter, with the
+    // webchat survey token secret set, proves the THEN of "No address on the preferred channel falls back to the
+    // conversation's channel" whole: the solicitation is recorded, no email is sent, csat.error is not incremented.
+    [Fact]
+    public async Task AgentClose_ShouldRecordTheWebchatSolicitationAndSendNoEmail_WhenTheContactHasNoEmailAddressAndTheRealAdapterRuns()
+    {
+        await using var env = await Env.CreateAsync(_postgres, realWebchatAdapter: true);
+        var queueId = await env.SeedQueueAsync("web-support", preferredChannel: "email");
+        var conversationId = await env.SeedClosedConversationAsync(ChannelType.WebChat, queueId, email: null);
+
+        await env.EndAsync(conversationId);
+        await env.SettledAsync();
+
+        using var scope = new AssertionScope();
+        (await env.DispatchesAsync()).Should().Equal(
+            [$"webchat|{conversationId}|web-support|{SessionAddress}"], "the webchat solicitation is recorded with the session address");
+        env.Outbox.Should().BeEmpty("the contact has no email address");
+        env.Errors.Should().Be(0);
+        (await env.MessageCountAsync(conversationId)).Should().Be(0, "Platform adds no message to the closed conversation");
+        env.Logs.Records
+            .Where(r => r.Category.EndsWith(nameof(CsatConversationEndSource), StringComparison.Ordinal)
+                && r.Level == LogLevel.Information)
+            .Should().ContainSingle().Which.Message.Should().Contain(conversationId).And.Contain("email").And.Contain("webchat");
+    }
+
     [Fact]
     public async Task Close_ShouldEmailTheContact_WhenAnEmailConversationIsOnAQueuePreferredToVoice()
     {
@@ -113,7 +141,7 @@ public sealed class CsatSurveyRecipientLiveDbTests
         private long _errors;
         private long _skipped;
 
-        private Env(string connectionString)
+        private Env(string connectionString, bool realWebchatAdapter)
         {
             var services = new ServiceCollection();
             services.AddLogging(b => b.AddProvider(Logs));
@@ -123,7 +151,10 @@ public sealed class CsatSurveyRecipientLiveDbTests
             services.AddSingleton(_bus);
             services.AddSingleton<CsatConversationEndSource>();
             services.AddSingleton<ICsatConversationEndSource>(sp => sp.GetRequiredService<CsatConversationEndSource>());
-            services.AddSingleton<ICsatConversationSignal>(_webchat);
+            if (realWebchatAdapter)
+                AddRealWebchatAdapter(services);
+            else
+                services.AddSingleton<ICsatConversationSignal>(_webchat);
             services.AddSingleton<ICsatTemplateProvider, FixedTemplateProvider>();
             services.AddSingleton(Substitute.For<ICsatSmsDispatcher>());
             services.AddSingleton(Substitute.For<ICsatVoiceCaptureSink>());
@@ -181,7 +212,8 @@ public sealed class CsatSurveyRecipientLiveDbTests
 
         private IConversationStore Conversations => _services.GetRequiredService<IConversationStore>();
 
-        public static async Task<Env> CreateAsync(Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer postgres)
+        public static async Task<Env> CreateAsync(
+            Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer postgres, bool realWebchatAdapter = false)
         {
             var name = $"csatrcpt_{Guid.NewGuid():N}";
             await using (var admin = NpgsqlDataSource.Create(postgres.ConnectionStringFor("postgres")))
@@ -189,7 +221,7 @@ public sealed class CsatSurveyRecipientLiveDbTests
                 await cmd.ExecuteNonQueryAsync();
             var connectionString = postgres.ConnectionStringFor(name);
             DatabaseMigrationService.ApplyMigrations(connectionString);
-            var env = new Env(connectionString);
+            var env = new Env(connectionString, realWebchatAdapter);
             await env._services.GetRequiredService<ISurveyStore>().SaveAsync(new Survey
             {
                 SurveyId = EntityId.New(),
@@ -257,6 +289,8 @@ public sealed class CsatSurveyRecipientLiveDbTests
                 CreatedAt = Now,
             };
             conversation.Owner = ConversationOwner.ForQueue(queueId);
+            if (channel == ChannelType.WebChat)
+                conversation.SetMetadata(WebChatConversationMetadata.SessionAddressKey, SessionAddress);
             await Conversations.SaveAsync(conversation, CancellationToken.None);
             return conversation.ConversationId.Value;
         }
@@ -275,22 +309,69 @@ public sealed class CsatSurveyRecipientLiveDbTests
             {
                 int outcomes;
                 lock (Outbox) outcomes = Outbox.Count;
-                if (outcomes + WebchatSolicitations.Count + Errors + Skipped > 0)
+                if (outcomes + WebchatSolicitations.Count + Errors + Skipped + await WebchatRowCountAsync() > 0)
                     return;
                 await Task.Delay(20); // fence-allow: LOOP-DRIVER — bounded poll (10 s) on the fire-and-forget orchestrator's outcome
             }
         }
 
-        /// <summary>Every <c>csat_pending_dispatches</c> row as <c>channel|conversation|queue</c>.</summary>
+        /// <summary>
+        /// Every <c>csat_pending_dispatches</c> row as <c>channel|conversation|queue</c>, and a webchat row's
+        /// <c>|session address</c>.
+        /// </summary>
         public async Task<string[]> DispatchesAsync()
         {
             var rows = new List<string>();
             await using var cmd = _services.GetRequiredService<NpgsqlDataSource>().CreateCommand(
-                "SELECT channel, conversation_id, coalesce(queue_name, '') FROM csat_pending_dispatches ORDER BY sent_at, dispatch_id");
+                "SELECT channel, conversation_id, coalesce(queue_name, ''), " +
+                "CASE WHEN channel = 'webchat' THEN '|' || (to_jsonb(d) ->> 'session_address') ELSE '' END " +
+                "FROM csat_pending_dispatches d ORDER BY sent_at, dispatch_id");
             await using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
-                rows.Add($"{reader.GetString(0)}|{reader.GetString(1)}|{reader.GetString(2)}");
+                rows.Add($"{reader.GetString(0)}|{reader.GetString(1)}|{reader.GetString(2)}{(reader.IsDBNull(3) ? "" : reader.GetString(3))}");
             return [.. rows];
+        }
+
+        private async Task<long> WebchatRowCountAsync()
+        {
+            await using var cmd = _services.GetRequiredService<NpgsqlDataSource>().CreateCommand(
+                "SELECT count(*) FROM csat_pending_dispatches WHERE channel = 'webchat'");
+            return (long)(await cmd.ExecuteScalarAsync())!;
+        }
+
+        /// <summary>The messages stored for <paramref name="conversationId"/>, read from PostgreSQL.</summary>
+        public async Task<long> MessageCountAsync(string conversationId)
+        {
+            await using var cmd = _services.GetRequiredService<NpgsqlDataSource>().CreateCommand(
+                "SELECT count(*) FROM messages WHERE tenant_id = @TenantId AND conversation_id = @ConversationId");
+            cmd.Parameters.Add(new NpgsqlParameter("TenantId", NpgsqlTypes.NpgsqlDbType.Text) { Value = Tenant });
+            cmd.Parameters.Add(new NpgsqlParameter("ConversationId", NpgsqlTypes.NpgsqlDbType.Text) { Value = conversationId });
+            return (long)(await cmd.ExecuteScalarAsync())!;
+        }
+
+        /// <summary>
+        /// Platform's real webchat seam and what it reads: the webchat survey token secret (configured), the
+        /// PostgreSQL solicitation store, the webchat session registry and socket transport of this process (no visitor
+        /// is connected here), and the real conversation service over the Postgres stores, so a conversation message
+        /// would be stored if the seam sent one.
+        /// </summary>
+        private static void AddRealWebchatAdapter(IServiceCollection services)
+        {
+            services.AddSingleton<IConfiguration>(
+                new ConfigurationBuilder()
+                    .AddInMemoryCollection(new Dictionary<string, string?> { [CsatWebChatTokenSecret.SettingName] = WebChatTokenSecret })
+                    .Build());
+            services.AddSingleton<IClock, SystemClock>();
+            services.AddSingleton(Substitute.For<Verbara.Platform.Channels.Core.IChannelRegistry>());
+            services.AddSingleton(Substitute.For<Verbara.Platform.Conversations.Services.IConversationLifecycleService>());
+            Verbara.Platform.Switchboard.ServiceCollectionExtensions.AddSwitchboard(services);
+            services.AddSingleton<CsatWebChatTokenSecret>();
+            services.AddSingleton<DeferredCsatWebChatTokens>();
+            services.AddSingleton<ICsatWebChatTokenSigner>(sp => sp.GetRequiredService<DeferredCsatWebChatTokens>());
+            services.AddSingleton<ICsatWebChatSolicitationStore>(sp =>
+                new PostgresCsatWebChatSolicitationStore(sp.GetRequiredService<NpgsqlDataSource>()));
+            Verbara.Platform.Channels.WebChat.ServiceCollectionExtensions.AddWebChat(services);
+            services.AddSingleton<ICsatConversationSignal, CsatConversationSignalAdapter>();
         }
 
         public async ValueTask DisposeAsync()

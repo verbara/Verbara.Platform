@@ -1,0 +1,13 @@
+{
+  "_comment": "Golden shapes of the webchat visitor-socket frames around the CSAT context (csat-reaches-the-customer, design D-webchat). Same JSON envelope as the existing frames ({\"type\":\"message\",\"text\":...}, WebChatMessageReader). 'hint' is server -> visitor, best effort, sent only to a session on the replica that recorded the solicitation; it carries NO token. 'request' is visitor -> server; the widget sends it on a hint, on every 'connected' frame, and on widget open or resume; it carries nothing, because the server answers with the newest pending solicitation of the session's own address, not of its current conversation, so no frame order is required: it may be sent before or after the offline queue is replayed (audit round 2, F2). 'connected' is the EXISTING server -> visitor frame, unchanged by this change and frozen here because it is a trigger of 'request': WebChatEndpoints sends new WebChatWsMessage(\"connected\", null) through WebChatJsonContext (camelCase, DefaultIgnoreCondition WhenWritingNull), so the null 'data' member is omitted and the bytes on the wire are exactly {\"type\":\"connected\"}. A consumer MUST key on 'type' alone and MUST accept a 'data' member if one ever appears. The answer to 'request' is the 'csat_context' frame of csat-webchat-context.v1.json. Consumers: Web child (chat-widget.tsx), Platform WebChat connector.",
+  "hint": {
+    "type": "csat_requested",
+    "conversationId": "conv-8f2a1c4e"
+  },
+  "request": {
+    "type": "csat_context_request"
+  },
+  "connected": {
+    "type": "connected"
+  }
+}

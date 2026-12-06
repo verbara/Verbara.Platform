@@ -19,33 +19,8 @@ namespace Verbara.Platform.Api.Tests;
 public sealed class CsatSeamAdaptersTests
 {
     // ─── 5b.1 CsatConversationSignalAdapter ──────────────────────────────────────
-
-    [Fact]
-    public async Task SendSystemMessageAsync_ShouldSendSystemDirectedTextBlock_WhenInvoked()
-    {
-        var conversationService = Substitute.For<IConversationService>();
-        conversationService
-            .SendMessageAsync(
-                Arg.Any<EntityId>(), Arg.Any<TenantId>(), Arg.Any<MessageEnvelope>(),
-                Arg.Any<EntityId>(), Arg.Any<ConversationOwnerKind>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<Message>(null!));
-
-        var adapter = new CsatConversationSignalAdapter(
-            conversationService, Csat.CsatWebChatTokenSecretTests.SecretOf("csat-webchat-secret-0123456789abcdef"));
-
-        await adapter.SendSystemMessageAsync("ten-42", "conv-8f2a1c4e", "csat_requested", CancellationToken.None);
-
-        await conversationService.Received(1).SendMessageAsync(
-            Arg.Is<EntityId>(id => id.Value == "conv-8f2a1c4e"),
-            Arg.Is<TenantId>(t => t.Value == "ten-42"),
-            Arg.Is<MessageEnvelope>(e => e != null &&
-                e.Blocks.Count == 1 &&
-                e.Blocks[0] is TextBlock &&
-                ((TextBlock)e.Blocks[0]).Text == "csat_requested"),
-            Arg.Any<EntityId>(),
-            ConversationOwnerKind.System,
-            Arg.Any<CancellationToken>());
-    }
+    // Since csat-reaches-the-customer task 2.6 the adapter records the solicitation and sends no conversation message:
+    // covered by Csat/CsatWebChatSolicitationTests and Csat/CsatWebChatSolicitationLiveDbTests.
 
     // ─── 5b.2 CsatEmailDispatcherAdapter ─────────────────────────────────────────
 

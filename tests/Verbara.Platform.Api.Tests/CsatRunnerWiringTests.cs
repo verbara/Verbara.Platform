@@ -119,7 +119,7 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
     // ─── End-to-end: signal → orchestrator → adapter → Platform service ──────────
 
     [Fact]
-    public async Task ConversationEndSignal_ShouldRouteToWebchatAdapter_AndCallConversationService()
+    public async Task ConversationEndSignal_ShouldRouteToWebchatAdapter_AndRecordTheSolicitationWithoutAMessage()
     {
         var conversationService = Substitute.For<IConversationService>();
         conversationService
@@ -188,7 +188,8 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
             CreatedAt = DateTimeOffset.UtcNow,
         }, ct);
 
-        await sp.GetRequiredService<IConversationStore>().SaveAsync(new Conversation
+        const string sessionAddress = "webchat-5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+        var conversation = new Conversation
         {
             ConversationId = conversationId,
             TenantId = tenant,
@@ -197,7 +198,10 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
             State = ConversationState.Closed,
             Owner = ConversationOwner.ForQueue(queueId),
             CreatedAt = DateTimeOffset.UtcNow,
-        }, ct);
+        };
+        conversation.SetMetadata(WebChatConversationMetadata.SessionAddressKey, sessionAddress);
+        await sp.GetRequiredService<IConversationStore>().SaveAsync(conversation, ct);
+        var solicitations = sp.GetRequiredService<ICsatWebChatSolicitationStore>();
 
         // Subscribe the orchestrator to the end-source (production does this in its hosted
         // ExecuteAsync; hosted services are stubbed out in the test host, so start it explicitly).
@@ -217,22 +221,19 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
                     nameof(ConversationState.WrapUp), nameof(ConversationState.Closed)),
                 ct);
 
-            // Routing is fire-and-forget inside the orchestrator; poll for the seam call.
-            var called = await WaitUntilAsync(
-                () => conversationService.ReceivedCalls().Any(),
+            // Routing is fire-and-forget inside the orchestrator; poll for the recorded solicitation.
+            CsatWebChatSolicitation? recorded = null;
+            var found = await WaitUntilAsync(
+                () => (recorded = solicitations.FindPendingAsync(tenant, sessionAddress, DateTimeOffset.UtcNow, ct)
+                    .GetAwaiter().GetResult()) is not null,
                 TimeSpan.FromSeconds(10));
-            Assert.True(called, "expected the webchat adapter to call IConversationService.SendMessageAsync");
+            Assert.True(found, "expected the webchat adapter to record a solicitation for the conversation's session");
+            Assert.Equal(conversationId.Value, recorded!.ConversationId);
+            Assert.Equal("srv-wiring-e2e", recorded.SurveyId);
+            Assert.Equal("wiring-e2e-queue", recorded.QueueName);
 
-            await conversationService.Received(1).SendMessageAsync(
-                Arg.Is<EntityId>(id => id.Value == conversationId.Value),
-                Arg.Is<TenantId>(t => t.Value == UnifiedPlatformApiFactory.TestTenantId),
-                Arg.Is<MessageEnvelope>(e => e != null &&
-                    e.Blocks.Count == 1 &&
-                    e.Blocks[0] is TextBlock &&
-                    ((TextBlock)e.Blocks[0]).Text == "csat_requested"),
-                Arg.Any<EntityId>(),
-                ConversationOwnerKind.System,
-                Arg.Any<CancellationToken>());
+            // Design D-webchat: Platform sends no conversation message (the token never reaches a transcript).
+            Assert.Empty(conversationService.ReceivedCalls());
         }
         finally
         {

@@ -536,7 +536,15 @@ builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatTemplate
 // Pro ILicenseGuard (no composition-time gate needed). The 5 seams (4 here + the
 // ICsatTemplateProvider above) MUST all resolve or the orchestrator fails to construct.
 
-// 5b.1 — webchat: bridges to IConversationService.SendMessageAsync (csat_requested system message).
+// 5b.1 — webchat (csat-reaches-the-customer, design D-webchat): records the solicitation (no conversation message) in
+// the shared database when Postgres is configured, in process otherwise, and the visitor's socket reads it back.
+// The choice follows the core connection string (sharedCoreDataSource), not whether any NpgsqlDataSource is registered.
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatSolicitationStore>(sp =>
+    sharedCoreDataSource is { } csatDataSource
+        ? new Verbara.Platform.Api.Services.PostgresCsatWebChatSolicitationStore(csatDataSource, sp.GetService<TimeProvider>())
+        : new Verbara.Platform.Api.Services.InMemoryCsatWebChatSolicitationStore(
+            sp.GetRequiredService<Verbara.Platform.Surveys.ISurveyResponseStore>()));
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.CsatWebChatContextReader>();
 builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatConversationSignal,
     Verbara.Platform.Api.Services.CsatConversationSignalAdapter>();
 

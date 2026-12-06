@@ -1,8 +1,11 @@
 using System.Buffers.Text;
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,9 +15,11 @@ using NSubstitute;
 using Verbara.Platform.Api.Dtos;
 using Verbara.Platform.Api.Serialization;
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Channels.WebChat;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Conversations.Services;
 using Verbara.Platform.Core;
+using Verbara.Platform.Queues;
 using Verbara.Platform.Surveys;
 
 namespace Verbara.Platform.Api.Tests.Csat;
@@ -84,8 +89,73 @@ public sealed class CsatWebChatTokenSecretTests : IDisposable
         }
 
         (await StoredRowsAsync(factory)).Should().BeEmpty();
+
+        // A webchat conversation on a CSAT queue at 100 %, closed by its agent: Pro's webchat adapter calls the seam,
+        // nothing is recorded, and the visitor's csat_context_request answers _examples.none (task 2.6 closed the arm).
+        var (session, socket) = await CloseSolicitAndConnectAsync(factory, client);
+        using (socket)
+        {
+            (await factory.Services.GetRequiredService<ICsatWebChatSolicitationStore>()
+                .FindPendingAsync(session.TenantId, session.CustomerAddress.Address, DateTimeOffset.UtcNow, CancellationToken.None))
+                .Should().BeNull("no solicitation is recorded without the secret");
+            await socket.SendAsync(
+                JsonSerializer.SerializeToUtf8Bytes(
+                    new WebChatClientMessage(WebChatCsatFrames.ContextRequestType, null), WebChatJsonContext.Default.WebChatClientMessage),
+                WebSocketMessageType.Text, true, CancellationToken.None);
+            var buffer = new byte[4096];
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var frame = await socket.ReceiveAsync(buffer, wait.Token);
+            JsonNode.DeepEquals(
+                    JsonNode.Parse(Encoding.UTF8.GetString(buffer, 0, frame.Count)),
+                    CsatWebChatSolicitationTests.Fixture("csat-webchat-context.v1.json")["_examples"]!["none"])
+                .Should().BeTrue(Encoding.UTF8.GetString(buffer, 0, frame.Count));
+        }
+
         SecretWarnings().Should().ContainSingle()
             .Which.Message.Should().Contain(SecretSetting).And.Contain("is not set");
+    }
+
+    /// <summary>
+    /// A visitor session through the route, its conversation closed on a CSAT queue at 100 % with an active CSAT survey,
+    /// the seam called as Pro's webchat adapter calls it, and the visitor's socket attached (its <c>connected</c> read).
+    /// </summary>
+    private static async Task<(WebChatSession Session, WebSocket Socket)> CloseSolicitAndConnectAsync(
+        WebApplicationFactory<Program> factory, HttpClient client)
+    {
+        var services = factory.Services;
+        var tenant = new TenantId(AuthenticatedPlatformApiFactory.TestTenantId);
+        AuthenticatedPlatformApiFactory.SeedWebChatChannel(services, tenant.Value);
+        var queueId = EntityId.New();
+        await services.GetRequiredService<IQueueStore>().SaveAsync(new Queue
+        {
+            QueueId = queueId, TenantId = tenant, Name = FixtureQueue,
+            Csat = new CsatConfig(true, "webchat", null, 100), CreatedAt = DateTimeOffset.UtcNow,
+        }, CancellationToken.None);
+        await services.GetRequiredService<ISurveyStore>().SaveAsync(new Survey
+        {
+            SurveyId = EntityId.From(FixtureSurvey), TenantId = tenant, Name = "CSAT", Type = SurveyType.Csat, Questions = [],
+        }, CancellationToken.None);
+
+        using var created = await client.PostAsJsonAsync("/api/v1/webchat/sessions", new { tenantId = tenant.Value });
+        created.StatusCode.Should().Be(HttpStatusCode.OK, await created.Content.ReadAsStringAsync());
+        using var body = System.Text.Json.JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var session = (await services.GetRequiredService<WebChatSessionManager>()
+            .GetSessionAsync(body.RootElement.GetProperty("sessionId").GetString()!))!;
+
+        var conversations = services.GetRequiredService<IConversationStore>();
+        var conversation = (await conversations.GetByIdAsync(tenant, session.ConversationId, CancellationToken.None))!;
+        conversation.State = ConversationState.Closed;
+        conversation.Owner = ConversationOwner.ForAgent(EntityId.From("agent-csat"));
+        conversation.QueueId = queueId;
+        await conversations.SaveAsync(conversation, CancellationToken.None);
+        await services.GetRequiredService<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatConversationSignal>()
+            .SendSystemMessageAsync(tenant.Value, session.ConversationId.Value, "csat_requested", CancellationToken.None);
+
+        var socket = await factory.Server.CreateWebSocketClient()
+            .ConnectAsync(new Uri($"ws://localhost/ws/webchat/{session.SessionId}"), CancellationToken.None);
+        var connected = new byte[1024];
+        (await socket.ReceiveAsync(connected, CancellationToken.None)).MessageType.Should().Be(WebSocketMessageType.Text);
+        return (session, socket);
     }
 
     [Fact]
@@ -152,29 +222,8 @@ public sealed class CsatWebChatTokenSecretTests : IDisposable
         tokens.Verify(other.Mint(FixturePayload(now)), now).Should().BeNull();
     }
 
-    [Fact]
-    public async Task SendSystemMessageAsync_ShouldSendNothing_WhenSecretIsUnset()
-    {
-        var conversationService = Substitute.For<IConversationService>();
-        var adapter = new CsatConversationSignalAdapter(conversationService, SecretOf(null));
-
-        await adapter.SendSystemMessageAsync(FixtureTenant, FixtureConversation, "csat_requested", CancellationToken.None);
-
-        await conversationService.DidNotReceiveWithAnyArgs().SendMessageAsync(
-            default!, default!, default!, default!, default, default);
-    }
-
-    [Fact]
-    public async Task SendSystemMessageAsync_ShouldSendNothing_WhenSecretIsShorterThan32Bytes()
-    {
-        var conversationService = Substitute.For<IConversationService>();
-        var adapter = new CsatConversationSignalAdapter(conversationService, SecretOf(ShortSecret));
-
-        await adapter.SendSystemMessageAsync(FixtureTenant, FixtureConversation, "csat_requested", CancellationToken.None);
-
-        await conversationService.DidNotReceiveWithAnyArgs().SendMessageAsync(
-            default!, default!, default!, default!, default, default);
-    }
+    // The solicitation adapter records nothing while the secret is unset or short: task 2.6 replaced its send with the
+    // recorded solicitation, so that case lives in CsatWebChatSolicitationTests.SendSystemMessageAsync_ShouldRecordNothing_WhenTheSecretIsUnsetOrShort.
 
     [Fact]
     public void Key_ShouldBeReadAtFirstUseAndWarnOnce_WhenSecretIsUnset()

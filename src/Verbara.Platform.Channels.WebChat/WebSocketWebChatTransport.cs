@@ -31,6 +31,32 @@ public sealed class WebSocketWebChatTransport : IWebChatTransport
         return delivered;
     }
 
+    /// <summary>
+    /// Sends the already serialized <paramref name="frame"/> to every socket attached to <paramref name="sessionId"/> on
+    /// this replica, behind each socket's previous send. <c>true</c> when at least one socket took it.
+    /// </summary>
+    public async Task<bool> SendFrameAsync(string sessionId, byte[] frame, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        var delivered = false;
+        foreach (var connection in Snapshot(sessionId))
+            delivered |= await connection.TrySendAsync(frame, ct).ConfigureAwait(false);
+        return delivered;
+    }
+
+    /// <summary>
+    /// Sends the already serialized <paramref name="frame"/> to <paramref name="ws"/> only, the socket a visitor's
+    /// request came on, behind that socket's previous send so it never overlaps an agent reply. <c>false</c> when the
+    /// socket is not registered for <paramref name="sessionId"/>, is not open, or the send failed.
+    /// </summary>
+    public Task<bool> SendFrameAsync(string sessionId, WebSocket ws, byte[] frame, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(ws);
+        ArgumentNullException.ThrowIfNull(frame);
+        var connection = Array.Find(Snapshot(sessionId), c => ReferenceEquals(c.Socket, ws));
+        return connection is null ? Task.FromResult(false) : connection.TrySendAsync(frame, ct);
+    }
+
     public async Task DisconnectAsync(string sessionId, CancellationToken ct)
     {
         Connection[] removed;
