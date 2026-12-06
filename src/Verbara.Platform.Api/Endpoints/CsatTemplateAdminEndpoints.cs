@@ -177,7 +177,6 @@ internal static class CsatTemplateAdminEndpoints
         string id,
         HttpContext context,
         [FromServices] ICsatTemplateStore store,
-        [FromServices] TtsPromptCache promptCache,
         CancellationToken ct)
     {
         // csat-completion (Platform/ADR-0020): the voice channel ships, so this synthesizes the resolved
@@ -195,6 +194,12 @@ internal static class CsatTemplateAdminEndpoints
         // Synthesize the template body (cached per tenant/locale/version). A preview keys on the template
         // id so an admin re-preview after an edit re-synthesizes the changed copy. MUST NOT fabricate
         // audio — the synthesis runs through the real Pro seam.
+        // TtsPromptCache is [Obsolete] since Pro 2.35.0-pro. It is resolved here, not bound as a handler parameter, so
+        // the generated request delegate does not name the obsolete type and the suppression stays in this method.
+        // csat-reaches-the-customer task 2.10 removes this use; no CS0618 suppression may be left after it.
+#pragma warning disable CS0618
+        var promptCache = context.RequestServices.GetRequiredService<TtsPromptCache>();
+#pragma warning restore CS0618
         var audio = await promptCache
             .GetAsync(tenantId.Value, template.Locale, template.TemplateId.Value, template.Body, ct)
             .ConfigureAwait(false);

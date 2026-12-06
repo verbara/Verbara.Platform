@@ -600,8 +600,13 @@ builder.Services.AddHostedService(sp =>
 // registered BEFORE AddProCsatRunner so the voice adapter + TtsPromptCache construct.
 builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatVoiceCaptureSink,
     Verbara.Platform.Api.Services.CsatVoiceCaptureSinkAdapter>();
+// IDtmfSource is [Obsolete] since Pro 2.35.0-pro (ICsatVoiceSurvey replaces it). It stays registered because Pro's
+// AddProCsatRunner still registers the obsolete DtmfCollector, which needs it. csat-reaches-the-customer task 2.4
+// removes AmiDtmfSource and this registration; task 2.10 checks that no CS0618 suppression is left.
+#pragma warning disable CS0618
 builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Adapters.Voice.IDtmfSource,
     Verbara.Platform.Api.Services.AmiDtmfSource>();
+#pragma warning restore CS0618
 // IAmiConnection: the voice adapter AMI-BlindTransfers the caller leg via the primary server's
 // connection. Deferred to first USE (DeferredPrimaryAmiConnection), NOT resolved at boot: the
 // CsatRunnerOrchestrator constructs the voice adapter (and thus resolves this) during Host.StartAsync,

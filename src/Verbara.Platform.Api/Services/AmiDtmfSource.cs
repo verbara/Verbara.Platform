@@ -22,7 +22,11 @@ namespace Verbara.Platform.Api.Services;
 /// the collector times out gracefully → no rating. The live DTMF wire is exercised in the voice lab
 /// harness, mirroring the other AMI wires in <c>VoiceConversationBridge</c>.
 /// </remarks>
+// IDtmfSource is [Obsolete] since Pro 2.35.0-pro. csat-reaches-the-customer task 2.4 deletes this class with its
+// registration; task 2.10 checks that no CS0618 suppression is left.
+#pragma warning disable CS0618
 internal sealed class AmiDtmfSource : IDtmfSource
+#pragma warning restore CS0618
 {
     private const string DtmfEndEvent = "DTMFEnd";
 

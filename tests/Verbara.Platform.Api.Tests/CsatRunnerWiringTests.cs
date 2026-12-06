@@ -64,7 +64,10 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
 
         // The voice-specific host seams the voice adapter/TtsPromptCache depend on.
         Assert.NotNull(sp.GetRequiredService<ICsatVoiceCaptureSink>());
+        // IDtmfSource is [Obsolete] since Pro 2.35.0-pro; csat-reaches-the-customer task 2.4 removes it and this line.
+#pragma warning disable CS0618
         Assert.NotNull(sp.GetRequiredService<IDtmfSource>());
+#pragma warning restore CS0618
         Assert.NotNull(sp.GetRequiredService<IAmiConnection>());
     }
 
