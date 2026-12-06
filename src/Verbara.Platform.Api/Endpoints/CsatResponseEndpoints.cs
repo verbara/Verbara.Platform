@@ -31,14 +31,6 @@ internal static class CsatResponseEndpoints
 
         webchat.MapPost("/webchat", CaptureWebChat);
 
-        // Public voice capture (csat-completion, Platform/ADR-0020) — the survey-IVR leg submits the
-        // collected DTMF rating here after the handoff. Anonymous but voice-token-verified. License-gated.
-        var voice = app.MapGroup("/csat/responses")
-            .AllowAnonymous()
-            .RequireLicenseFeature(LicenseFeature.CsatRunner);
-
-        voice.MapPost("/voice", CaptureVoice);
-
         // Internal email/sms capture — worker service-key gated (the IMAP poller /
         // SMS correlator forward parsed digit replies here). License-gated.
         var internalCapture = app.MapGroup("/csat/responses")
@@ -116,45 +108,6 @@ internal static class CsatResponseEndpoints
         };
     }
 
-    // ─── Voice (public, voice-token-verified) — csat-completion ─────────────────
-
-    private static async Task<Results<Ok<CsatResponseDto>, UnauthorizedHttpResult, ValidationProblem, BadRequest>> CaptureVoice(
-        [FromBody] CsatResponseRequest body,
-        HttpContext context,
-        [FromServices] ICsatVoiceTokenVerifier tokenVerifier,
-        [FromServices] ISurveyResponseStore responseStore,
-        [FromServices] PlatformEventBus eventBus,
-        [FromServices] IAuditService audit,
-        CancellationToken ct)
-    {
-        var token = tokenVerifier.Verify(body.ResponseToken, DateTimeOffset.UtcNow);
-
-        // Missing / malformed / expired token → reject, persist nothing.
-        if (token is null)
-            return TypedResults.Unauthorized();
-
-        // The signed tenant/queue/channel MUST match the submitted claims; voice tokens only sign voice.
-        if (!string.Equals(token.QueueName, body.QueueName, StringComparison.Ordinal) ||
-            !string.Equals(token.Channel, body.Channel, StringComparison.Ordinal) ||
-            !string.Equals(body.Channel, "voice", StringComparison.Ordinal))
-            return TypedResults.Unauthorized();
-
-        var validation = ValidateBody(body);
-        if (validation is not null)
-            return validation;
-
-        var tenantId = new TenantId(token.TenantId);
-        // Voice DTMF carries no free text — the capture's comment is null (frozen fixture). CallId is set
-        // from the correlated voice conversation so the CDR can join the recorded rating to the call.
-        var result = await CaptureAsync(body, tenantId, context, responseStore, eventBus, audit, ct, setCallId: true).ConfigureAwait(false);
-        return result.Result switch
-        {
-            Ok<CsatResponseDto> ok => ok,
-            ValidationProblem vp => vp,
-            _ => TypedResults.BadRequest(),
-        };
-    }
-
     // ─── Email (internal, service-key gated) ────────────────────────────────────
 
     private static async Task<Results<Ok<CsatResponseDto>, ValidationProblem, BadRequest>> CaptureEmail(
@@ -215,8 +168,7 @@ internal static class CsatResponseEndpoints
         ISurveyResponseStore responseStore,
         PlatformEventBus eventBus,
         IAuditService audit,
-        CancellationToken ct,
-        bool setCallId = false)
+        CancellationToken ct)
     {
         if (!EntityId.IsValid(body.SurveyId) || !EntityId.IsValid(body.ConversationId))
             return TypedResults.BadRequest();
@@ -232,9 +184,9 @@ internal static class CsatResponseEndpoints
             TenantId = tenantId,
             ConversationId = conversationId,
             ContactId = conversationId, // capture has no distinct contact id; correlate by conversation
-            // Voice captures (csat-completion) set CallId from the correlated voice conversation so the
-            // CDR can join the recorded rating to the call; digital captures leave it null.
-            CallId = setCallId ? conversationId : null,
+            // Every HTTP capture is digital: a voice rating is stored in process by CsatVoiceCaptureSinkAdapter,
+            // which sets CallId (the voice capture route is retired, csat-reaches-the-customer task 2.8).
+            CallId = null,
             Answers = [new SurveyAnswer(EntityId.From(SurveyQuestionIds.CsatRating), body.Rating.ToString(System.Globalization.CultureInfo.InvariantCulture))],
             SubmittedAt = capturedAt,
             Channel = body.Channel,
@@ -245,9 +197,10 @@ internal static class CsatResponseEndpoints
         };
 
         // One rating per (tenant, conversation, survey, channel) on every survey channel: the first capture is kept
-        // (#697 for email and SMS, #703 for webchat and voice). A later or concurrent capture of the same key stores
-        // nothing, publishes nothing and writes no audit row, and still answers 200 with TotalResponses 0, so the mail
-        // poller and the SMS correlator treat it as handled instead of retrying it.
+        // (#697 for email and SMS, #703 for webchat; voice is stored by CsatVoiceCaptureSinkAdapter). A later or
+        // concurrent capture of the same key stores nothing, publishes nothing and writes no audit row, and still
+        // answers 200 with TotalResponses 0, so the mail poller and the SMS correlator treat it as handled instead of
+        // retrying it.
         if (!await responseStore.SaveAsync(response, ct).ConfigureAwait(false))
         {
             return TypedResults.Ok(new CsatResponseDto(

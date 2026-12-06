@@ -516,9 +516,6 @@ builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatTokenVer
     sp => sp.GetRequiredService<Verbara.Platform.Api.Services.DeferredCsatWebChatTokens>());
 builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatTokenSigner>(
     sp => sp.GetRequiredService<Verbara.Platform.Api.Services.DeferredCsatWebChatTokens>());
-// CSAT voice-leg capture token verifier (csat-completion, Platform/ADR-0020): the same secret, the same first-use read.
-builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatVoiceTokenVerifier,
-    Verbara.Platform.Api.Services.DeferredCsatVoiceTokenVerifier>();
 // CSAT template provider (csat-runner Phase E). Platform's in-process implementation of
 // Pro's Verbara.Sdk.Pro.CsatRunner.ICsatTemplateProvider contract — Pro's channel adapters
 // resolve locale-templated prompts via DI (NOT an API call; Platform/ADR-0020 boundary).
