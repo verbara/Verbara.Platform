@@ -122,6 +122,21 @@ internal sealed class HmacCsatWebChatTokenVerifier : ICsatWebChatTokenVerifier
             issuedAt);
     }
 
+    /// <summary>
+    /// The <c>v1.{payload}.{sig}</c> token for <paramref name="payload"/> under <paramref name="secret"/>, in the scheme
+    /// <see cref="Verify"/> checks.
+    /// </summary>
+    internal static string Sign(byte[] secret, CsatWebChatTokenPayload payload)
+    {
+        ArgumentNullException.ThrowIfNull(secret);
+        ArgumentNullException.ThrowIfNull(payload);
+
+        var payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload, CsatTokenJsonContext.Default.CsatWebChatTokenPayload);
+        var signedPrefix = $"{Version}.{Base64Url.EncodeToString(payloadBytes)}";
+        var signature = HMACSHA256.HashData(secret, Encoding.UTF8.GetBytes(signedPrefix));
+        return $"{signedPrefix}.{Base64Url.EncodeToString(signature)}";
+    }
+
     private static bool TryDecodeBase64Url(string value, out byte[] bytes)
     {
         var maxLen = Base64Url.GetMaxDecodedLength(value.Length);

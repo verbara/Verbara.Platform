@@ -42,6 +42,27 @@ internal interface ICsatVoiceTokenVerifier
 }
 
 /// <summary>
+/// The voice-leg token verifier over <see cref="CsatWebChatTokenSecret"/>, resolving the key at first use; without a
+/// usable key it verifies nothing.
+/// </summary>
+internal sealed class DeferredCsatVoiceTokenVerifier : ICsatVoiceTokenVerifier
+{
+    private readonly CsatWebChatTokenSecret _secret;
+
+    public DeferredCsatVoiceTokenVerifier(CsatWebChatTokenSecret secret)
+    {
+        ArgumentNullException.ThrowIfNull(secret);
+        _secret = secret;
+    }
+
+    public CsatVoiceToken? Verify(string? token, DateTimeOffset now)
+    {
+        var key = _secret.Key;
+        return key is null ? null : new HmacCsatVoiceTokenVerifier(key).Verify(token, now);
+    }
+}
+
+/// <summary>
 /// AOT-safe HMAC-SHA256 verifier for the versioned <c>v1.{payload}.{sig}</c> voice-leg CSAT token.
 /// <c>payload</c> is the base64url (no padding) encoding of a compact JSON object
 /// <c>{ tid, svi, q, ch, iat }</c> and <c>sig</c> is the base64url HMAC-SHA256 of the UTF-8

@@ -507,32 +507,18 @@ builder.Services.AddSingleton<IReportDataBuilder, Verbara.Platform.Api.Services.
 builder.Services.AddSingleton<IReportDataBuilder, Verbara.Platform.Api.Services.Reports.ConversationSummaryReportBuilder>();
 builder.Services.AddSingleton<Verbara.Platform.Api.Services.Reports.ReportDataBuilderRegistry>();
 builder.Services.AddSingleton<Verbara.Platform.Api.Services.Reports.ReportSchedulerService>();
-// CSAT webchat capture token verifier (csat-runner Phase B). Verifies the Platform-minted,
-// session-signed v1.{payload}.{sig} responseToken. Secret is operator-supplied via
-// Csat:WebChatTokenSecret; when unset a stable per-deployment key is derived so the
-// verifier still rejects tampered/expired tokens (the minter ships with the WebChat embed).
-builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatTokenVerifier>(_ =>
-{
-    var configured = builder.Configuration["Csat:WebChatTokenSecret"];
-    var secret = !string.IsNullOrEmpty(configured)
-        ? System.Text.Encoding.UTF8.GetBytes(configured)
-        : System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes("verbara.csat.webchat.token:" + (licensePath ?? "default")));
-    return new Verbara.Platform.Api.Services.HmacCsatWebChatTokenVerifier(secret);
-});
-// CSAT voice-leg capture token verifier (csat-completion, Platform/ADR-0020). Verifies the
-// Platform-minted v1.{payload}.{sig} responseToken the survey-IVR leg submits with its DTMF rating.
-// Mirrors the webchat token pattern; the secret is shared (Csat:WebChatTokenSecret) so a single CSAT
-// signing key covers both channels, with the same stable per-deployment fallback.
-builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatVoiceTokenVerifier>(_ =>
-{
-    var configured = builder.Configuration["Csat:WebChatTokenSecret"];
-    var secret = !string.IsNullOrEmpty(configured)
-        ? System.Text.Encoding.UTF8.GetBytes(configured)
-        : System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes("verbara.csat.webchat.token:" + (licensePath ?? "default")));
-    return new Verbara.Platform.Api.Services.HmacCsatVoiceTokenVerifier(secret);
-});
+// CSAT webchat survey tokens (csat-reaches-the-customer, design D-token-secret). Signed and checked only with
+// Csat:WebChatTokenSecret (32+ bytes, shared by every replica), read at first use, never at host start: while it is
+// unset or short the Api still starts, mints nothing, refuses every webchat capture and logs one warning.
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.CsatWebChatTokenSecret>();
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.DeferredCsatWebChatTokens>();
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatTokenVerifier>(
+    sp => sp.GetRequiredService<Verbara.Platform.Api.Services.DeferredCsatWebChatTokens>());
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatTokenSigner>(
+    sp => sp.GetRequiredService<Verbara.Platform.Api.Services.DeferredCsatWebChatTokens>());
+// CSAT voice-leg capture token verifier (csat-completion, Platform/ADR-0020): the same secret, the same first-use read.
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatVoiceTokenVerifier,
+    Verbara.Platform.Api.Services.DeferredCsatVoiceTokenVerifier>();
 // CSAT template provider (csat-runner Phase E). Platform's in-process implementation of
 // Pro's Verbara.Sdk.Pro.CsatRunner.ICsatTemplateProvider contract — Pro's channel adapters
 // resolve locale-templated prompts via DI (NOT an API call; Platform/ADR-0020 boundary).

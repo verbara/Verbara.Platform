@@ -21,19 +21,23 @@ namespace Verbara.Platform.Api.Services;
 /// stamps as <c>MessageDirection.System</c>), a synthetic <c>system</c> sender id, and a single
 /// <see cref="TextBlock"/> carrying the system-message type as its payload — the same shape
 /// <c>DefaultActionExecutor</c>'s system-message send uses. The gates (license / queue-enabled /
-/// sampling) all run upstream in the Pro orchestrator, so this adapter unconditionally dispatches
-/// when invoked.
+/// sampling) all run upstream in the Pro orchestrator. The one gate here is the webchat survey token secret: while
+/// <c>Csat:WebChatTokenSecret</c> is unset or shorter than 32 bytes no webchat survey is offered, so nothing is sent
+/// (spec csat "Webchat CSAT token secret").
 /// </remarks>
 internal sealed class CsatConversationSignalAdapter : ICsatConversationSignal
 {
     private static readonly EntityId SystemSenderId = EntityId.From("system");
 
     private readonly IConversationService _conversationService;
+    private readonly CsatWebChatTokenSecret _tokenSecret;
 
-    public CsatConversationSignalAdapter(IConversationService conversationService)
+    public CsatConversationSignalAdapter(IConversationService conversationService, CsatWebChatTokenSecret tokenSecret)
     {
         ArgumentNullException.ThrowIfNull(conversationService);
+        ArgumentNullException.ThrowIfNull(tokenSecret);
         _conversationService = conversationService;
+        _tokenSecret = tokenSecret;
     }
 
     public async ValueTask SendSystemMessageAsync(
@@ -45,6 +49,9 @@ internal sealed class CsatConversationSignalAdapter : ICsatConversationSignal
         ArgumentException.ThrowIfNullOrEmpty(tenantId);
         ArgumentException.ThrowIfNullOrEmpty(conversationId);
         ArgumentException.ThrowIfNullOrEmpty(systemMessageType);
+
+        if (_tokenSecret.Key is null)
+            return;
 
         var envelope = new MessageEnvelope([new TextBlock(systemMessageType)]);
 

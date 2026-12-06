@@ -137,8 +137,10 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
         licenseGuard.CanExecuteAsync(Arg.Any<LicenseFeature>(), Arg.Any<CancellationToken>())
             .Returns(new LicenseGuardResult(true, null));
 
-        var factory = _factory.WithWebHostBuilder(builder =>
-            builder.ConfigureServices(services =>
+        var factory = _factory.WithWebHostBuilder(builder => builder
+            // Webchat CSAT is offered only with the webchat survey token secret configured (32+ bytes).
+            .UseSetting("Csat:WebChatTokenSecret", "csat-webchat-secret-0123456789abcdef")
+            .ConfigureServices(services =>
             {
                 foreach (var d in services.Where(d => d.ServiceType == typeof(IConversationService)).ToList())
                     services.Remove(d);

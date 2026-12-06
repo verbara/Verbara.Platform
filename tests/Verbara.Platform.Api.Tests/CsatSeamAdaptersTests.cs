@@ -30,7 +30,8 @@ public sealed class CsatSeamAdaptersTests
                 Arg.Any<EntityId>(), Arg.Any<ConversationOwnerKind>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<Message>(null!));
 
-        var adapter = new CsatConversationSignalAdapter(conversationService);
+        var adapter = new CsatConversationSignalAdapter(
+            conversationService, Csat.CsatWebChatTokenSecretTests.SecretOf("csat-webchat-secret-0123456789abcdef"));
 
         await adapter.SendSystemMessageAsync("ten-42", "conv-8f2a1c4e", "csat_requested", CancellationToken.None);
 
