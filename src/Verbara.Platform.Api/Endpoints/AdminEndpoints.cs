@@ -415,7 +415,11 @@ internal static partial class AdminEndpoints
         q.AutoAnswerDefault,
         q.CreatedAt,
         q.Csat is { } csat
-            ? new QueueCsatConfigDto(csat.Enabled, csat.PreferredChannel, csat.PromptTemplateId?.Value, csat.SamplingRatePercent)
+            ? new QueueCsatConfigDto(
+                csat.Enabled,
+                csat.PreferredChannel,
+                csat.PromptTemplateId is { } templateId ? templateId.Value : null,
+                csat.SamplingRatePercent)
             : null);
 
     /// <summary>The preferred CSAT channels a queue may name; null (auto) lets the engine pick.</summary>

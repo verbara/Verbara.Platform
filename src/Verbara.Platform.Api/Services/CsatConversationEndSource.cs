@@ -170,11 +170,7 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
             if (await BuildSignalAsync(tenant, conversation, customerChannel: null, ct).ConfigureAwait(false) is { } signal)
                 _ended.OnNext(signal);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             LogResolutionError(ex, evt.ConversationId);
         }
@@ -312,11 +308,11 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
         var nativeName = MapChannel(native)!;
         if (preferred is not null)
         {
-            var preferredType = preferred switch
+            ChannelType? preferredType = preferred switch
             {
                 "email" => ChannelType.Email,
                 "sms" => ChannelType.Sms,
-                _ => (ChannelType?)null,
+                _ => null,
             };
             if (preferredType is { } addressed && contact?.FindAddress(addressed)?.Address is { } preferredAddress)
                 return (preferred, preferredAddress);

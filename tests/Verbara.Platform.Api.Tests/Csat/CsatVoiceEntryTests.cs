@@ -55,6 +55,7 @@ public sealed class CsatVoiceEntryTests : IDisposable
     private static readonly DateTimeOffset T0 = new(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
 
     private readonly ICallSessionManager _sessions = Substitute.For<ICallSessionManager>();
+    private readonly Subject<SessionDomainEvent> _sessionEvents = new();
     private readonly IAmiConnection _ami = Substitute.For<IAmiConnection>();
     private readonly VerbaraServerPool _serverPool =
         new(Substitute.For<IAmiConnectionFactory>(), NullLoggerFactory.Instance);
@@ -82,7 +83,7 @@ public sealed class CsatVoiceEntryTests : IDisposable
 
     public CsatVoiceEntryTests()
     {
-        _sessions.Events.Returns(new Subject<SessionDomainEvent>());
+        _sessions.Events.Returns(_sessionEvents);
         _clock.UtcNow.Returns(T0);
         _serverPool.AddExistingServer("primary", new VerbaraServer(_ami, NullLogger<VerbaraServer>.Instance));
         _queues.GetByIdAsync(new TenantId(Tenant), QueueId, Arg.Any<CancellationToken>()).Returns(new Queue
@@ -160,6 +161,7 @@ public sealed class CsatVoiceEntryTests : IDisposable
         _listener.Dispose();
         _metrics.Dispose();
         _loggerFactory.Dispose();
+        _sessionEvents.Dispose();
     }
 
     // ─── Task 2.1 (b): the csat arm exists and pushes the caller's channel ───────────────────────────────

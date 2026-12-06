@@ -117,6 +117,7 @@ public sealed class CsatVoiceReentryLiveDbTests : IClassFixture<CsatVoiceReentry
     private readonly EntityId _queueId = EntityId.From("queue-support");
     private readonly IConversationStore _store;
     private readonly ICallSessionManager _sessions = Substitute.For<ICallSessionManager>();
+    private readonly Subject<SessionDomainEvent> _sessionEvents = new();
     private readonly IAmiConnection _ami = Substitute.For<IAmiConnection>();
     private readonly VerbaraServerPool _serverPool = new(Substitute.For<IAmiConnectionFactory>(), NullLoggerFactory.Instance);
     private readonly IContactIdentityResolver _identities = Substitute.For<IContactIdentityResolver>();
@@ -140,7 +141,7 @@ public sealed class CsatVoiceReentryLiveDbTests : IClassFixture<CsatVoiceReentry
         _store = fixture.Conversations;
         _callerChannel = $"PJSIP/t-7f3a-{Random.Shared.Next(0x1000_0000, int.MaxValue):x8}";
         _callerChannelId = _linkedId;
-        _sessions.Events.Returns(new Subject<SessionDomainEvent>());
+        _sessions.Events.Returns(_sessionEvents);
         _clock.UtcNow.Returns(T0);
         _serverPool.AddExistingServer("primary", new VerbaraServer(_ami, NullLogger<VerbaraServer>.Instance));
 
@@ -212,6 +213,7 @@ public sealed class CsatVoiceReentryLiveDbTests : IClassFixture<CsatVoiceReentry
         _endSource.Dispose();
         _bridge.Dispose();
         _bus.Dispose();
+        _sessionEvents.Dispose();
     }
 
     /// <summary>

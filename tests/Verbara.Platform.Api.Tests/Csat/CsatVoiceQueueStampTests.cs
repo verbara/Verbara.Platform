@@ -106,6 +106,7 @@ public sealed class CsatVoiceQueueStampTests
     {
         private readonly ServiceProvider _services;
         private readonly ICallSessionManager _sessions = Substitute.For<ICallSessionManager>();
+        private readonly Subject<SessionDomainEvent> _sessionEvents = new();
         private readonly VerbaraServerPool _serverPool = new(Substitute.For<IAmiConnectionFactory>(), NullLoggerFactory.Instance);
         private readonly PlatformEventBus _bus = new();
         private readonly VoiceConversationBridge _bridge;
@@ -119,7 +120,7 @@ public sealed class CsatVoiceQueueStampTests
             storage(services);
             _services = services.BuildServiceProvider();
 
-            _sessions.Events.Returns(new Subject<SessionDomainEvent>());
+            _sessions.Events.Returns(_sessionEvents);
             var clock = Substitute.For<IClock>();
             clock.UtcNow.Returns(Now);
             var leader = Substitute.For<IClusterLeader>();
@@ -251,6 +252,7 @@ public sealed class CsatVoiceQueueStampTests
             _bus.Dispose();
             Logs.Dispose();
             await _services.DisposeAsync();
+            _sessionEvents.Dispose();
         }
     }
 }

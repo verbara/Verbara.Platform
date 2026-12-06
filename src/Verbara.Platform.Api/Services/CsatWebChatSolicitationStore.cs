@@ -163,12 +163,11 @@ internal sealed class InMemoryCsatWebChatSolicitationStore : ICsatWebChatSolicit
                 && string.Equals(r.Solicitation.SessionAddress, sessionAddress, StringComparison.Ordinal)
                 && r.Solicitation.IssuedAt + HmacCsatWebChatTokenVerifier.Ttl > now)
             .OrderByDescending(r => r.Sequence)
-            .Select(r => r.Solicitation);
+            .Select(r => r.Solicitation)
+            .Where(s => EntityId.IsValid(s.ConversationId));
 
         foreach (var candidate in candidates)
         {
-            if (!EntityId.IsValid(candidate.ConversationId))
-                continue;
             var rated = (await _responses
                     .GetByConversationAsync(tenantId, EntityId.From(candidate.ConversationId), ct)
                     .ConfigureAwait(false))

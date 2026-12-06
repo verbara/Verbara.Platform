@@ -994,7 +994,7 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
                 LogCsatQueueStampUnresolved(queueName, "no queue of the tenant has that name");
             return queue?.QueueId;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             LogCsatQueueStampUnresolved(queueName, ex.Message);
             return null;

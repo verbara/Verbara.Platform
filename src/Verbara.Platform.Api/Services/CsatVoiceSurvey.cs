@@ -53,6 +53,7 @@ internal sealed partial class CsatVoiceSurvey : ICsatVoiceSurvey, IDisposable
     private readonly bool _ownsMeter;
     private readonly Counter<long> _watchdogHangups;
 
+    /// <summary>Creates the survey driver of this pod's parked callers.</summary>
     /// <param name="logger">Logger.</param>
     /// <param name="options">Pro's CSAT options: the digit window is <c>Voice.DtmfCollectionTimeout</c> (10 s by default).</param>
     /// <param name="timeProvider">Clock of the watchdog, the prompt bound and the digit window.</param>
