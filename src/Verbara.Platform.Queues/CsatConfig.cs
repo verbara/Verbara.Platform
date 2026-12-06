@@ -15,8 +15,9 @@ namespace Verbara.Platform.Queues;
 /// <c>sms</c>); null lets the engine pick by conversation channel.
 /// </param>
 /// <param name="PromptTemplateId">
-/// Optional per-tenant <c>csat_templates</c> template id used for the prompt;
-/// null falls back through the provider chain.
+/// Optional per-tenant <c>csat_templates</c> template id; stored and returned;
+/// not read at dispatch in this release (the prompt is resolved by tenant,
+/// channel and locale only).
 /// </param>
 /// <param name="SamplingRatePercent">
 /// Percentage (0..100) of eligible conversations to solicit; enforced by a

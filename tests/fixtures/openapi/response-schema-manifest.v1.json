@@ -340,7 +340,14 @@
           "wrapUp",
           "requiredSkills",
           "autoAnswerDefault",
-          "createdAt"
+          "createdAt",
+          "csat"
+        ],
+        "QueueCsatConfigDto": [
+          "enabled",
+          "preferredChannel",
+          "promptTemplateId",
+          "samplingRatePercent"
         ],
         "QuotaDto": [
           "maxConcurrentChannels",

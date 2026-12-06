@@ -1,4 +1,6 @@
+using System.Text.Json.Serialization;
 using Verbara.Platform.Api.Auth;
+using Verbara.Platform.Api.Dtos;
 using Verbara.Platform.Api.Endpoints.Shared;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
@@ -6,6 +8,7 @@ using Verbara.Platform.Identity;
 using Verbara.Platform.Queues;
 using Verbara.Platform.Queues.Licensing;
 using Verbara.Platform.Queues.Services;
+using Verbara.Platform.Surveys;
 using Verbara.Platform.Api.Services;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
@@ -410,12 +413,47 @@ internal static partial class AdminEndpoints
         q.WrapUp,
         q.RequiredSkills?.ToList() ?? [],
         q.AutoAnswerDefault,
-        q.CreatedAt);
+        q.CreatedAt,
+        q.Csat is { } csat
+            ? new QueueCsatConfigDto(csat.Enabled, csat.PreferredChannel, csat.PromptTemplateId?.Value, csat.SamplingRatePercent)
+            : null);
+
+    /// <summary>The preferred CSAT channels a queue may name; null (auto) lets the engine pick.</summary>
+    private static readonly string[] CsatChannels = ["voice", "webchat", "email", "sms"];
+
+    /// <summary>
+    /// Validates a present <c>csat</c> member of a queue body (csat-reaches-the-customer, design D-settings-api): the
+    /// sampling rate is 0..100, the preferred channel is null or one of <see cref="CsatChannels"/>, and the template id
+    /// is null or names a CSAT template of the caller's tenant. Returns the config to store, or the 400 to answer.
+    /// An absent or null <c>csat</c> is not validated: it keeps the stored config.
+    /// </summary>
+    private static async Task<(CsatConfig? Config, BadRequest<ErrorResponse>? Refused)> ValidateCsatAsync(
+        QueueCsatConfigDto? csat, TenantId tenantId, ICsatTemplateStore templates, CancellationToken ct)
+    {
+        if (csat is null)
+            return (null, null);
+        if (csat.SamplingRatePercent is < 0 or > 100)
+            return (null, TypedResults.BadRequest(new ErrorResponse("csat.samplingRatePercent must be between 0 and 100")));
+        if (csat.PreferredChannel is { } channel && !CsatChannels.Contains(channel, StringComparer.Ordinal))
+            return (null, TypedResults.BadRequest(new ErrorResponse("csat.preferredChannel must be null, voice, webchat, email or sms")));
+
+        EntityId? templateId = null;
+        if (csat.PromptTemplateId is { } rawTemplateId)
+        {
+            if (!EntityId.IsValid(rawTemplateId)
+                || await templates.GetByIdAsync(tenantId, EntityId.From(rawTemplateId), ct) is null)
+                return (null, TypedResults.BadRequest(new ErrorResponse("csat.promptTemplateId must name a CSAT template of this tenant")));
+            templateId = EntityId.From(rawTemplateId);
+        }
+
+        return (new CsatConfig(csat.Enabled, csat.PreferredChannel, templateId, csat.SamplingRatePercent), null);
+    }
 
     private static async Task<IResult> CreateQueue(
         HttpContext context,
         [FromBody] CreateQueueRequest body,
         [FromServices] IQueueStore store,
+        [FromServices] ICsatTemplateStore templates,
         IClock clock,
         CancellationToken ct)
     {
@@ -423,6 +461,9 @@ internal static partial class AdminEndpoints
             return refused;
 
         var tenantId = GetTenantId(context);
+        var (csat, csatRefused) = await ValidateCsatAsync(body.Csat, tenantId, templates, ct);
+        if (csatRefused is not null)
+            return csatRefused;
         var queue = new Queue
         {
             QueueId = EntityId.New(),
@@ -448,6 +489,7 @@ internal static partial class AdminEndpoints
                 ForceWrapUp = wu.ForceWrapUp
             } : new WrapUpConfig(),
             AutoAnswerDefault = body.AutoAnswerDefault ?? false,
+            Csat = csat,
             CreatedAt = clock.UtcNow,
         };
         try
@@ -479,6 +521,7 @@ internal static partial class AdminEndpoints
         HttpContext context,
         [FromBody] UpdateQueueRequest body,
         [FromServices] IQueueStore store,
+        [FromServices] ICsatTemplateStore templates,
         IClock clock,
         CancellationToken ct)
     {
@@ -489,6 +532,12 @@ internal static partial class AdminEndpoints
 
         if (OutOfRangeWrapUp(body.WrapUp) is { } refused)
             return refused;
+
+        // A present csat replaces the stored config whole; an absent or null one keeps it (enabled: false is the off
+        // switch, a stored config cannot be cleared to null). Validated before anything on the queue changes.
+        var (csat, csatRefused) = await ValidateCsatAsync(body.Csat, tenantId, templates, ct);
+        if (csatRefused is not null)
+            return csatRefused;
 
         if (body.Name is not null) queue.Name = body.Name;
         if (body.IsActive.HasValue) queue.IsActive = body.IsActive.Value;
@@ -514,6 +563,7 @@ internal static partial class AdminEndpoints
                 ForceWrapUp = wu.ForceWrapUp
             };
         if (body.AutoAnswerDefault.HasValue) queue.AutoAnswerDefault = body.AutoAnswerDefault.Value;
+        if (csat is not null) queue.Csat = csat;
         queue.UpdatedAt = clock.UtcNow;
         await store.SaveAsync(queue, ct);
 
@@ -1137,7 +1187,8 @@ internal sealed record CreateQueueRequest(
     WrapUpConfigDto? WrapUp = null,
     int? MaxWaiting = null,
     IReadOnlyList<string>? RequiredSkills = null,
-    bool? AutoAnswerDefault = null);
+    bool? AutoAnswerDefault = null,
+    QueueCsatConfigDto? Csat = null);
 
 internal sealed record UpdateQueueRequest(
     string? Name = null,
@@ -1147,7 +1198,8 @@ internal sealed record UpdateQueueRequest(
     WrapUpConfigDto? WrapUp = null,
     int? MaxWaiting = null,
     IReadOnlyList<string>? RequiredSkills = null,
-    bool? AutoAnswerDefault = null);
+    bool? AutoAnswerDefault = null,
+    QueueCsatConfigDto? Csat = null);
 
 internal sealed record SlaPolicyTargetDto(
     int? AnswerWithinSeconds = null,
@@ -1322,4 +1374,5 @@ internal sealed record QueueDto(
     WrapUpConfig WrapUp,
     IReadOnlyList<string> RequiredSkills,
     bool AutoAnswerDefault,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] QueueCsatConfigDto? Csat = null);
