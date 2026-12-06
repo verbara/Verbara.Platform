@@ -44,9 +44,7 @@ namespace Verbara.Platform.Api.Tests.Csat;
 public sealed class CsatAgentAcceptedConversationLiveDbTests
     : IClassFixture<Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer>
 {
-    private const string Tenant = "ten-754";
     private const string QueueName = "CSAT lab";
-    private static readonly DateTimeOffset Now = new(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
 
     private readonly Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer _postgres;
 
@@ -113,6 +111,8 @@ public sealed class CsatAgentAcceptedConversationLiveDbTests
     /// </summary>
     private sealed class Env : IAsyncDisposable
     {
+        private const string Tenant = "ten-754";
+        private static readonly DateTimeOffset Now = new(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
         private static readonly EntityId AgentId = EntityId.From("agent-754");
 
         private readonly ServiceProvider _services;
