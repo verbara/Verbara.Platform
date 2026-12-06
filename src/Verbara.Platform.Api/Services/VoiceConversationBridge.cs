@@ -973,12 +973,6 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     }
 
     /// <summary>
-    /// Resolves the platform queue id the call came in on, from the Asterisk realtime
-    /// <c>{tenant}-{Queue.Name}</c> in <see cref="CallSession.QueueName"/> — mirrors
-    /// <see cref="ResolveQueueAutoAnswerAsync"/> (strip prefix, list + match by name). Best-effort:
-    /// blank name, no match, or a lookup fault returns null and the fact is left unstamped.
-    /// </summary>
-    /// <summary>
     /// The queue id a voice call's CSAT stamp names (csat-reaches-the-customer, design D-queue-link): the queue whose
     /// visit the connection answers, from the <c>{tenant}-{Queue.Name}</c> realtime name with the prefix stripped,
     /// found by the tenant-scoped exact-name <see cref="IQueueStore.GetByNameAsync"/>. Not
@@ -1007,6 +1001,12 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         }
     }
 
+    /// <summary>
+    /// Resolves the platform queue id the call came in on, from the Asterisk realtime
+    /// <c>{tenant}-{Queue.Name}</c> in <see cref="CallSession.QueueName"/> — mirrors
+    /// <see cref="ResolveQueueAutoAnswerAsync"/> (strip prefix, list + match by name). Best-effort:
+    /// blank name, no match, or a lookup fault returns null and the fact is left unstamped.
+    /// </summary>
     private async Task<EntityId?> ResolveOriginQueueIdAsync(TenantId tenantId, string tenant, string? rawQueueName)
     {
         if (string.IsNullOrWhiteSpace(rawQueueName))
