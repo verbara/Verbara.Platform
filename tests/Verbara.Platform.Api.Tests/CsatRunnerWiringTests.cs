@@ -61,7 +61,7 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
         Assert.Contains(adapters, a => a.Channel == "sms");
         Assert.Contains(adapters, a => a.Channel == "voice");
 
-        // The voice-specific host seams the voice adapter/TtsPromptCache depend on.
+        // The voice-specific host seams the voice adapter depends on.
         Assert.NotNull(sp.GetRequiredService<ICsatVoiceCaptureSink>());
         // csat-reaches-the-customer task 2.4: the voice survey seam is Platform's ARI driver, one instance.
         Assert.Same(sp.GetRequiredService<CsatVoiceSurvey>(), sp.GetRequiredService<ICsatVoiceSurvey>());

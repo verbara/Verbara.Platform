@@ -586,9 +586,10 @@ builder.Services.AddHostedService(sp =>
 // 5b.6 — voice CSAT seams (csat-completion, Platform/ADR-0020). AddProCsatRunner now wires the Pro
 // voice adapter unconditionally, so its host-supplied seams MUST resolve: the capture sink (lands the
 // collected DTMF rating on the Surveys capture path), the voice survey (ARI on the parked caller),
-// the AMI connection (the primary server's connection), and a SpeechSynthesizer (the TtsPromptCache TTS
-// seam — a real provider when configured, else the offline SilenceSpeechSynthesizer). These are
-// registered BEFORE AddProCsatRunner so the voice adapter + TtsPromptCache construct.
+// the AMI connection (the primary server's connection), and a SpeechSynthesizer (the admin voice preview's TTS
+// seam — a real provider when configured, else the offline SilenceSpeechSynthesizer; Pro's [Obsolete] TtsPromptCache,
+// still registered by AddProCsatRunner and used by nothing here, also needs it to construct). These are
+// registered BEFORE AddProCsatRunner so the voice adapter constructs.
 builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatVoiceCaptureSink,
     Verbara.Platform.Api.Services.CsatVoiceCaptureSinkAdapter>();
 // ICsatVoiceSurvey (csat-reaches-the-customer task 2.4): drives the caller the csat Stasis arm parked, over ARI.
@@ -612,8 +613,8 @@ builder.Services.TryAddSingleton<Verbara.Sdk.VoiceAi.SpeechSynthesizer,
 
 // 5b.5 — host Pro's CSAT engine. WithEmail configures the tokenized Reply-To (domain + HMAC
 // signing secret shared with the Phase-C inbound reply parser); WithWebChat pins the
-// csat_requested system-message type; WithVoice pins the shared survey-IVR dialplan context/exten
-// (matching Platform's [survey-ivr] context + VoiceCallControlService.SurveyIvr handoff). The
+// csat_requested system-message type. No WithVoice: Pro reads none of CsatVoiceOptions since 2.35.0-pro, because
+// the voice adapter surveys the caller through Platform's ICsatVoiceSurvey (registered above). The
 // orchestrator + 4 channel adapters + hosted service register here.
 Verbara.Sdk.Pro.CsatRunner.DependencyInjection.CsatRunnerServiceCollectionExtensions.AddProCsatRunner(
     builder.Services,
@@ -625,7 +626,6 @@ Verbara.Sdk.Pro.CsatRunner.DependencyInjection.CsatRunnerServiceCollectionExtens
                 ?? builder.Configuration["Csat:WebChatTokenSecret"]
                 ?? "verbara.csat.email.reply-token." + (licensePath ?? "default");
         })
-        .WithVoice(voice => voice.SurveyIvrContext = "survey-ivr")
         .WithWebChat(web => web.SystemMessageType = "csat_requested"));
 // Pro still registers its [Obsolete] DtmfCollector, whose IDtmfSource Platform no longer supplies (task 2.4): nothing
 // resolves it, and its descriptor would fail ValidateOnBuild in Development. Matched by name: the type is [Obsolete].

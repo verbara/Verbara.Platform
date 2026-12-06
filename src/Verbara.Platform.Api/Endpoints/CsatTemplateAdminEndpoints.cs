@@ -2,7 +2,8 @@ using Verbara.Platform.Api.Dtos;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 using Verbara.Platform.Surveys;
-using Verbara.Sdk.Pro.CsatRunner.Adapters.Voice;
+using Verbara.Sdk.Audio;
+using Verbara.Sdk.VoiceAi;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 
@@ -16,8 +17,8 @@ namespace Verbara.Platform.Api.Endpoints;
 /// <c>ICsatTemplateProvider</c> the Pro engine resolves prompts through.
 /// </summary>
 /// <remarks>
-/// <c>POST …/{id}/preview-voice</c> synthesizes the resolved voice template body through the
-/// Pro-shipped TTS seam (<c>TtsPromptCache</c> → the SDK <c>SpeechSynthesizer</c>) now that the voice
+/// <c>POST …/{id}/preview-voice</c> synthesizes the resolved voice template body through the SDK
+/// <c>SpeechSynthesizer</c> seam now that the voice
 /// channel ships (csat-completion, Platform/ADR-0020) — it previously returned HTTP 501 while the Pro
 /// voice bridge was deferred. It keeps the 400-on-bad-id / 404-on-missing guards and returns the
 /// synthesized audio bytes (Asterisk-native signed-linear 16-bit 8 kHz).
@@ -177,12 +178,12 @@ internal static class CsatTemplateAdminEndpoints
         string id,
         HttpContext context,
         [FromServices] ICsatTemplateStore store,
+        [FromServices] SpeechSynthesizer synthesizer,
         CancellationToken ct)
     {
         // csat-completion (Platform/ADR-0020): the voice channel ships, so this synthesizes the resolved
-        // voice template body through the Pro-shipped TTS seam (TtsPromptCache → the SDK
-        // SpeechSynthesizer) rather than returning HTTP 501. The 400-on-bad-id / 404-on-missing guards
-        // are unchanged.
+        // voice template body through the SDK SpeechSynthesizer rather than returning HTTP 501. The
+        // 400-on-bad-id / 404-on-missing guards are unchanged.
         if (!EntityId.IsValid(id))
             return TypedResults.BadRequest();
 
@@ -191,18 +192,16 @@ internal static class CsatTemplateAdminEndpoints
         if (template is null)
             return TypedResults.NotFound();
 
-        // Synthesize the template body (cached per tenant/locale/version). A preview keys on the template
-        // id so an admin re-preview after an edit re-synthesizes the changed copy. MUST NOT fabricate
-        // audio — the synthesis runs through the real Pro seam.
-        // TtsPromptCache is [Obsolete] since Pro 2.35.0-pro. It is resolved here, not bound as a handler parameter, so
-        // the generated request delegate does not name the obsolete type and the suppression stays in this method.
-        // csat-reaches-the-customer task 2.10 removes this use; no CS0618 suppression may be left after it.
-#pragma warning disable CS0618
-        var promptCache = context.RequestServices.GetRequiredService<TtsPromptCache>();
-#pragma warning restore CS0618
-        var audio = await promptCache
-            .GetAsync(tenantId.Value, template.Locale, template.TemplateId.Value, template.Body, ct)
-            .ConfigureAwait(false);
+        // Synthesize the template body through the SDK TTS seam on every request: an admin re-preview after an edit
+        // hears the changed copy. MUST NOT fabricate audio. Pro's [Obsolete] TtsPromptCache is not used
+        // (csat-reaches-the-customer task 2.10): no survey path plays its audio, and a preview needs no cache.
+        using var audio = new MemoryStream();
+        await foreach (var frame in synthesizer
+            .SynthesizeAsync(template.Body, AudioFormat.Slin16Mono8kHz, ct)
+            .ConfigureAwait(false))
+        {
+            audio.Write(frame.Span);
+        }
 
         return TypedResults.File(audio.ToArray(), VoicePreviewMediaType);
     }
