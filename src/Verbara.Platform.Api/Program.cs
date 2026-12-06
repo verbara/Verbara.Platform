@@ -411,7 +411,7 @@ builder.Services.AddVerbaraOpenTelemetry(b => b
     // ADR-0026 Phase B — realtime.reconciliation.* (queue_memberships → Asterisk Realtime drift).
     .AddMeter(Verbara.Platform.Api.Services.RealtimeReconciliationService.MeterName)
     .AddMeter(Verbara.Platform.Api.Services.RecoveryCodeFamilyMetrics.MeterName) // mfa.recovery_codes.{users,redeemed}
-    .AddMeter(Verbara.Platform.Api.Services.StasisInboundConsumer.MeterName) // voice.stasis.app_replaced (ADR-0044)
+    .AddMeter(Verbara.Platform.Api.Services.StasisInboundConsumer.MeterName).AddMeter(Verbara.Platform.Api.Services.VoiceConversationBridge.MeterName) // voice.stasis.app_replaced (ADR-0044); csat.voice.agent_cause_wait_expired
     .AddMeter(Verbara.Platform.Api.Services.AgentAssist.AgentAssistCallClaimMetrics.MeterName) // platform.agentassist.* (call claim, toggle, recognizer, held events)
     .AddMeter(Verbara.Platform.Api.Services.DialerDispositionMetrics.MeterName).AddMeter(Verbara.Platform.Api.Services.ConversationCloseMetrics.MeterName).AddMeter(Verbara.Platform.Routing.Inbound.RoutingMetrics.MeterName) // dialer.disposition_dispatch.* (D16); conversations.system_closed (inactivity close D13); routing.last_agent (last-agent routing D8)
     .AddDigitalChannelMeters() // channels.delivery_status.unknown_id, whatsapp.webhook.rejected
@@ -1075,7 +1075,8 @@ if (!string.IsNullOrEmpty(clusterConn))
             builder.Services.AddHostedService<Verbara.Platform.Api.Services.StasisInboundConsumer>();
         if (voiceAmiEnabled)
         {
-            builder.Services.AddHostedService<Verbara.Platform.Api.Services.VoiceConversationBridge>();
+            // One bridge instance, hosted and asked by the csat Stasis arm (ICsatVoiceEntry) to wrap a marked call up.
+            builder.Services.AddSingleton<Verbara.Platform.Api.Services.VoiceConversationBridge>().AddHostedService(sp => sp.GetRequiredService<Verbara.Platform.Api.Services.VoiceConversationBridge>()).AddSingleton<Verbara.Platform.Api.Services.ICsatVoiceEntry, Verbara.Platform.Api.Services.CsatVoiceEntry>();
             // Blind transfer (3B.2c queue/agent; 3B.2d external) — leader-gated AMI Redirect; request-driven.
             // External transfer, click-to-dial, the callback rescue and the phone listen share one trunk
             // resolution (outbound-calls-reach-the-trunk): the tenant's route trunk, else DefaultTrunk by name.

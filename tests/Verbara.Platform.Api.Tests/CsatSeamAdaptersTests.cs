@@ -337,8 +337,10 @@ public sealed class CsatSeamAdaptersTests
         return (conversationStore, queueStore, surveyStore, contactStore);
     }
 
+    // csat-reaches-the-customer (design D-voice-moment): a call's signal is pushed by the survey step of a marked call
+    // (PushVoiceSignalAsync), never by its WrapUp transition (CsatConversationEndSourceTests covers that).
     [Fact]
-    public async Task HandleClosedAsync_ShouldPushVoiceSignal_WhenAnsweredVoiceCallWrapsUp()
+    public async Task PushVoiceSignalAsync_ShouldPushVoiceSignal_WhenTheCallerEntersTheSurveyStep()
     {
         var tenant = new TenantId("ten-42");
         var conversationId = EntityId.From("conv-voice-wrap");
@@ -354,13 +356,12 @@ public sealed class CsatSeamAdaptersTests
         CsatConversationEndedSignal? pushed = null;
         using var sub = source.Ended.Subscribe(s => pushed = s);
 
-        // Answered voice call: Active → WrapUp is the solicit transition.
-        await source.HandleClosedAsync(
-            new ConversationStateChangedEvent("ten-42", "conv-voice-wrap", nameof(ConversationState.Active), nameof(ConversationState.WrapUp)),
-            CancellationToken.None);
+        var conversation = await conversationStore.GetByIdAsync(tenant, conversationId, CancellationToken.None);
+        Assert.True(await source.PushVoiceSignalAsync(conversation!, "PJSIP/t-1-0000002a", CancellationToken.None));
 
         Assert.NotNull(pushed);
         Assert.Equal("voice", pushed!.NativeChannel);
+        Assert.Equal("PJSIP/t-1-0000002a", pushed.CustomerChannel);
         Assert.Equal("support-tier1", pushed.QueueName);
         Assert.Equal("srv-csat-v1", pushed.SurveyId);
         Assert.True(pushed.CsatEnabled);
@@ -392,7 +393,7 @@ public sealed class CsatSeamAdaptersTests
     }
 
     [Fact]
-    public async Task HandleClosedAsync_ShouldPushWithCsatEnabledFalse_WhenVoiceQueueCsatDisabled()
+    public async Task PushVoiceSignalAsync_ShouldPushWithCsatEnabledFalse_WhenVoiceQueueCsatDisabled()
     {
         var tenant = new TenantId("ten-42");
         var conversationId = EntityId.From("conv-voice-disabled");
@@ -408,14 +409,43 @@ public sealed class CsatSeamAdaptersTests
         CsatConversationEndedSignal? pushed = null;
         using var sub = source.Ended.Subscribe(s => pushed = s);
 
-        await source.HandleClosedAsync(
-            new ConversationStateChangedEvent("ten-42", "conv-voice-disabled", nameof(ConversationState.Active), nameof(ConversationState.WrapUp)),
-            CancellationToken.None);
+        var conversation = await conversationStore.GetByIdAsync(tenant, conversationId, CancellationToken.None);
+        await source.PushVoiceSignalAsync(conversation!, "PJSIP/t-1-0000002b", CancellationToken.None);
 
         // The signal is still pushed with CsatEnabled=false so the orchestrator's queue-disabled skip
         // path owns the decision (single source of truth).
         Assert.NotNull(pushed);
         Assert.Equal("voice", pushed!.NativeChannel);
         Assert.False(pushed.CsatEnabled);
+    }
+
+    [Fact]
+    public async Task PushVoiceSignalAsync_ShouldPushAnEmptySurveyId_WhenTheTenantHasNoActiveCsatSurvey()
+    {
+        var tenant = new TenantId("ten-42");
+        var conversationId = EntityId.From("conv-voice-nosurvey");
+        var (conversationStore, queueStore, surveyStore, contactStore) = VoiceStores(
+            tenant, conversationId, EntityId.From("queue-support"), EntityId.From("contact-1"),
+            ConversationState.WrapUp, csatEnabled: true);
+        surveyStore.GetActiveAsync(tenant, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<Survey>>([]));
+
+        var source = new CsatConversationEndSource(
+            new PlatformEventBus(),
+            conversationStore, queueStore, surveyStore, contactStore,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<CsatConversationEndSource>.Instance);
+
+        CsatConversationEndedSignal? pushed = null;
+        using var sub = source.Ended.Subscribe(s => pushed = s);
+
+        var conversation = await conversationStore.GetByIdAsync(tenant, conversationId, CancellationToken.None);
+        await source.PushVoiceSignalAsync(conversation!, "PJSIP/t-1-0000002c", CancellationToken.None);
+
+        // Spec "End signal carries the caller channel (Pro)": the caller is parked, so Pro must still see it and
+        // release it with no-survey; the digital early return does not apply to a call.
+        Assert.NotNull(pushed);
+        Assert.Equal(string.Empty, pushed!.SurveyId);
+        Assert.Equal(SurveyQuestionIds.CsatRating, pushed.QuestionId);
+        Assert.Equal("PJSIP/t-1-0000002c", pushed.CustomerChannel);
     }
 }

@@ -206,6 +206,13 @@ internal sealed partial class VoiceCallControlService : IVoiceCallControlService
                 return new VoiceTransferOutcome(false, "unsupported-target");
         }
 
+        // csat-reaches-the-customer (design D-overlap; spec "Transferred calls are not surveyed"): a transferred call is
+        // never surveyed. The stamp is written before the Redirect, on a fresh read so a concurrent save of the bridge
+        // is not overwritten; the survey step refuses a stamped conversation whatever path brought the caller there.
+        var stamped = await _conversations.GetByIdAsync(tenantId, conversationId, ct).ConfigureAwait(false) ?? conversation;
+        stamped.SetMetadata(VoiceConversationBridge.CsatTransferredKey, "true");
+        await _conversations.SaveAsync(stamped, ct).ConfigureAwait(false);
+
         await server.Connection.SendActionAsync(
             new RedirectAction { Channel = channel, Context = context, Exten = exten, Priority = 1 },
             ct).ConfigureAwait(false);

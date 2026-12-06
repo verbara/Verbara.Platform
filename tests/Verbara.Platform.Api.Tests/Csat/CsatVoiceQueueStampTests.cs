@@ -239,10 +239,9 @@ public sealed class CsatVoiceQueueStampTests
                 _services.GetRequiredService<IContactStore>(), NullLogger<CsatConversationEndSource>.Instance);
             var pushed = new List<CsatConversationEndedSignal>();
             using var tap = endSource.Ended.Subscribe(pushed.Add);
-            await endSource.HandleClosedAsync(
-                new ConversationStateChangedEvent(
-                    Tenant, conversation.ConversationId.Value, nameof(ConversationState.Active), nameof(ConversationState.WrapUp)),
-                CancellationToken.None);
+            // The survey step of the call pushes its signal (csat-reaches-the-customer task 2.3), with the caller leg
+            // the bridge persisted at connect.
+            await endSource.PushVoiceSignalAsync(await ReloadAsync(conversation), customerChannel: null, CancellationToken.None);
             return pushed.Should().ContainSingle().Subject;
         }
 

@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using Verbara.Platform.Api.Services.SupervisorListen;
 using Verbara.Platform.Conversations;
@@ -111,6 +112,24 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     private readonly IClock _clock;
     private readonly ILogger<VoiceConversationBridge> _logger;
     private readonly TimeProvider _timeProvider;
+    private readonly Meter _meter;
+    private readonly Counter<long> _agentCauseWaitExpired;
+
+    /// <summary>Meter carrying <c>csat.voice.agent_cause_wait_expired</c> (csat-reaches-the-customer, design D-voice-moment).</summary>
+    public const string MeterName = "Verbara.Platform.Voice.Csat";
+
+    /// <summary>
+    /// The longest the survey step waits on the agent leg's verdict (csat-reaches-the-customer, ruling 2026-12-04):
+    /// about 20 times the measured maximum (the cause appears at most 23.1 ms after <c>StasisStart(csat)</c>,
+    /// <c>PLT-CSAT-04</c>; at most 9.93 ms under one core, <c>PLT-CSAT-09</c>).
+    /// </summary>
+    internal static readonly TimeSpan AgentCauseWaitBound = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>How often the survey step reads the agent leg while it waits: at most every 5 ms.</summary>
+    internal static readonly TimeSpan AgentCausePollInterval = TimeSpan.FromMilliseconds(5);
+
+    /// <summary>Conversation metadata key a blind transfer stamps (design D-overlap); the survey step refuses such a call.</summary>
+    internal const string CsatTransferredKey = "csatTransferred";
 
     // Serializes the handling of events for the SAME call: OnNext fans out fire-and-forget async
     // handlers that interleave at await points, so without this a Connected/Ended pair for one call
@@ -148,7 +167,8 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         [FromKeyedServices(VoiceLeaderResources.AmiOwner)] IClusterLeader leader,
         IClock clock,
         ILogger<VoiceConversationBridge> logger,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IMeterFactory? meterFactory = null)
     {
         _sessions = sessions;
         _serverPool = serverPool;
@@ -163,6 +183,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         _clock = clock;
         _logger = logger;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _meter = meterFactory is null ? new Meter(MeterName) : meterFactory.Create(MeterName);
+        _agentCauseWaitExpired = _meter.CreateCounter<long>(
+            "csat.voice.agent_cause_wait_expired", unit: "{call}",
+            description: "Marked calls whose survey step found neither the agent leg's hangup cause nor its departure within the 500 ms wait; surveyed as not abnormal.");
     }
 
     public Task StartAsync(CancellationToken ct)
@@ -186,6 +210,7 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         _subscription?.Dispose();
         foreach (var stripe in _callLocks)
             stripe.Dispose();
+        _meter.Dispose();
     }
 
     // Synchronous, never-throwing OnNext: dispatches a fully-guarded async handler.
@@ -659,7 +684,9 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
                     conversation.ConversationId.Value,
                     queueName,
                     abnormal,
-                    _clock.UtcNow));
+                    _clock.UtcNow,
+                    CallerChannelOf(conversation, session),
+                    CallerUp: false));
             }
         }
 
@@ -701,22 +728,183 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     }
 
     /// <summary>
+    /// The <see cref="IsAbnormalAgentHangup"/> verdict of <paramref name="session"/> as it reads now: the agent leg is
+    /// the Owner's leg that took the call (<see cref="AgentLegResolver.FindAgentLeg"/>), the caller the first other leg
+    /// that is not a Local/ helper.
+    /// </summary>
+    private static bool VerdictOf(string tenant, EntityId? agentId, CallSession session)
+    {
+        var participants = session.Participants;
+        var agent = AgentLegResolver.FindAgentLeg(tenant, agentId, participants, session.ConnectedAt);
+        var caller = participants.FirstOrDefault(p => !ReferenceEquals(p, agent) && p.Role != ParticipantRole.Internal);
+        return IsAbnormalAgentHangup(agent?.HangupCause, agent?.LeftAt, caller?.LeftAt);
+    }
+
+    /// <summary>The caller leg's channel name: the one persisted at connect, else the session's caller leg, else empty.</summary>
+    private static string CallerChannelOf(Conversation conversation, CallSession? session)
+    {
+        if (conversation.Metadata.TryGetValue("customerChannel", out var persisted) && !string.IsNullOrEmpty(persisted))
+            return persisted;
+        return session?.Participants.FirstOrDefault(p => p.Role == ParticipantRole.Caller)?.Channel ?? string.Empty;
+    }
+
+    // ─── csat-reaches-the-customer: the survey step of a marked call (design D-voice-moment) ───
+
+    /// <summary>
+    /// The caller of a marked call entered <c>Stasis(verbara,csat,${CHANNEL(linkedid)})</c> after the agent left: find
+    /// the call's conversation by the channel's <c>TENANT_ID</c> and that linked id, as the bridge links calls; wait on
+    /// the agent leg's verdict (<see cref="AwaitAgentLegVerdictAsync"/>); then, for an answered call, run the wrap-up the
+    /// call's end would have run — <c>WrapUp</c> with the callback-eval stamp of that one verdict in the same save,
+    /// <see cref="VoiceAgentHangupEvent"/> with the caller up, the Owner's capacity release and ACW. The later
+    /// <see cref="CallEndedEvent"/> finds the conversation in <c>WrapUp</c> and changes nothing (spec "Agent wrap-up does
+    /// not wait for the voice survey"). The caller is the <c>csat</c> arm of <see cref="StasisInboundConsumer"/>, which
+    /// only the inbound Stasis leader runs; this path is not gated on the AMI-owner lease, whose holder may be another
+    /// replica: the conversation's state in the shared store is what keeps the wrap-up single.
+    /// </summary>
+    internal async Task<CsatStepResult> EnterCsatStepAsync(
+        string tenant, string linkedId, string callerChannel, CancellationToken ct)
+    {
+        var tenantId = new TenantId(tenant);
+        var conversation = await _conversations.FindByVoiceLinkedIdAsync(tenantId, linkedId, ct).ConfigureAwait(false);
+        if (conversation is null)
+            return new CsatStepResult(CsatStepOutcome.NoConversation, null, WaitExpired: false);
+
+        var session = _sessions.GetByLinkedId(linkedId);
+        var agentId = conversation.Owner is { Kind: ConversationOwnerKind.Agent, OwnerId: { } owner } ? owner : (EntityId?)null;
+
+        // The wait runs before the call's lock, so the call's own events are never held behind it; the Sdk writes the
+        // agent leg's cause on its own thread whatever this pod holds.
+        var verdict = conversation.State == ConversationState.Active
+            ? await AwaitAgentLegVerdictAsync(tenant, agentId, session, ct).ConfigureAwait(false)
+            : default;
+        if (verdict.Expired)
+        {
+            _agentCauseWaitExpired.Add(1);
+            LogAgentCauseWaitExpired(conversation.ConversationId.Value, tenant, linkedId, AgentCauseWaitBound.TotalMilliseconds);
+        }
+
+        var gate = CallLockFor(session?.SessionId ?? linkedId);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            // Re-read under the lock: a CallEndedEvent handled meanwhile has already wrapped the call up.
+            conversation = await _conversations.FindByVoiceLinkedIdAsync(tenantId, linkedId, ct).ConfigureAwait(false)
+                ?? conversation;
+            if (conversation.State != ConversationState.Active
+                || !ConversationStateMachine.CanTransition(conversation.State, ConversationState.WrapUp))
+            {
+                return new CsatStepResult(CsatStepOutcome.NotAnswered, conversation, verdict.Expired);
+            }
+
+            var oldState = conversation.State;
+            conversation.TransitionTo(ConversationState.WrapUp, _clock.UtcNow);
+            conversation.UpdatedAt = _clock.UtcNow;
+            await StampCallbackEvalFactsAsync(tenantId, session, conversation, agentId, verdict.Abnormal).ConfigureAwait(false);
+            await _conversations.SaveAsync(conversation, CancellationToken.None).ConfigureAwait(false);
+            _eventBus.Publish(new ConversationStateChangedEvent(
+                tenant, conversation.ConversationId.Value, oldState.ToString(), conversation.State.ToString()));
+            _eventBus.Publish(new VoiceAgentHangupEvent(
+                tenant,
+                conversation.ConversationId.Value,
+                ResolveQueueDisplayName(tenant, session?.QueueName),
+                verdict.Abnormal,
+                _clock.UtcNow,
+                string.IsNullOrEmpty(callerChannel) ? CallerChannelOf(conversation, session) : callerChannel,
+                CallerUp: true));
+
+            if (agentId is { } released)
+            {
+                await ReleaseCapacityAsync(tenantId, released).ConfigureAwait(false);
+                await TransitionAgentAsync(tenantId, released, AgentState.ACW).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        var outcome = verdict.Abnormal
+            ? CsatStepOutcome.AbnormalAgentDeath
+            : conversation.Metadata.TryGetValue(CsatTransferredKey, out var transferred)
+              && string.Equals(transferred, "true", StringComparison.Ordinal)
+                ? CsatStepOutcome.Transferred
+                : CsatStepOutcome.Surveyable;
+        return new CsatStepResult(outcome, conversation, verdict.Expired);
+    }
+
+    /// <summary>
+    /// Waits on the agent leg's verdict (csat-reaches-the-customer, ruling 2026-12-04, verifier C1): Asterisk publishes
+    /// <c>StasisStart(csat)</c> before the agent leg's <c>Hangup</c>, so the session may not carry the cause yet. Reads
+    /// the agent leg at most every <see cref="AgentCausePollInterval"/> for at most <see cref="AgentCauseWaitBound"/>,
+    /// on <see cref="TimeProvider"/>, and stops when its <c>HangupCause</c> is set, or when its <c>LeftAt</c> is set and
+    /// one further read still shows no cause (the Sdk writes <c>LeftAt</c> before <c>HangupCause</c>, under a lock
+    /// Platform cannot take). No session, no agent Owner or no agent leg → no wait, not abnormal. Expired (neither a
+    /// cause nor <c>LeftAt</c>) → not abnormal, flagged so the caller counts it.
+    /// </summary>
+    internal async Task<AgentLegVerdict> AwaitAgentLegVerdictAsync(
+        string tenant, EntityId? agentId, CallSession? session, CancellationToken ct)
+    {
+        if (session is null || agentId is null)
+            return default;
+
+        var started = _timeProvider.GetTimestamp();
+        var leftWithoutCause = false;
+        while (true)
+        {
+            HangupCause? cause = null;
+            DateTimeOffset? leftAt = null;
+            DateTimeOffset? callerLeftAt = null;
+            var read = true;
+            try
+            {
+                var participants = session.Participants;
+                var agent = AgentLegResolver.FindAgentLeg(tenant, agentId, participants, session.ConnectedAt);
+                if (agent is null)
+                    return default;
+                // The cause first: the Sdk writes LeftAt before it, so a set cause always comes with its LeftAt.
+                cause = agent.HangupCause;
+                leftAt = agent.LeftAt;
+                callerLeftAt = participants
+                    .FirstOrDefault(p => !ReferenceEquals(p, agent) && p.Role != ParticipantRole.Internal)?.LeftAt;
+            }
+            catch (InvalidOperationException)
+            {
+                // The Sdk added a leg while this lock-free read enumerated the list: read again at the next poll.
+                read = false;
+            }
+
+            var settled = read && (cause is not null || (leftAt is not null && leftWithoutCause));
+            if (read && cause is null && leftAt is not null)
+                leftWithoutCause = true;
+
+            var elapsed = _timeProvider.GetElapsedTime(started);
+            if (settled || elapsed >= AgentCauseWaitBound)
+            {
+                var expired = !settled && cause is null && leftAt is null;
+                return new AgentLegVerdict(IsAbnormalAgentHangup(cause, leftAt, callerLeftAt), expired);
+            }
+
+            var remaining = AgentCauseWaitBound - elapsed;
+            await Task.Delay(remaining < AgentCausePollInterval ? remaining : AgentCausePollInterval, _timeProvider, ct)
+                .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
     /// Stamps the callback-eval contract metadata the A6 leader-gated worker reads. The KEY STRINGS are
     /// a hard cross-component contract — A6 looks them up verbatim. Best-effort lookups (queue, contact)
     /// fall back to "absent": A6 escalates a callback with no number / no origin queue rather than fail.
     /// Returns the abnormal-hangup verdict so the caller can publish the csat-completion
     /// <see cref="VoiceAgentHangupEvent"/> with the same verdict it stamped.
     /// </summary>
-    private async Task<bool> StampCallbackEvalFactsAsync(TenantId tenantId, CallSession session, Conversation conversation, EntityId? agentId)
+    private async Task<bool> StampCallbackEvalFactsAsync(
+        TenantId tenantId, CallSession? session, Conversation conversation, EntityId? agentId, bool? verdict = null)
     {
         // The agent's leg by channel, never by ParticipantRole.Agent: the SDK never assigns that role (#384).
         // The customer is the first leg that is neither the agent's nor a Local/ helper (Internal) — not "the
-        // first leg", which on a click-to-dial or a rescued callback is the agent's own.
-        var participants = session.Participants;
-        var agent = AgentLegResolver.FindAgentLeg(tenantId.Value, agentId, participants, session.ConnectedAt);
-        var caller = participants.FirstOrDefault(p => !ReferenceEquals(p, agent) && p.Role != ParticipantRole.Internal);
-        var abnormal = IsAbnormalAgentHangup(agent?.HangupCause, agent?.LeftAt, caller?.LeftAt);
-
+        // first leg", which on a click-to-dial or a rescued callback is the agent's own. The survey step computes the
+        // verdict once, after its agent-leg wait, and passes it in so the stamp and the survey decision agree.
+        var abnormal = verdict ?? (session is not null && VerdictOf(tenantId.Value, agentId, session));
         conversation.SetMetadata("pendingCallbackEval", "true");
         conversation.SetMetadata("agentLegAbnormal", abnormal ? "true" : "false");
         conversation.SetMetadata("callbackEvalSince", _clock.UtcNow.ToString("O", CultureInfo.InvariantCulture));
@@ -727,7 +915,7 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         // else: leave callbackNumber absent (empty, "anonymous" or a withheld placeholder such as "<unknown>") — A6
         // escalates a callback it can't place a number for.
 
-        var originQueueId = await ResolveOriginQueueIdAsync(tenantId, tenantId.Value, session.QueueName).ConfigureAwait(false);
+        var originQueueId = await ResolveOriginQueueIdAsync(tenantId, tenantId.Value, session?.QueueName).ConfigureAwait(false);
         if (originQueueId is { } queueId)
             conversation.SetMetadata("originQueueId", queueId.Value);
         // else: leave originQueueId absent — A6 escalates "no origin queue".
@@ -758,12 +946,12 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     /// <see cref="ChannelAddress"/>. Best-effort — a contact-store fault must never throw out of the handler
     /// (StopHost), so it logs + returns null.
     /// </summary>
-    private async Task<string?> ResolveCallbackNumberAsync(TenantId tenantId, CallSession session, EntityId contactId)
+    private async Task<string?> ResolveCallbackNumberAsync(TenantId tenantId, CallSession? session, EntityId contactId)
     {
-        if (DialedNumberOf(session) is { } dialed)
+        if (session is not null && DialedNumberOf(session) is { } dialed)
             return dialed;
 
-        if (!string.IsNullOrWhiteSpace(session.CallerIdNum))
+        if (!string.IsNullOrWhiteSpace(session?.CallerIdNum))
             return session.CallerIdNum;
 
         try
@@ -1231,4 +1419,33 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     [LoggerMessage(Level = LogLevel.Error,
         Message = "[VOICE-CONV] Error handling {Event} for session {SessionId}: {Reason}")]
     private partial void LogHandlerError(string @event, string sessionId, string reason, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "[VOICE-CONV] Conversation {ConversationId} (tenant {TenantId}, call {LinkedId}): the agent leg showed neither a hangup cause nor a departure within {BoundMs} ms of the survey step; judged not abnormal and surveyed.")]
+    private partial void LogAgentCauseWaitExpired(string conversationId, string tenantId, string linkedId, double boundMs);
 }
+
+/// <summary>The agent leg's verdict after the survey step's wait: the <c>IsAbnormalAgentHangup</c> value, and whether the wait expired.</summary>
+internal readonly record struct AgentLegVerdict(bool Abnormal, bool Expired);
+
+/// <summary>How the survey step of a marked call ended in the bridge (csat-reaches-the-customer, design D-voice-moment).</summary>
+internal enum CsatStepOutcome
+{
+    /// <summary>No voice conversation of the tenant has that linked id.</summary>
+    NoConversation,
+
+    /// <summary>The conversation was not in progress (never answered, or already wrapped up): nothing was done.</summary>
+    NotAnswered,
+
+    /// <summary>Wrapped up after a normal agent hangup: the caller may be surveyed.</summary>
+    Surveyable,
+
+    /// <summary>Wrapped up after an abnormal agent leg death: no survey; the caller ends with the agent leg's cause.</summary>
+    AbnormalAgentDeath,
+
+    /// <summary>Wrapped up, but a blind transfer stamped the conversation: no survey (design D-overlap).</summary>
+    Transferred,
+}
+
+/// <summary>The survey step's result: its outcome, the conversation (null when none was found) and whether the agent-leg wait expired.</summary>
+internal sealed record CsatStepResult(CsatStepOutcome Outcome, Conversation? Conversation, bool WaitExpired);

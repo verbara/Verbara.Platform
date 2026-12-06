@@ -261,12 +261,25 @@ public sealed class CsatConversationEndedSignalTests
             CreatedAt = Now,
         };
 
-        /// <summary>Drives the end source's handler for the transition into <paramref name="state"/>; returns the one signal.</summary>
+        /// <summary>
+        /// Drives the end source for the end of <paramref name="conversationId"/>: a digital conversation's transition
+        /// into <paramref name="state"/>, or, for a call (<c>WrapUp</c>), the survey step of its caller, which pushes the
+        /// voice signal with the persisted caller leg (csat-reaches-the-customer task 2.3). Returns the one signal.
+        /// </summary>
         public async Task<CsatConversationEndedSignal> EndAsync(string conversationId, ConversationState state)
         {
-            var from = state == ConversationState.Closed ? nameof(ConversationState.WrapUp) : nameof(ConversationState.Active);
-            await _endSource.HandleClosedAsync(
-                new ConversationStateChangedEvent(Tenant, conversationId, from, state.ToString()), CancellationToken.None);
+            if (state == ConversationState.WrapUp)
+            {
+                var call = await Conversations.GetByIdAsync(new TenantId(Tenant), EntityId.From(conversationId), CancellationToken.None);
+                await _endSource.PushVoiceSignalAsync(call!, customerChannel: null, CancellationToken.None);
+            }
+            else
+            {
+                await _endSource.HandleClosedAsync(
+                    new ConversationStateChangedEvent(Tenant, conversationId, nameof(ConversationState.WrapUp), state.ToString()),
+                    CancellationToken.None);
+            }
+
             return _signals.Should().ContainSingle().Subject;
         }
 

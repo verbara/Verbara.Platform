@@ -173,6 +173,48 @@ public sealed class VoiceCallControlServiceTests : IDisposable
             "a transfer never marks the call, even into a CSAT-enabled queue");
     }
 
+    /// <summary>
+    /// csat-reaches-the-customer task 2.3 (spec "Transferred calls are not surveyed", design D-overlap): every blind
+    /// transfer stamps the conversation <c>csatTransferred</c>, saved before its Redirect, so the survey step refuses
+    /// the call whichever path brings its caller there.
+    /// </summary>
+    [Theory]
+    [InlineData("queue")]
+    [InlineData("agent")]
+    public async Task BlindTransferAsync_ShouldStampCsatTransferredBeforeTheRedirect_WhenTheTransferIsAccepted(string kindName)
+    {
+        var conv = VoiceConversation();
+        _conversations.GetByIdAsync(TenantId, conv.ConversationId, Arg.Any<CancellationToken>()).Returns(conv);
+        var targetId = EntityId.New();
+        _queues.GetByIdAsync(TenantId, targetId, Arg.Any<CancellationToken>()).Returns(new Queue
+        {
+            QueueId = targetId, TenantId = TenantId, Name = "Sales", CreatedAt = DateTimeOffset.UtcNow,
+        });
+        _agents.GetByIdAsync(TenantId, targetId, Arg.Any<CancellationToken>()).Returns(new Agent
+        {
+            AgentId = targetId, TenantId = TenantId, UserId = EntityId.New(),
+            DisplayName = "B", State = AgentState.Available, CreatedAt = DateTimeOffset.UtcNow,
+        });
+        var order = new List<string>();
+        _conversations.SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                var redirected = _ami.ReceivedCalls().Any(c => c.GetArguments().FirstOrDefault() is RedirectAction);
+                order.Add($"save:{ci.Arg<Conversation>().Metadata.GetValueOrDefault("csatTransferred")}:redirected={redirected}");
+                return Task.CompletedTask;
+            });
+        var sut = CreateService();
+
+        var outcome = await sut.BlindTransferAsync(
+            TenantId, conv.ConversationId,
+            new VoiceTransferTarget(kindName == "queue" ? VoiceTransferKind.Queue : VoiceTransferKind.Agent, targetId.Value),
+            CancellationToken.None);
+
+        outcome.Accepted.Should().BeTrue();
+        order.Should().Equal("save:true:redirected=False");
+        _ami.ReceivedCalls().Should().Contain(c => c.GetArguments().FirstOrDefault() is RedirectAction);
+    }
+
     [Theory]
     [InlineData("agent")]
     [InlineData("external")]

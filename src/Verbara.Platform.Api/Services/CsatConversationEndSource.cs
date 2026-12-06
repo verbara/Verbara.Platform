@@ -21,16 +21,16 @@ namespace Verbara.Platform.Api.Services;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The conversation-end hook is the existing <see cref="ConversationStateChangedEvent"/> published on
-/// the in-process <see cref="PlatformEventBus"/> (there is no dedicated "conversation ended" event).
-/// For digital channels the terminal <see cref="ConversationState.Closed"/> transition is the canonical
-/// end signal; voice conversations never reach <see cref="ConversationState.Closed"/> — they solicit on
-/// the answered <see cref="ConversationState.WrapUp"/> transition, and NEVER on the never-answered
-/// <see cref="ConversationState.Abandoned"/> (design D1). This service is a
-/// <see cref="BackgroundService"/> that subscribes to
-/// <c>PlatformEventBus.Events.OfType&lt;ConversationStateChangedEvent&gt;()</c> and, for each matching
-/// terminal transition, resolves the queue-config snapshot + identity/recipient/locale and pushes a
-/// signal — mirroring the <c>VerbaraCapacitySyncService</c> subscription pattern.
+/// The conversation-end hook of a digital conversation is the existing <see cref="ConversationStateChangedEvent"/>
+/// published on the in-process <see cref="PlatformEventBus"/> (there is no dedicated "conversation ended" event): its
+/// terminal <see cref="ConversationState.Closed"/> transition is the canonical end signal. A call never solicits on a
+/// state transition (csat-reaches-the-customer, design D-voice-moment): its signal is pushed by
+/// <see cref="PushVoiceSignalAsync"/> when the caller of a marked call enters <c>Stasis(verbara,csat,…)</c> after a
+/// normal agent hangup, so an unmarked call, an abnormal agent death and a never-answered call push none. This service
+/// is a <see cref="BackgroundService"/> that subscribes to
+/// <c>PlatformEventBus.Events.OfType&lt;ConversationStateChangedEvent&gt;()</c> and, for each <c>Closed</c> transition
+/// of a digital conversation, resolves the queue-config snapshot + identity/recipient/locale and pushes a signal —
+/// mirroring the <c>VerbaraCapacitySyncService</c> subscription pattern.
 /// </para>
 /// <para>
 /// Resolution: the <see cref="Conversation"/> (channel + CSAT queue + contact) is loaded via
@@ -41,7 +41,7 @@ namespace Verbara.Platform.Api.Services;
 /// <see cref="IQueueStore"/>; the tenant's active CSAT <see cref="Survey"/> yields the
 /// <c>SurveyId</c> (<c>QuestionId</c> = <see cref="SurveyQuestionIds.CsatRating"/>); the
 /// <see cref="Contact"/>'s address on the effective channel is the recipient (design D-recipient; null for webchat),
-/// a call's persisted caller leg is the <c>CustomerChannel</c>, and the contact's
+/// a call's caller leg parked in the survey step is the <c>CustomerChannel</c>, and the contact's
 /// <see cref="Contact.PreferredLanguage"/> the locale (default <c>en-US</c>). A fresh
 /// <c>SurveyResponseId</c> is minted per signal. A conversation whose queue has no CSAT config (or
 /// CSAT disabled) is still pushed with <c>CsatEnabled=false</c> so the orchestrator's
@@ -97,7 +97,7 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
     {
         _subscription = _eventBus.Events
             .OfType<ConversationStateChangedEvent>()
-            .Where(static e => IsSolicitTerminalState(e.NewState))
+            .Where(static e => string.Equals(e.NewState, nameof(ConversationState.Closed), StringComparison.Ordinal))
             .Subscribe(
                 onNext: evt => HandleClosedSafely(evt, stoppingToken),
                 onError: HandleSubscriptionFault,
@@ -131,9 +131,13 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
     }
 
     /// <summary>
-    /// Resolves and pushes the ended-conversation signal. Exposed internally so tests can drive the
-    /// resolution + push without the Rx plumbing. Returns without pushing (and without throwing) when
-    /// the conversation is missing or on a non-digital channel.
+    /// Resolves and pushes the ended-conversation signal of a digital conversation on its <c>Closed</c> transition.
+    /// Exposed internally so tests can drive the resolution + push without the Rx plumbing. Returns without pushing
+    /// (and without throwing) when the conversation is missing, on an unsupported channel, or a call: a call's signal is
+    /// pushed only by <see cref="PushVoiceSignalAsync"/>, when the caller of a marked call enters the survey step
+    /// (csat-reaches-the-customer, design D-voice-moment; verifier C1 of task 0.10 item 8, owner 2026-12-04). A call's
+    /// <c>WrapUp</c> transition pushes nothing: an unmarked call on a CSAT-enabled queue (a rescue duplicate, a call a
+    /// <c>queue</c> transfer cleared) has no caller parked to survey.
     /// </summary>
     internal async Task HandleClosedAsync(ConversationStateChangedEvent evt, CancellationToken ct)
     {
@@ -143,24 +147,15 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
             if (!EntityId.IsValid(evt.ConversationId))
                 return;
 
-            var conversation = await _conversationStore
-                .GetByIdAsync(tenant, EntityId.From(evt.ConversationId), ct).ConfigureAwait(false);
-            if (conversation is null)
+            // Digital channels solicit on the `Closed` transition (design D1). A call never solicits on a state
+            // transition: its caller enters the survey step through the dialplan, and the `csat` Stasis handler pushes
+            // its signal (PushVoiceSignalAsync). Checked before the store read, which a call's WrapUp then never pays.
+            if (!string.Equals(evt.NewState, nameof(ConversationState.Closed), StringComparison.Ordinal))
                 return;
 
-            var nativeChannel = MapChannel(conversation.Channel);
-            if (nativeChannel is null)
-                return; // unsupported channel (whatsapp/etc.) — the engine handles voice + email/sms/webchat
-
-            // Terminal-state / channel reconciliation (design D1): digital channels solicit on the
-            // `Closed` transition; voice conversations never reach `Closed` — they solicit on the
-            // answered `WrapUp` transition (never on the never-answered `Abandoned`). A transition that
-            // does not match the conversation's channel (e.g. a digital `WrapUp`, or a voice `Closed`)
-            // is not a CSAT solicit event, so it is ignored.
-            var isVoice = conversation.Channel is ChannelType.Voice;
-            var isVoiceWrapUp = isVoice && string.Equals(evt.NewState, nameof(ConversationState.WrapUp), StringComparison.Ordinal);
-            var isDigitalClosed = !isVoice && string.Equals(evt.NewState, nameof(ConversationState.Closed), StringComparison.Ordinal);
-            if (!isVoiceWrapUp && !isDigitalClosed)
+            var conversation = await _conversationStore
+                .GetByIdAsync(tenant, EntityId.From(evt.ConversationId), ct).ConfigureAwait(false);
+            if (conversation is null || conversation.Channel is ChannelType.Voice)
                 return;
 
             // conversations-close-after-inactivity (D6): a system close (inactivity, inactivity-backlog,
@@ -172,74 +167,8 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
                 return;
             }
 
-            // Queue-config snapshot (Enabled / PreferredChannel / SamplingRatePercent).
-            string queueName = string.Empty;
-            var csatEnabled = false;
-            string? preferredChannel = null;
-            int? samplingRatePercent = null;
-            // The queue comes from the one CSAT queue rule (design D-queue-link): the queue Owner, else the last queue
-            // that owned the conversation, else a voice call's first-connection stamp. An agent who accepted the
-            // conversation from a queue owns it now; its queue is still the CSAT queue (#754).
-            var queue = await CsatQueueResolver.ResolveAsync(_queueStore, tenant, conversation, ct).ConfigureAwait(false);
-            if (queue is not null)
-            {
-                queueName = queue.Name;
-                if (queue.Csat is { } csat)
-                {
-                    csatEnabled = csat.Enabled;
-                    preferredChannel = csat.PreferredChannel;
-                    samplingRatePercent = csat.SamplingRatePercent;
-                }
-            }
-
-            // Active CSAT survey for the tenant → SurveyId; QuestionId is the well-known constant.
-            var surveys = await _surveyStore.GetActiveAsync(tenant, ct).ConfigureAwait(false);
-            var csatSurvey = surveys.FirstOrDefault(s => s.Type == SurveyType.Csat);
-            if (csatSurvey is null)
-                return; // no CSAT survey configured for the tenant — nothing to solicit against
-
-            var locale = DefaultLocale;
-            var contact = await _contactStore
-                .GetByIdAsync(tenant, conversation.ContactId, ct).ConfigureAwait(false);
-            if (contact is not null && !string.IsNullOrWhiteSpace(contact.PreferredLanguage))
-                locale = contact.PreferredLanguage!;
-
-            // The effective channel and its recipient (design D-recipient): the queue's preferred channel when the
-            // conversation can be surveyed there, else its own channel. On a fallback the signal carries no override.
-            var (effectiveChannel, recipientAddress) = ResolveRecipient(conversation.Channel, preferredChannel, contact);
-            if (preferredChannel is not null && effectiveChannel != preferredChannel)
-            {
-                LogPreferredChannelFallback(evt.ConversationId, preferredChannel, nativeChannel);
-                preferredChannel = null;
-            }
-
-            // The caller leg the bridge persisted at connect; only a call has one.
-            string? customerChannel = null;
-            if (isVoice
-                && conversation.Metadata.TryGetValue(CustomerChannelMetadataKey, out var callerLeg)
-                && !string.IsNullOrEmpty(callerLeg))
-            {
-                customerChannel = callerLeg;
-            }
-
-            var signal = new CsatConversationEndedSignal
-            {
-                TenantId = evt.TenantId,
-                ConversationId = evt.ConversationId,
-                QueueName = queueName,
-                NativeChannel = nativeChannel,
-                Locale = locale,
-                SurveyId = csatSurvey.SurveyId.Value,
-                QuestionId = SurveyQuestionIds.CsatRating,
-                SurveyResponseId = EntityId.New().Value,
-                CsatEnabled = csatEnabled,
-                PreferredChannel = preferredChannel,
-                SamplingRatePercent = samplingRatePercent,
-                RecipientAddress = recipientAddress,
-                CustomerChannel = customerChannel,
-            };
-
-            _ended.OnNext(signal);
+            if (await BuildSignalAsync(tenant, conversation, customerChannel: null, ct).ConfigureAwait(false) is { } signal)
+                _ended.OnNext(signal);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -249,6 +178,125 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
         {
             LogResolutionError(ex, evt.ConversationId);
         }
+    }
+
+    /// <summary>
+    /// Pushes the voice signal of a marked call whose caller entered <c>Stasis(verbara,csat,…)</c> after a normal agent
+    /// hangup (csat-reaches-the-customer, design D-voice-moment; spec "Voice survey entry after the agent leaves").
+    /// <paramref name="customerChannel"/> is the caller leg parked in the survey step; when it is empty the caller leg
+    /// the bridge persisted at connect is used. A tenant with no active CSAT survey still gets the signal, with
+    /// <c>SurveyId</c> empty, so Pro releases the caller with <c>no-survey</c> (spec "End signal carries the caller
+    /// channel (Pro)", fixture <c>voiceNoSurvey</c>). Returns whether a signal was pushed; never throws but on
+    /// cancellation.
+    /// </summary>
+    internal async Task<bool> PushVoiceSignalAsync(Conversation conversation, string? customerChannel, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(conversation);
+        try
+        {
+            if (conversation.Channel is not ChannelType.Voice)
+                return false;
+
+            if (string.IsNullOrEmpty(customerChannel)
+                && conversation.Metadata.TryGetValue(CustomerChannelMetadataKey, out var callerLeg)
+                && !string.IsNullOrEmpty(callerLeg))
+            {
+                customerChannel = callerLeg;
+            }
+
+            var signal = await BuildSignalAsync(conversation.TenantId, conversation, customerChannel, ct).ConfigureAwait(false);
+            if (signal is null)
+                return false;
+
+            _ended.OnNext(signal);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogResolutionError(ex, conversation.ConversationId.Value);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The signal of <paramref name="conversation"/>: the queue-config snapshot, the tenant's active CSAT survey, the
+    /// contact's locale and its address on the effective channel. Null when the channel is not one the engine routes
+    /// over, or when a digital conversation's tenant has no active CSAT survey (nothing to solicit against, as before);
+    /// a call with no active survey gets <c>SurveyId</c> empty (audit round 1, Pro F4).
+    /// </summary>
+    private async Task<CsatConversationEndedSignal?> BuildSignalAsync(
+        TenantId tenant, Conversation conversation, string? customerChannel, CancellationToken ct)
+    {
+        var nativeChannel = MapChannel(conversation.Channel);
+        if (nativeChannel is null)
+            return null; // unsupported channel (whatsapp/etc.) — the engine handles voice + email/sms/webchat
+
+        var isVoice = conversation.Channel is ChannelType.Voice;
+
+        // Queue-config snapshot (Enabled / PreferredChannel / SamplingRatePercent).
+        string queueName = string.Empty;
+        var csatEnabled = false;
+        string? preferredChannel = null;
+        int? samplingRatePercent = null;
+        // The queue comes from the one CSAT queue rule (design D-queue-link): the queue Owner, else the last queue
+        // that owned the conversation, else a voice call's first-connection stamp. An agent who accepted the
+        // conversation from a queue owns it now; its queue is still the CSAT queue (#754).
+        var queue = await CsatQueueResolver.ResolveAsync(_queueStore, tenant, conversation, ct).ConfigureAwait(false);
+        if (queue is not null)
+        {
+            queueName = queue.Name;
+            if (queue.Csat is { } csat)
+            {
+                csatEnabled = csat.Enabled;
+                preferredChannel = csat.PreferredChannel;
+                samplingRatePercent = csat.SamplingRatePercent;
+            }
+        }
+
+        // Active CSAT survey for the tenant → SurveyId; QuestionId is the well-known constant. A digital conversation
+        // with none is not solicited; a call is still pushed with SurveyId empty, so Pro releases its parked caller
+        // with `no-survey` (design D-voice-driver; the early return stays for digital channels only).
+        var surveys = await _surveyStore.GetActiveAsync(tenant, ct).ConfigureAwait(false);
+        var csatSurvey = surveys.FirstOrDefault(s => s.Type == SurveyType.Csat);
+        if (csatSurvey is null && !isVoice)
+            return null;
+
+        var locale = DefaultLocale;
+        var contact = await _contactStore
+            .GetByIdAsync(tenant, conversation.ContactId, ct).ConfigureAwait(false);
+        if (contact is not null && !string.IsNullOrWhiteSpace(contact.PreferredLanguage))
+            locale = contact.PreferredLanguage!;
+
+        // The effective channel and its recipient (design D-recipient): the queue's preferred channel when the
+        // conversation can be surveyed there, else its own channel. On a fallback the signal carries no override.
+        var (effectiveChannel, recipientAddress) = ResolveRecipient(conversation.Channel, preferredChannel, contact);
+        if (preferredChannel is not null && effectiveChannel != preferredChannel)
+        {
+            LogPreferredChannelFallback(conversation.ConversationId.Value, preferredChannel, nativeChannel);
+            preferredChannel = null;
+        }
+
+        return new CsatConversationEndedSignal
+        {
+            TenantId = tenant.Value,
+            ConversationId = conversation.ConversationId.Value,
+            QueueName = queueName,
+            NativeChannel = nativeChannel,
+            Locale = locale,
+            SurveyId = csatSurvey?.SurveyId.Value ?? string.Empty,
+            QuestionId = SurveyQuestionIds.CsatRating,
+            SurveyResponseId = EntityId.New().Value,
+            CsatEnabled = csatEnabled,
+            PreferredChannel = preferredChannel,
+            SamplingRatePercent = samplingRatePercent,
+            RecipientAddress = recipientAddress,
+            // Only a call has a caller leg (the one parked in the survey step).
+            CustomerChannel = isVoice && !string.IsNullOrEmpty(customerChannel) ? customerChannel : null,
+        };
     }
 
     /// <summary>
@@ -293,13 +341,6 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
         ChannelType.Voice => "voice",
         _ => null,
     };
-
-    // The terminal transitions that MAY solicit CSAT: `Closed` for the digital channels and `WrapUp`
-    // (answered) for voice. `Abandoned` (never-answered voice) is deliberately excluded — there is no
-    // served interaction to rate. The handler reconciles the state against the conversation's channel.
-    private static bool IsSolicitTerminalState(string newState) =>
-        string.Equals(newState, nameof(ConversationState.Closed), StringComparison.Ordinal) ||
-        string.Equals(newState, nameof(ConversationState.WrapUp), StringComparison.Ordinal);
 
     public override void Dispose()
     {

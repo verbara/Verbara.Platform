@@ -1,0 +1,261 @@
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+using Verbara.Platform.Api.Services;
+using Verbara.Platform.Conversations;
+using Verbara.Platform.Core;
+using Verbara.Platform.Queues;
+using Verbara.Platform.Surveys;
+using Verbara.Sdk.Pro.CsatRunner.Contracts;
+using Verbara.Sdk.Pro.CsatRunner.Engine;
+using Verbara.Sdk.Pro.Licensing;
+
+// CA2012: NSubstitute records ValueTask-returning calls for `.Returns(...)` matching (mock setup, not a real bug).
+#pragma warning disable CA2012
+
+namespace Verbara.Platform.Api.Tests.Csat;
+
+/// <summary>
+/// csat-reaches-the-customer task 2.3, producer to release: the voice signal the survey step pushes
+/// (<see cref="CsatConversationEndSource.PushVoiceSignalAsync"/>) reaches the Pro dev pack's REAL
+/// <see cref="CsatRunnerOrchestrator"/> in the composed Program.cs graph, which runs or releases the parked caller
+/// through the host's <see cref="ICsatVoiceSurvey"/> (here a recording double: Platform's implementation is task 2.4).
+/// Spec scenarios "No active survey releases the caller at once" (the release half) and the voice scenarios of
+/// "Survey recipient follows the effective channel" (audit round 3, F1).
+/// </summary>
+public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatformApiFactory>
+{
+    private const string CallerChannel = "PJSIP/t-7f3a-0000002a";
+    private const string CallerNumber = "+5215550100";
+
+    private readonly UnifiedPlatformApiFactory _factory;
+
+    public CsatVoiceSignalToReleaseTests(UnifiedPlatformApiFactory factory) => _factory = factory;
+
+    [Fact]
+    public async Task PushVoiceSignalAsync_ShouldBeReleasedWithNoSurvey_WhenTheTenantHasNoActiveCsatSurvey()
+    {
+        using var rig = await Rig.CreateAsync(_factory, preferredChannel: null, activeSurvey: false, email: null);
+
+        await rig.PushAsync();
+
+        var release = await rig.SingleReleaseAsync();
+        Assert.Equal(CsatVoiceSurveyReleaseReasons.NoSurvey, release.Reason);
+        Assert.Equal(CallerChannel, release.CustomerChannel);
+        Assert.Equal(rig.ConversationId.Value, release.ConversationId);
+        Assert.Empty(rig.Runs);
+    }
+
+    [Fact]
+    public async Task PushVoiceSignalAsync_ShouldReleaseWithOtherChannelAndEmailTheAddress_WhenTheCallIsPreferredToEmail()
+    {
+        using var rig = await Rig.CreateAsync(_factory, preferredChannel: "email", activeSurvey: true, email: "customer@example.com");
+
+        await rig.PushAsync();
+
+        var release = await rig.SingleReleaseAsync();
+        Assert.Equal(CsatVoiceSurveyReleaseReasons.OtherChannel, release.Reason);
+        var sent = await rig.SingleEmailAsync();
+        Assert.Equal("customer@example.com", sent.RecipientAddress);
+        Assert.NotEqual(CallerNumber, sent.RecipientAddress);
+        Assert.Empty(rig.Runs);
+    }
+
+    [Fact]
+    public async Task PushVoiceSignalAsync_ShouldRunTheVoiceSurvey_WhenTheCallIsPreferredToEmailButTheContactHasNoEmail()
+    {
+        using var rig = await Rig.CreateAsync(_factory, preferredChannel: "email", activeSurvey: true, email: null);
+
+        await rig.PushAsync();
+
+        var run = await rig.SingleRunAsync();
+        Assert.Equal(CallerChannel, run.CustomerChannel);
+        Assert.Empty(rig.Releases);
+        Assert.Empty(rig.Emails);
+    }
+
+    /// <summary>The composed host with a recording voice survey and email dispatcher, the license allowed, and one seeded call.</summary>
+    private sealed class Rig : IDisposable
+    {
+        private readonly IServiceProvider _sp;
+        private readonly CsatRunnerOrchestrator _orchestrator;
+        private readonly Conversation _conversation;
+
+        private Rig(IServiceProvider sp, Conversation conversation, RecordingVoiceSurvey survey, List<CsatEmailRequest> emails)
+        {
+            _sp = sp;
+            _conversation = conversation;
+            Survey = survey;
+            Emails = emails;
+            _orchestrator = sp.GetRequiredService<CsatRunnerOrchestrator>();
+        }
+
+        public RecordingVoiceSurvey Survey { get; }
+
+        public List<CsatEmailRequest> Emails { get; }
+
+        public EntityId ConversationId => _conversation.ConversationId;
+
+        public IReadOnlyList<CsatVoiceSurveyRequest> Runs => Survey.Runs;
+
+        public IReadOnlyList<CsatVoiceSurveyRelease> Releases => Survey.Releases;
+
+        public static async Task<Rig> CreateAsync(
+            UnifiedPlatformApiFactory factory, string? preferredChannel, bool activeSurvey, string? email)
+        {
+            var survey = new RecordingVoiceSurvey();
+            var emails = new List<CsatEmailRequest>();
+            var dispatcher = Substitute.For<ICsatEmailDispatcher>();
+            dispatcher.SendAsync(Arg.Any<CsatEmailRequest>(), Arg.Any<CancellationToken>()).Returns(ci =>
+            {
+                lock (emails)
+                    emails.Add(ci.Arg<CsatEmailRequest>());
+                return ValueTask.CompletedTask;
+            });
+            var licenseGuard = Substitute.For<ILicenseGuard>();
+            licenseGuard.CanExecuteAsync(Arg.Any<LicenseFeature>(), Arg.Any<CancellationToken>())
+                .Returns(new LicenseGuardResult(true, null));
+
+            var host = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                Replace<ILicenseGuard>(services, licenseGuard);
+                Replace<ICsatEmailDispatcher>(services, dispatcher);
+                Replace<ICsatVoiceSurvey>(services, survey);
+                // The email body is not under test: a fixed template keeps the dispatch off the template store.
+                Replace<ICsatTemplateProvider>(services, new FixedTemplateProvider());
+            }));
+            var sp = host.Services;
+
+            // Each derived host has its own in-memory stores; an active survey seeded by the host is removed first.
+            var tenant = new TenantId(UnifiedPlatformApiFactory.TestTenantId);
+            var queueId = EntityId.New();
+            var contactId = EntityId.New();
+            var ct = CancellationToken.None;
+            await sp.GetRequiredService<IQueueStore>().SaveAsync(new Queue
+            {
+                QueueId = queueId,
+                TenantId = tenant,
+                Name = "support-tier1-" + queueId.Value[..8],
+                Csat = new CsatConfig(Enabled: true, PreferredChannel: preferredChannel, PromptTemplateId: null, SamplingRatePercent: 100),
+                CreatedAt = DateTimeOffset.UtcNow,
+            }, ct);
+            var surveys = sp.GetRequiredService<ISurveyStore>();
+            foreach (var active in await surveys.GetActiveAsync(tenant, ct))
+                await surveys.DeleteAsync(tenant, active.SurveyId, ct);
+            if (activeSurvey)
+            {
+                await surveys.SaveAsync(new Survey
+                {
+                    SurveyId = EntityId.New(),
+                    TenantId = tenant,
+                    Name = "Customer Satisfaction",
+                    Type = SurveyType.Csat,
+                    Questions = [],
+                }, ct);
+            }
+
+            var contact = new Contact { ContactId = contactId, TenantId = tenant, PreferredLanguage = "es-419", CreatedAt = DateTimeOffset.UtcNow };
+            contact.AddAddress(new ChannelAddress(ChannelType.Voice, CallerNumber));
+            if (email is not null)
+                contact.AddAddress(new ChannelAddress(ChannelType.Email, email));
+            await sp.GetRequiredService<IContactStore>().SaveAsync(contact, ct);
+
+            var conversation = new Conversation
+            {
+                ConversationId = EntityId.New(),
+                TenantId = tenant,
+                ContactId = contactId,
+                Channel = ChannelType.Voice,
+                State = ConversationState.WrapUp,
+                Owner = ConversationOwner.ForAgent(EntityId.New()),
+                CreatedAt = DateTimeOffset.UtcNow,
+            };
+            conversation.SetMetadata(CsatQueueResolver.VoiceStampKey, queueId.Value);
+            conversation.SetMetadata("customerChannel", CallerChannel);
+            await sp.GetRequiredService<IConversationStore>().SaveAsync(conversation, ct);
+
+            var rig = new Rig(sp, conversation, survey, emails);
+            await rig._orchestrator.StartAsync(ct);
+            await Task.Delay(100, ct); // fence-allow: SETTLE — let the orchestrator's ExecuteAsync subscribe to endSource.Ended before the first push
+            return rig;
+        }
+
+        private static void Replace<T>(IServiceCollection services, T instance)
+            where T : class
+        {
+            foreach (var d in services.Where(d => d.ServiceType == typeof(T)).ToList())
+                services.Remove(d);
+            services.AddSingleton(instance);
+        }
+
+        public Task<bool> PushAsync() =>
+            _sp.GetRequiredService<CsatConversationEndSource>().PushVoiceSignalAsync(_conversation, CallerChannel, CancellationToken.None);
+
+        public async Task<CsatVoiceSurveyRelease> SingleReleaseAsync()
+        {
+            await WaitUntilAsync(() => Survey.Releases.Count > 0);
+            return Assert.Single(Survey.Releases);
+        }
+
+        public async Task<CsatVoiceSurveyRequest> SingleRunAsync()
+        {
+            await WaitUntilAsync(() => Survey.Runs.Count > 0);
+            return Assert.Single(Survey.Runs);
+        }
+
+        public async Task<CsatEmailRequest> SingleEmailAsync()
+        {
+            await WaitUntilAsync(() => { lock (Emails) return Emails.Count > 0; });
+            lock (Emails)
+                return Assert.Single(Emails);
+        }
+
+        private static async Task WaitUntilAsync(Func<bool> predicate)
+        {
+            var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+            while (!predicate() && DateTimeOffset.UtcNow < deadline)
+                await Task.Delay(25); // fence-allow: LOOP-DRIVER — poll pacing for the orchestrator's fire-and-forget routing
+        }
+
+        public void Dispose() => _orchestrator.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    private sealed class FixedTemplateProvider : ICsatTemplateProvider
+    {
+        public ValueTask<CsatTemplate?> GetTemplateAsync(string tenantId, string channel, string locale, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<CsatTemplate?>(new CsatTemplate
+            {
+                Subject = "How did we do?", Body = "Reply with a number from 1 to 5.", Locale = "en-US",
+            });
+    }
+
+    /// <summary>Records the calls Pro makes on the host's voice survey seam; a run ends TimedOut.</summary>
+    private sealed class RecordingVoiceSurvey : ICsatVoiceSurvey
+    {
+        private readonly List<CsatVoiceSurveyRequest> _runs = [];
+        private readonly List<CsatVoiceSurveyRelease> _releases = [];
+
+        public IReadOnlyList<CsatVoiceSurveyRequest> Runs
+        {
+            get { lock (_runs) return [.. _runs]; }
+        }
+
+        public IReadOnlyList<CsatVoiceSurveyRelease> Releases
+        {
+            get { lock (_releases) return [.. _releases]; }
+        }
+
+        public ValueTask<CsatVoiceSurveyOutcome> RunAsync(CsatVoiceSurveyRequest request, CancellationToken cancellationToken = default)
+        {
+            lock (_runs)
+                _runs.Add(request);
+            return ValueTask.FromResult(new CsatVoiceSurveyOutcome { Status = CsatVoiceSurveyStatus.TimedOut });
+        }
+
+        public ValueTask ReleaseAsync(CsatVoiceSurveyRelease release, CancellationToken cancellationToken = default)
+        {
+            lock (_releases)
+                _releases.Add(release);
+            return ValueTask.CompletedTask;
+        }
+    }
+}
