@@ -96,6 +96,8 @@ services:
       # with Imap__TokenSigningSecret, so both read CSAT_REPLY_TOKEN_SECRET
       # (scripts/check-compose-csat-reply-secret.py keeps every stack this way).
       Csat__Email__TokenSigningSecret: ${CSAT_REPLY_TOKEN_SECRET:-local_dev_csat_reply_token_secret}
+      # Signs the rating token of each webchat CSAT survey (32+ chars; a local default here only).
+      Csat__WebChatTokenSecret: ${CSAT_WEBCHAT_TOKEN_SECRET:-local_dev_csat_webchat_token_secret_32b}
       # Pro v2.5.0-pro: Licensing__EnforcementMode is GONE (ADR-0012). License
       # presence drives behaviour — set Licensing__LicenseFilePath to a mounted
       # .lic to enable Pro features; leave empty/unset for community / OSS mode

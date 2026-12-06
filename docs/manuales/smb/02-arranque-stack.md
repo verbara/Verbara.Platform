@@ -87,6 +87,7 @@ $ ${EDITOR:-nano} docker/.env.reference-smb
 | `POSTGRES_PASSWORD` | `openssl rand -base64 32` | Contraseña del DB |
 | `SERVICE_KEY` | `openssl rand -base64 32` | Auth interna entre Api / Realtime / Renderer / Mail; el servicio mail también la usa para entregarle al Api las respuestas CSAT |
 | `CSAT_REPLY_TOKEN_SECRET` | `openssl rand -base64 32` | El Api firma con ella el `Reply-To` `csat+<token>@…` de cada encuesta CSAT por email y el servicio mail verifica las respuestas con la misma. Obligatoria aunque no actives el poller IMAP (el compose no arranca sin ella) |
+| `CSAT_WEBCHAT_TOKEN_SECRET` | `openssl rand -base64 32` | El Api firma con ella el token de calificación de cada encuesta CSAT por webchat y lo verifica cuando el visitante califica. Obligatoria (el compose no arranca sin ella), de 32 caracteres o más |
 | `CUSTOMER_TENANT_ID` | el id del tenant Customer que vas a crear en el wizard (slug en minúsculas, ej. `acme`) | El Api le sirve a Asterisk los agentes, colas y trunks de este tenant; también es el tenant por defecto del buzón CSAT. No puede quedar vacía: el compose se niega a arrancar (un valor vacío nombraría un tenant `""`) |
 | `AMI_PASSWORD` | `openssl rand -base64 32` | Acceso Asterisk Manager Interface |
 | `ARI_PASSWORD` | `openssl rand -base64 32` | Acceso Asterisk REST Interface |
@@ -102,12 +103,13 @@ $ cat <<EOF
 POSTGRES_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
 SERVICE_KEY=$(openssl rand -base64 32 | tr -d '=+/\n')
 CSAT_REPLY_TOKEN_SECRET=$(openssl rand -base64 32 | tr -d '=+/\n')
+CSAT_WEBCHAT_TOKEN_SECRET=$(openssl rand -base64 32 | tr -d '=+/\n')
 AMI_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
 ARI_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
 EOF
 ```
 
-> ⚠️ **Guardar los secretos en un gestor de contraseñas (1Password / Bitwarden / Vault).** Si perdés `POSTGRES_PASSWORD`, perdés acceso al DB. Si cambiás `CSAT_REPLY_TOKEN_SECRET`, las respuestas a encuestas CSAT ya enviadas dejan de verificarse.
+> ⚠️ **Guardar los secretos en un gestor de contraseñas (1Password / Bitwarden / Vault).** Si perdés `POSTGRES_PASSWORD`, perdés acceso al DB. Si cambiás `CSAT_REPLY_TOKEN_SECRET`, las respuestas a encuestas CSAT ya enviadas dejan de verificarse; si cambiás `CSAT_WEBCHAT_TOKEN_SECRET`, las encuestas de webchat pendientes dejan de aceptar calificaciones.
 
 > 💡 **No hay clave de firma JWT que configurar.** El Api genera sus claves de firma y las guarda en Redis, donde Realtime las lee para validar los tokens de la consola. Por eso Redis es un servicio fijo del stack (ya no un perfil opcional) y recrear el contenedor del Api no cierra las sesiones. `REDIS_PASSWORD` es opcional: si la definís, Redis arranca con `--requirepass` y el compose agrega `,password=…` a cada cadena de conexión.
 
