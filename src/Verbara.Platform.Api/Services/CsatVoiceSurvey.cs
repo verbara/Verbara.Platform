@@ -18,8 +18,10 @@ namespace Verbara.Platform.Api.Services;
 /// <item><see cref="RunAsync"/>: plays <see cref="PromptMedia"/> with ARI <c>lang</c> from the locale, takes the first
 /// ARI DTMF digit <c>1</c>..<c>5</c>, hangs the caller up and returns the outcome.</item>
 /// <item><see cref="ReleaseAsync"/>: hangs the caller up at once.</item>
-/// <item>The watchdog: when neither arrives within <see cref="WatchdogWindow"/> of the park, it hangs the caller
-/// up, logs one warning and counts <c>csat.voice.watchdog_hangups</c>.</item>
+/// <item>The watchdog: when neither arrives within <see cref="WatchdogWindow"/> of the moment the <c>csat</c> arm
+/// decided to survey the caller (<see cref="ArmWatchdog"/>), it hangs the caller up, logs one warning and counts
+/// <c>csat.voice.watchdog_hangups</c>. It is not armed while the arm still waits on the agent leg's verdict and runs
+/// the wrap-up: a hangup then would end a call whose verdict may be abnormal with cause 16 instead of the agent leg's.</item>
 /// <item>The <c>csat</c> arm itself (<see cref="Unpark"/>), when its decision is not to survey.</item>
 /// </list>
 /// Every hangup is an ARI hangup with no reason; a failed request (the channel is gone) is logged and ignored. The
@@ -94,8 +96,9 @@ internal sealed partial class CsatVoiceSurvey : ICsatVoiceSurvey, IDisposable
 
     /// <summary>
     /// Parks a caller that entered the survey step, before its end signal is pushed (Pro may run or release it before
-    /// the <c>csat</c> arm returns), and starts its watchdog. A caller with no channel name cannot be addressed by Pro
-    /// and is not parked.
+    /// the <c>csat</c> arm returns). The watchdog is not started here: the arm starts it with <see cref="ArmWatchdog"/>
+    /// once its decision is to survey the caller. A caller with no channel name cannot be addressed by Pro and is not
+    /// parked.
     /// </summary>
     internal void Park(IAriClient client, string channelId, string channelName)
     {
@@ -108,13 +111,25 @@ internal sealed partial class CsatVoiceSurvey : ICsatVoiceSurvey, IDisposable
             Remove(stale);
         _byName[channelName] = parked;
         _byChannelId[channelId] = parked;
-        parked.Watchdog = _time.CreateTimer(
+    }
+
+    /// <summary>
+    /// Starts the watchdog of a parked caller the <c>csat</c> arm decided to survey (its end signal was pushed): when
+    /// neither <see cref="RunAsync"/> nor <see cref="ReleaseAsync"/> claims the caller within the window, the watchdog
+    /// hangs it up. Does nothing for a caller that is not parked here or that a survey, a release or its own hangup
+    /// already claimed.
+    /// </summary>
+    internal void ArmWatchdog(string channelName)
+    {
+        if (string.IsNullOrEmpty(channelName) || !_byName.TryGetValue(channelName, out var parked))
+            return;
+        parked.ArmWatchdog(() => _time.CreateTimer(
             static state =>
             {
                 var (owner, caller) = ((CsatVoiceSurvey, ParkedCaller))state!;
                 owner.OnWatchdog(caller);
             },
-            (this, parked), _watchdogWindow, Timeout.InfiniteTimeSpan);
+            (this, parked), _watchdogWindow, Timeout.InfiniteTimeSpan));
     }
 
     /// <summary>
@@ -132,6 +147,10 @@ internal sealed partial class CsatVoiceSurvey : ICsatVoiceSurvey, IDisposable
         return true;
     }
 
+    /// <summary>True when the caller with this channel name is parked here and its watchdog runs.</summary>
+    internal bool IsWatchdogArmed(string channelName) =>
+        _byName.TryGetValue(channelName, out var parked) && parked.WatchdogArmed;
+
     /// <summary>True while a caller with this channel name is parked or being surveyed on this pod.</summary>
     internal bool IsParked(string channelName) => _byName.ContainsKey(channelName);
 
@@ -146,7 +165,7 @@ internal sealed partial class CsatVoiceSurvey : ICsatVoiceSurvey, IDisposable
             return new CsatVoiceSurveyOutcome { Status = CsatVoiceSurveyStatus.Refused };
         }
 
-        parked.Watchdog?.Dispose();
+        parked.StopWatchdog();
         try
         {
             return await DriveAsync(parked, request, cancellationToken).ConfigureAwait(false);
@@ -321,7 +340,7 @@ internal sealed partial class CsatVoiceSurvey : ICsatVoiceSurvey, IDisposable
 
     private void Remove(ParkedCaller parked)
     {
-        parked.Watchdog?.Dispose();
+        parked.StopWatchdog();
         _byName.TryRemove(new KeyValuePair<string, ParkedCaller>(parked.ChannelName, parked));
         _byChannelId.TryRemove(new KeyValuePair<string, ParkedCaller>(parked.ChannelId, parked));
     }
@@ -330,7 +349,7 @@ internal sealed partial class CsatVoiceSurvey : ICsatVoiceSurvey, IDisposable
     public void Dispose()
     {
         foreach (var parked in _byName.Values)
-            parked.Watchdog?.Dispose();
+            parked.StopWatchdog();
         if (_ownsMeter)
             _meter.Dispose();
     }
@@ -338,15 +357,16 @@ internal sealed partial class CsatVoiceSurvey : ICsatVoiceSurvey, IDisposable
     /// <summary>One caller parked in the survey step, and the waits its survey completes from ARI events.</summary>
     private sealed class ParkedCaller(IAriClient client, string channelId, string channelName)
     {
+        private readonly Lock _watchdogLock = new();
         private int _claimed;
+        private ITimer? _watchdog;
+        private bool _watchdogStopped;
 
         public IAriClient Client { get; } = client;
 
         public string ChannelId { get; } = channelId;
 
         public string ChannelName { get; } = channelName;
-
-        public ITimer? Watchdog { get; set; }
 
         public volatile string? PlaybackId;
 
@@ -360,6 +380,38 @@ internal sealed partial class CsatVoiceSurvey : ICsatVoiceSurvey, IDisposable
 
         /// <summary>True for the one path (survey, release, watchdog, the arm or the hangup) that acts on the caller.</summary>
         public bool TryClaim() => Interlocked.Exchange(ref _claimed, 1) == 0;
+
+        /// <summary>Starts the watchdog once, unless it was stopped or a path already claimed the caller.</summary>
+        public void ArmWatchdog(Func<ITimer> create)
+        {
+            lock (_watchdogLock)
+            {
+                if (_watchdogStopped || _watchdog is not null || Volatile.Read(ref _claimed) != 0)
+                    return;
+                _watchdog = create();
+            }
+        }
+
+        /// <summary>True while the watchdog runs (armed and not stopped).</summary>
+        public bool WatchdogArmed
+        {
+            get
+            {
+                lock (_watchdogLock)
+                    return _watchdog is not null;
+            }
+        }
+
+        /// <summary>Stops the watchdog for good: a later <see cref="ArmWatchdog"/> does nothing.</summary>
+        public void StopWatchdog()
+        {
+            lock (_watchdogLock)
+            {
+                _watchdogStopped = true;
+                _watchdog?.Dispose();
+                _watchdog = null;
+            }
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Information,

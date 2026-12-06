@@ -518,7 +518,8 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
     /// the agent left and entered <c>Stasis(verbara,csat,${CHANNEL(linkedid)})</c>. The tenant comes from the channel's
     /// <c>TENANT_ID</c> and the call from the second Stasis argument, its linked id; <see cref="ICsatVoiceEntry"/> finds
     /// the conversation, waits on the agent leg's verdict, runs the wrap-up and decides. A surveyed caller stays parked in
-    /// <see cref="CsatVoiceSurvey"/> until Pro runs or releases the survey or its watchdog hangs it up; an abnormal agent death leaves Stasis by ARI <c>continue</c> with no
+    /// <see cref="CsatVoiceSurvey"/> until Pro runs or releases the survey or its watchdog hangs it up (the watchdog starts
+    /// only after the entry decided to survey); an abnormal agent death leaves Stasis by ARI <c>continue</c> with no
     /// arguments, so the dialplan's bare <c>Hangup()</c> ends the call with the cause the channel carries (cell 0.2b rung
     /// (g), <c>PLT-CSAT-09</c>; never an ARI hangup, which would overwrite it with 16); every other outcome is an ARI
     /// hangup with no reason. A failed request (the channel is gone) is logged and ignored. Never throws.
@@ -552,13 +553,16 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
             }
 
             // Parked before the entry: the entry pushes the end signal, and Pro may run or release the survey before it
-            // returns. Parking also starts the watchdog (task 2.4).
+            // returns. The watchdog (task 2.4) starts only once the entry decided to survey: while the entry still waits
+            // on the agent leg's verdict and wraps the call up, a watchdog hangup would end an abnormal call with
+            // cause 16 instead of the agent leg's (verifier P3).
             var channelName = evt.Channel?.Name ?? string.Empty;
             _csatSurvey?.Park(client, channelId, channelName);
             var decision = await _csatEntry.EnterAsync(new CsatVoiceEntryRequest(tenant, linkedId, channelName), ct);
             switch (decision)
             {
                 case CsatVoiceEntryDecision.Surveyed:
+                    _csatSurvey?.ArmWatchdog(channelName);
                     return;
                 case CsatVoiceEntryDecision.ContinueWithAgentCause:
                     if (_csatSurvey?.Unpark(channelName) ?? true)

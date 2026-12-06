@@ -102,7 +102,12 @@ public sealed class CsatVoiceSurveyTests : IDisposable
         TenantId = Tenant, ConversationId = ConversationId, CustomerChannel = CallerChannel, Reason = reason,
     };
 
-    private void Park() => _survey.Park(_client, CallerChannelId, CallerChannel);
+    /// <summary>Parks the caller and arms its watchdog, as the csat arm does once its entry decided to survey.</summary>
+    private void Park()
+    {
+        _survey.Park(_client, CallerChannelId, CallerChannel);
+        _survey.ArmWatchdog(CallerChannel);
+    }
 
     private static AriChannel Caller => new() { Id = CallerChannelId, Name = CallerChannel };
 
@@ -413,6 +418,83 @@ public sealed class CsatVoiceSurveyTests : IDisposable
         Interlocked.Read(ref _watchdogCount).Should().Be(0);
     }
 
+    // ─── Verifier P3: the watchdog runs only after the entry decided to survey ─────────────────────────────────────
+
+    /// <summary>
+    /// Verifier P3: the entry (agent-leg wait and wrap-up) outlasts the watchdog window and its verdict is abnormal. The
+    /// caller leaves Stasis by ARI <c>continue</c> so the dialplan's bare <c>Hangup()</c> keeps the agent leg's cause; a
+    /// watchdog hangup during the entry would end the call with cause 16 instead.
+    /// </summary>
+    [Fact]
+    public async Task HandleCsatStart_ShouldContinueAndNeverHangUp_WhenTheEntryOutlastsTheWatchdogWindowWithAnAbnormalVerdict()
+    {
+        var entry = new GatedEntry();
+        var (consumer, observer) = await ConnectedConsumerAsync(entry);
+        using var _ = consumer;
+
+        observer.OnNext(CsatStart());
+        await entry.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        _time.Advance(CsatVoiceSurvey.WatchdogWindow + TimeSpan.FromSeconds(5));
+        entry.Decide(CsatVoiceEntryDecision.ContinueWithAgentCause);
+        await WaitForAsync(() => Continues() == 1);
+
+        Hangups().Should().Be(0, "no watchdog runs while the entry decides; the abnormal call keeps the agent leg's cause");
+        Interlocked.Read(ref _watchdogCount).Should().Be(0);
+        _survey.IsParked(CallerChannel).Should().BeFalse();
+    }
+
+    /// <summary>Verifier P3: the watchdog window starts when the entry decided to survey, not when the caller was parked.</summary>
+    [Fact]
+    public async Task HandleCsatStart_ShouldStartTheWatchdogWhenTheEntrySurveys_WhenTheEntryOutlastsTheWindow()
+    {
+        var entry = new GatedEntry();
+        var (consumer, observer) = await ConnectedConsumerAsync(entry);
+        using var _ = consumer;
+
+        observer.OnNext(CsatStart());
+        await entry.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        _time.Advance(CsatVoiceSurvey.WatchdogWindow + TimeSpan.FromSeconds(5));
+        Hangups().Should().Be(0, "the watchdog is not armed while the entry runs");
+        entry.Decide(CsatVoiceEntryDecision.Surveyed);
+        await entry.Returned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitForAsync(() => _survey.IsWatchdogArmed(CallerChannel));
+
+        _time.Advance(CsatVoiceSurvey.WatchdogWindow - TimeSpan.FromMilliseconds(1));
+        Hangups().Should().Be(0, "the window counts from the decision to survey");
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        await WaitForAsync(() => Hangups() == 1);
+        Interlocked.Read(ref _watchdogCount).Should().Be(1);
+    }
+
+    [Fact]
+    public void Park_ShouldNotStartTheWatchdog_UntilItIsArmed()
+    {
+        _survey.Park(_client, CallerChannelId, CallerChannel);
+
+        _time.Advance(CsatVoiceSurvey.WatchdogWindow + TimeSpan.FromSeconds(5));
+
+        Hangups().Should().Be(0);
+        _survey.IsParked(CallerChannel).Should().BeTrue("the caller waits for the arm's decision");
+    }
+
+    [Fact]
+    public async Task ArmWatchdog_ShouldDoNothing_WhenARunAlreadyClaimedTheCaller()
+    {
+        _survey.Park(_client, CallerChannelId, CallerChannel);
+        var run = _survey.RunAsync(Request()).AsTask();
+
+        _survey.ArmWatchdog(CallerChannel);
+        _time.Advance(CsatVoiceSurvey.WatchdogWindow + TimeSpan.FromSeconds(1));
+        _survey.OnAriEvent(Digit("3"));
+
+        (await run).Rating.Should().Be(3);
+        Hangups().Should().Be(1, "only the survey hangs the caller up");
+        Interlocked.Read(ref _watchdogCount).Should().Be(0);
+    }
+
+    private int Continues() =>
+        _channels.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IAriChannelsResource.ContinueAsync));
+
     private static StasisStartEvent CsatStart() => new()
     {
         Type = "StasisStart",
@@ -421,8 +503,11 @@ public sealed class CsatVoiceSurveyTests : IDisposable
         Channel = Caller,
     };
 
+    private Task<(StasisInboundConsumer Consumer, IObserver<AriEvent> Observer)> ConnectedConsumerAsync(
+        CsatVoiceEntryDecision decision) => ConnectedConsumerAsync(new FixedEntry(decision));
+
     private async Task<(StasisInboundConsumer Consumer, IObserver<AriEvent> Observer)> ConnectedConsumerAsync(
-        CsatVoiceEntryDecision decision)
+        ICsatVoiceEntry entry)
     {
         _channels.GetVariableAsync(Arg.Any<string>(), "TENANT_ID", Arg.Any<CancellationToken>())
             .Returns(new AriVariable { Value = Tenant });
@@ -448,7 +533,7 @@ public sealed class CsatVoiceSurveyTests : IDisposable
             factory, leader, Substitute.For<IDidRouteStore>(), Substitute.For<IQueueStore>(),
             Substitute.For<IReasonHintResolver>(), Substitute.For<IServiceHeartbeat>(), config,
             NullLogger<StasisInboundConsumer>.Instance, _time, meterFactory: null, campaigns: null,
-            csatEntry: new FixedEntry(decision), csatSurvey: _survey);
+            csatEntry: entry, csatSurvey: _survey);
         await consumer.EvaluateLeadershipAsync(CancellationToken.None);
         observer.Should().NotBeNull("the leader subscribes its ARI connection");
         return (consumer, observer!);
@@ -460,6 +545,27 @@ public sealed class CsatVoiceSurveyTests : IDisposable
         while (!condition() && DateTime.UtcNow < deadline)
             await Task.Delay(5); // fence-allow: LOOP-DRIVER — poll pacing for the fire-and-forget csat handler
         condition().Should().BeTrue("the condition holds within 5 s");
+    }
+
+    /// <summary>An entry that blocks until the test decides, as a slow agent-leg wait and wrap-up would.</summary>
+    private sealed class GatedEntry : ICsatVoiceEntry
+    {
+        private readonly TaskCompletionSource<CsatVoiceEntryDecision> _decision =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Returned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Decide(CsatVoiceEntryDecision decision) => _decision.TrySetResult(decision);
+
+        public async Task<CsatVoiceEntryDecision> EnterAsync(CsatVoiceEntryRequest request, CancellationToken ct)
+        {
+            Entered.TrySetResult();
+            var decision = await _decision.Task.ConfigureAwait(false);
+            Returned.TrySetResult();
+            return decision;
+        }
     }
 
     /// <summary>An entry that decides at once, with no wrap-up (the bridge's part is covered by CsatVoiceEntryTests).</summary>

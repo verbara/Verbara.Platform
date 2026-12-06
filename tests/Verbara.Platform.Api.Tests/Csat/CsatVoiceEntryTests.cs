@@ -316,6 +316,45 @@ public sealed class CsatVoiceEntryTests : IDisposable
         Events.OfType<VoiceAgentHangupEvent>().Should().ContainSingle(e => !e.Abnormal && e.CallerUp);
     }
 
+    /// <summary>
+    /// Verifier P3, the exception path: the agent leg died abnormally and the wrap-up then fails (the store throws). The
+    /// call still ends with the agent leg's cause: ARI <c>continue</c> with no arguments, never an ARI hangup (which
+    /// would overwrite the cause with 16).
+    /// </summary>
+    [Fact]
+    public async Task HandleCsatStartAsync_ShouldContinueWithNoArguments_WhenTheWrapUpFailsAfterAnAbnormalVerdict()
+    {
+        SeedAnsweredMarkedCall(agentCause: HangupCause.RequestedChannelNotAvailable, agentLeftAt: T0);
+        _conversations.SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("the store is unreachable")));
+        var (consumer, client, channels) = DirectConsumer();
+        using (consumer)
+            await consumer.HandleCsatStartAsync(client, CsatStart(), CancellationToken.None);
+
+        using var scope = new AssertionScope();
+        _signals.Should().BeEmpty();
+        await channels.Received(1).ContinueAsync(CallerChannelId, null, null, null, null, Arg.Any<CancellationToken>());
+        await channels.DidNotReceive().HangupAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>The control of the test above: a clean verdict whose wrap-up fails is hung up, as before.</summary>
+    [Fact]
+    public async Task HandleCsatStartAsync_ShouldHangUp_WhenTheWrapUpFailsAfterACleanVerdict()
+    {
+        SeedAnsweredMarkedCall(agentCause: HangupCause.NormalClearing, agentLeftAt: T0);
+        _conversations.SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("the store is unreachable")));
+        var (consumer, client, channels) = DirectConsumer();
+        using (consumer)
+            await consumer.HandleCsatStartAsync(client, CsatStart(), CancellationToken.None);
+
+        using var scope = new AssertionScope();
+        _signals.Should().BeEmpty();
+        await channels.Received(1).HangupAsync(CallerChannelId, Arg.Any<CancellationToken>());
+        await channels.DidNotReceive().ContinueAsync(
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<int?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
     // ─── Task 2.3: wrap-up at the survey step (spec "Agent wrap-up does not wait for the voice survey") ─────
 
     [Fact]

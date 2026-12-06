@@ -79,6 +79,13 @@ internal sealed partial class CsatVoiceEntry(
         {
             throw;
         }
+        catch (CsatStepFailedException ex) when (ex.AgentLegAbnormal)
+        {
+            // The agent leg died abnormally and the wrap-up then failed: the call still ends with the agent leg's cause
+            // (ARI continue to the bare Hangup()), never with the 16 an ARI hangup would write (verifier P3).
+            LogEntryFailedAbnormal(request.CallerChannel, request.LinkedId, ex.Message, ex);
+            return CsatVoiceEntryDecision.ContinueWithAgentCause;
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             LogEntryFailed(request.CallerChannel, request.LinkedId, ex.Message, ex);
@@ -109,4 +116,8 @@ internal sealed partial class CsatVoiceEntry(
     [LoggerMessage(Level = LogLevel.Error,
         Message = "[CSAT] Channel {Channel} (linked id {LinkedId}): the survey step failed: {Reason}; hanging up.")]
     private partial void LogEntryFailed(string channel, string linkedId, string reason, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "[CSAT] Channel {Channel} (linked id {LinkedId}): the survey step failed after an abnormal agent-leg verdict: {Reason}; the call ends with the agent leg's cause.")]
+    private partial void LogEntryFailedAbnormal(string channel, string linkedId, string reason, Exception ex);
 }

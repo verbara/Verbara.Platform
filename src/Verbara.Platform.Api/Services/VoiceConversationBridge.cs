@@ -818,6 +818,12 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
                 await TransitionAgentAsync(tenantId, released, AgentState.ACW).ConfigureAwait(false);
             }
         }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            // The verdict is already known: a failed wrap-up of an abnormal call must still let the caller leave by ARI
+            // continue, never by a hangup that overwrites the agent leg's cause with 16 (verifier P3).
+            throw new CsatStepFailedException(verdict.Abnormal, ex);
+        }
         finally
         {
             gate.Release();
@@ -1449,3 +1455,15 @@ internal enum CsatStepOutcome
 
 /// <summary>The survey step's result: its outcome, the conversation (null when none was found) and whether the agent-leg wait expired.</summary>
 internal sealed record CsatStepResult(CsatStepOutcome Outcome, Conversation? Conversation, bool WaitExpired);
+
+/// <summary>
+/// The survey step failed after the agent leg's verdict was known (csat-reaches-the-customer, verifier P3): the wrap-up
+/// under the call's lock threw. <see cref="AgentLegAbnormal"/> tells the <c>csat</c> arm whether the caller must still
+/// leave by ARI <c>continue</c> (abnormal) or be hung up (normal).
+/// </summary>
+internal sealed class CsatStepFailedException(bool agentLegAbnormal, Exception inner)
+    : Exception("The CSAT survey step failed after the agent leg's verdict: " + inner.Message, inner)
+{
+    /// <summary>The verdict computed before the failure.</summary>
+    public bool AgentLegAbnormal { get; } = agentLegAbnormal;
+}
