@@ -129,6 +129,77 @@ public sealed class VoiceCallControlServiceTests : IDisposable
             Arg.Any<CancellationToken>());
     }
 
+    /// <summary>
+    /// csat-reaches-the-customer task 2.2 (design D-overlap; spec "Transferred calls are not surveyed"): a transfer of
+    /// kind <c>queue</c> re-enters <c>[stasis-queue]</c>, so it clears <c>CSAT_OFFER</c> and <c>CSAT_QOPTS</c> before
+    /// its Redirect, whatever the target queue's CSAT setting (cell 0.4, <c>PLT-CSAT-07</c>: without the clear an
+    /// unmarked target queue is surveyed through the leftover mark).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BlindTransferAsync_ShouldClearTheCsatMarkBeforeTheRedirect_WhenQueueTarget(bool targetCsatEnabled)
+    {
+        var conv = VoiceConversation();
+        _conversations.GetByIdAsync(TenantId, conv.ConversationId, Arg.Any<CancellationToken>()).Returns(conv);
+        var queueId = EntityId.New();
+        _queues.GetByIdAsync(TenantId, queueId, Arg.Any<CancellationToken>()).Returns(new Queue
+        {
+            QueueId = queueId, TenantId = TenantId, Name = "Sales", CreatedAt = DateTimeOffset.UtcNow,
+            Csat = new CsatConfig(targetCsatEnabled, null, null, 100),
+        });
+        var sut = CreateService();
+
+        var outcome = await sut.BlindTransferAsync(
+            TenantId, conv.ConversationId, new VoiceTransferTarget(VoiceTransferKind.Queue, queueId.Value), CancellationToken.None);
+
+        outcome.Accepted.Should().BeTrue();
+        var sent = _ami.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(IAmiConnection.SendActionAsync))
+            .Select(c => c.GetArguments()[0])
+            .Select(a => a switch
+            {
+                SetVarAction v => $"SetVar:{v.Channel}:{v.Variable}={v.Value}",
+                RedirectAction r => $"Redirect:{r.Channel}:{r.Context}",
+                _ => a?.GetType().Name ?? "null",
+            })
+            .ToList();
+        var redirect = sent.IndexOf($"Redirect:{CustomerChannel}:stasis-queue");
+        redirect.Should().BeGreaterThanOrEqualTo(0);
+        sent.IndexOf($"SetVar:{CustomerChannel}:CSAT_OFFER=").Should().BeInRange(0, redirect - 1,
+            "the clear must reach the caller's channel before the Redirect re-enters [stasis-queue]");
+        sent.IndexOf($"SetVar:{CustomerChannel}:CSAT_QOPTS=").Should().BeInRange(0, redirect - 1);
+        sent.Should().NotContain(s => s.Contains(":CSAT_OFFER=1", StringComparison.Ordinal),
+            "a transfer never marks the call, even into a CSAT-enabled queue");
+    }
+
+    [Theory]
+    [InlineData("agent")]
+    [InlineData("external")]
+    public async Task BlindTransferAsync_ShouldLeaveTheCsatVariablesAlone_WhenTheTargetIsNotAQueue(string kindName)
+    {
+        var kind = kindName == "agent" ? VoiceTransferKind.Agent : VoiceTransferKind.External;
+        var conv = VoiceConversation();
+        _conversations.GetByIdAsync(TenantId, conv.ConversationId, Arg.Any<CancellationToken>()).Returns(conv);
+        var agentId = EntityId.New();
+        _agents.GetByIdAsync(TenantId, agentId, Arg.Any<CancellationToken>())
+            .Returns(new Agent
+            {
+                AgentId = agentId, TenantId = TenantId, UserId = EntityId.New(),
+                DisplayName = "B", State = AgentState.Available, CreatedAt = DateTimeOffset.UtcNow,
+            });
+        var sut = CreateService();
+
+        var outcome = await sut.BlindTransferAsync(
+            TenantId, conv.ConversationId,
+            new VoiceTransferTarget(kind, kind == VoiceTransferKind.Agent ? agentId.Value : "+15551230000"), CancellationToken.None);
+
+        outcome.Accepted.Should().BeTrue();
+        await _ami.DidNotReceive().SendActionAsync(
+            Arg.Is<SetVarAction>(v => v != null && (v.Variable == "CSAT_OFFER" || v.Variable == "CSAT_QOPTS")),
+            Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task BlindTransferAsync_ShouldDialAgentAndRedirectToTransferAgent_WhenAgentTarget()
     {

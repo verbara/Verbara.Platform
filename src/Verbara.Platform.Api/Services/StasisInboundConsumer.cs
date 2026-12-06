@@ -63,7 +63,7 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
     public const string StasisQueueContext = "stasis-queue";
 
     /// <summary>
-    /// Fixed dialplan extension in <c>[stasis-queue]</c> (priority-1 <c>Queue(${QUEUE_NAME})</c>).
+    /// Fixed dialplan extension in <c>[stasis-queue]</c> (priority-1 <c>Queue(${QUEUE_NAME},${CSAT_QOPTS})</c>).
     /// Continuing to a constant extension + carrying the queue name in a channel variable
     /// decouples the dialplan from the tenant/queue charset: a hyphenated / non-numeric /
     /// mixed-case queue name can never miss an extension pattern and silently drop the call
@@ -73,7 +73,7 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
 
     /// <summary>
     /// Channel variable carrying the Asterisk realtime queue name (<c>{tenantId}-{queueName}</c>)
-    /// that <c>[stasis-queue]</c> reads as <c>Queue(${QUEUE_NAME})</c>.
+    /// that <c>[stasis-queue]</c> reads as <c>Queue(${QUEUE_NAME},${CSAT_QOPTS})</c>.
     /// </summary>
     public const string QueueNameVariable = "QUEUE_NAME";
 
@@ -568,6 +568,7 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
 
             var asteriskQueue = $"{tenant}-{queue.Name}";
             await client.Channels.SetVariableAsync(channelId, QueueNameVariable, asteriskQueue, ct);
+            await MarkCsatAsync(client, channelId, queue, ct);
             await client.Channels.ContinueAsync(
                 channelId, context: StasisQueueContext, extension: QueueEntryExtension, priority: 1, label: null, ct);
             LogCampaignRoutedToQueue(channelId, tenant, campaignText, asteriskQueue);
@@ -676,11 +677,12 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
 
             // Asterisk realtime queue name = {tenantId}-{queueName} (RealtimeSyncEngine).
             // Pass it via the QUEUE_NAME channel variable and continue to the fixed extension
-            // "s" so the dialplan ([stasis-queue]: exten => s,1,Queue(${QUEUE_NAME})) routes
+            // "s" so the dialplan ([stasis-queue]: exten => s,1,Queue(${QUEUE_NAME},${CSAT_QOPTS})) routes
             // regardless of the queue name's charset — no pattern to miss, no post-Answer drop.
             var asteriskQueue = $"{tenant}-{queue.Name}";
             await client.Channels.AnswerAsync(channelId, ct);
             await client.Channels.SetVariableAsync(channelId, QueueNameVariable, asteriskQueue, ct);
+            await MarkCsatAsync(client, channelId, queue, ct);
 
             // Typification P1 implicit voice capture: resolve the most-specific reason hint for the
             // DID/queue and push it to the VERBARA_REASON channel var so VoiceConversationBridge can
@@ -715,6 +717,21 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
             LogHandleError(channelId, ex.Message);
             await SafeHangupAsync(client, channelId, ct);
         }
+    }
+
+    /// <summary>
+    /// csat-reaches-the-customer (design D-voice-moment): marks a call whose queue has CSAT enabled with
+    /// <c>CSAT_OFFER=1</c> and <c>CSAT_QOPTS=c</c> before it is continued into <c>[stasis-queue]</c>; leaves both unset
+    /// otherwise, so <c>Queue</c> runs with no options. A failure here is a failure of the routing step, like
+    /// <c>QUEUE_NAME</c>: the caller's handler hangs the call up.
+    /// </summary>
+    private static async Task MarkCsatAsync(IAriClient client, string channelId, Queue queue, CancellationToken ct)
+    {
+        if (!CsatQueueMark.Applies(queue))
+            return;
+
+        await client.Channels.SetVariableAsync(channelId, CsatQueueMark.OfferVariable, CsatQueueMark.OfferValue, ct);
+        await client.Channels.SetVariableAsync(channelId, CsatQueueMark.QueueOptionsVariable, CsatQueueMark.QueueOptionsValue, ct);
     }
 
     private async Task<string?> ReadTenantAsync(IAriClient client, string channelId, CancellationToken ct)

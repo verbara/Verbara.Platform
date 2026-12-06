@@ -131,7 +131,7 @@ internal sealed partial class VoiceCallControlService : IVoiceCallControlService
             return new VoiceTransferOutcome(false, "ami-unavailable");
 
         // Resolve the destination, set the variable(s) the target context reads, then Redirect the
-        // customer leg. Queue → [stasis-queue] (the inbound contract: QUEUE_NAME + exten s);
+        // customer leg. Queue → [stasis-queue] (the inbound contract: QUEUE_NAME + exten s, CSAT mark cleared);
         // Agent → [transfer-agent] (dials TRANSFER_TARGET); External → [outbound-agent] (TRUNK + TRUNK_HOST +
         // OUTBOUND_CALLERID, exten = the dialed number — shared with click-to-dial 3B.2d);
         // SurveyIvr → [survey-ivr] (SURVEY_ID + SURVEY_TOKEN — csat-completion voice CSAT handoff). AMI
@@ -146,6 +146,11 @@ internal sealed partial class VoiceCallControlService : IVoiceCallControlService
                 if (queue is null)
                     return new VoiceTransferOutcome(false, "queue-not-found");
                 await SendVarAsync(server, channel, StasisInboundConsumer.QueueNameVariable, $"{tenantId.Value}-{queue.Name}", ct).ConfigureAwait(false);
+                // csat-reaches-the-customer (design D-overlap): the Redirect re-enters [stasis-queue], so the CSAT mark
+                // of the first queue is cleared first; a transferred call is never surveyed, whatever the target
+                // queue's CSAT (cell 0.4, PLT-CSAT-07: the leftover mark surveyed an unmarked target queue).
+                await SendVarAsync(server, channel, CsatQueueMark.OfferVariable, string.Empty, ct).ConfigureAwait(false);
+                await SendVarAsync(server, channel, CsatQueueMark.QueueOptionsVariable, string.Empty, ct).ConfigureAwait(false);
                 context = StasisInboundConsumer.StasisQueueContext;
                 break;
             }

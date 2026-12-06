@@ -300,12 +300,16 @@ StasisInboundConsumer (en Platform.Api, gated por leader-election)
    1. lee TENANT_ID del canal               → tenant
    2. busca did_routes(tenant, DID)          → queue_id
    3. busca la cola                          → nombre realtime "{tenant}-{cola}"
-   4. AnswerAsync + set QUEUE_NAME + Continue(stasis-queue, s)
+   4. AnswerAsync + set QUEUE_NAME (+ CSAT_OFFER=1 y CSAT_QOPTS=c si la cola tiene CSAT) + Continue(stasis-queue, s)
    ▼
-[stasis-queue]  exten => s,1,Queue(${QUEUE_NAME})
+[stasis-queue]  exten => s,1,Queue(${QUEUE_NAME},${CSAT_QOPTS})
    ▼
 app_queue ── rinde a los miembros de la cola (endpoints SIP de los agentes)
 ```
+
+Si la cola tiene la encuesta CSAT activada y el agente cuelga con el cliente aún en línea, el cliente sigue en
+`[stasis-queue]` y entra en `Stasis(verbara,csat,<linked id>)` para calificar la atención; sin CSAT la llamada termina
+como siempre.
 
 Si **cualquier** paso no resuelve (sin TENANT_ID, DID sin route, cola inexistente), el consumer **cuelga** la llamada (fail-closed) en vez de dejarla colgada en Stasis. Todo queda logueado con prefijo `[STASIS]` en los logs de `platform-api`.
 

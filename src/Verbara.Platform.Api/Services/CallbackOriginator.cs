@@ -32,7 +32,7 @@ internal interface ICallbackOriginator
 ///
 /// <para>Reuses the inbound <c>[stasis-queue]</c> dialplan contract
 /// (<see cref="StasisInboundConsumer.StasisQueueContext"/> / <see cref="StasisInboundConsumer.QueueEntryExtension"/>
-/// runs <c>Queue(${QUEUE_NAME})</c>) — no new context. Front-of-queue for VOICE is the Asterisk
+/// runs <c>Queue(${QUEUE_NAME},${CSAT_QOPTS})</c>) — no new context. Front-of-queue for VOICE is the Asterisk
 /// <c>QUEUE_PRIO</c> channel variable (app_queue reads it before <c>Queue()</c>), NOT the platform
 /// <c>queue_priority</c> column (that orders only the DIGITAL <c>QueueDistributionWorker</c>); the column
 /// is still set to <c>-1</c> for reporting parity with W5 digital.</para>
@@ -170,6 +170,14 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         action.SetVariable(StasisInboundConsumer.QueueNameVariable, asteriskQueue);
         action.SetVariable(OutboundIdVariable, conversationId.Value);
         action.SetVariable(QueuePrioVariable, FrontOfQueuePriority);
+        // csat-reaches-the-customer (design D-voice-moment "Correlation"): a rescue callback on a CSAT-enabled queue is
+        // marked like an inbound call, so the rescued customer is surveyed on the rescue conversation, which the bridge
+        // links by the call's linked id (cell 0.3b, PLT-CSAT-10, after #760). Unmarked otherwise.
+        if (CsatQueueMark.Applies(queue))
+        {
+            action.SetVariable(CsatQueueMark.OfferVariable, CsatQueueMark.OfferValue);
+            action.SetVariable(CsatQueueMark.QueueOptionsVariable, CsatQueueMark.QueueOptionsValue);
+        }
 
         OriginateResult result;
         try
