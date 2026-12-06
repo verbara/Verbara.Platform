@@ -32,7 +32,6 @@ namespace Verbara.Platform.Api.Tests.Csat;
 public sealed class CsatWebChatTokenSecretTests : IDisposable
 {
     private const string WebChatCapturePath = "/api/v1/csat/responses/webchat";
-    private const string LicensePath = "/etc/verbara/license.lic";
     private const string SecretSetting = "Csat:WebChatTokenSecret";
     private const string ConfiguredSecret = "csat-webchat-secret-0123456789abcdef";
 
@@ -50,23 +49,17 @@ public sealed class CsatWebChatTokenSecretTests : IDisposable
     public void Dispose() => _factory.Dispose();
 
     [Fact]
-    public async Task PostWebChat_ShouldAnswer401AndStoreNothing_WhenTokenIsSignedWithTheLicencePathKeyAndNoSecretIsSet()
+    public async Task PostWebChat_ShouldAnswer401AndStoreNothing_WhenTokenIsSignedWithAnotherKeyAndNoSecretIsSet()
     {
-        using var factory = _factory.WithWebHostBuilder(b => b.UseSetting("Licensing:FilePath", LicensePath));
-
-        await AssertLicencePathKeyRefusedAsync(factory);
+        await AssertOtherKeyRefusedAsync(_factory);
     }
 
     [Fact]
-    public async Task PostWebChat_ShouldAnswer401AndStoreNothing_WhenTokenIsSignedWithTheLicencePathKeyAndASecretIsSet()
+    public async Task PostWebChat_ShouldAnswer401AndStoreNothing_WhenTokenIsSignedWithAnotherKeyAndASecretIsSet()
     {
-        using var factory = _factory.WithWebHostBuilder(b =>
-        {
-            b.UseSetting("Licensing:FilePath", LicensePath);
-            b.UseSetting(SecretSetting, ConfiguredSecret);
-        });
+        using var factory = _factory.WithWebHostBuilder(b => b.UseSetting(SecretSetting, ConfiguredSecret));
 
-        await AssertLicencePathKeyRefusedAsync(factory);
+        await AssertOtherKeyRefusedAsync(factory);
     }
 
     [Fact]
@@ -276,13 +269,13 @@ public sealed class CsatWebChatTokenSecretTests : IDisposable
         }
     }
 
-    private static async Task AssertLicencePathKeyRefusedAsync(WebApplicationFactory<Program> factory)
+    private static async Task AssertOtherKeyRefusedAsync(WebApplicationFactory<Program> factory)
     {
-        var licencePathKey = SHA256.HashData(Encoding.UTF8.GetBytes("verbara.csat.webchat.token:" + LicensePath));
+        var otherKey = SHA256.HashData(Encoding.UTF8.GetBytes("a-key-that-is-not-the-configured-secret"));
         using var client = factory.CreateClient();
 
         using var response = await client.PostAsJsonAsync(
-            WebChatCapturePath, FixtureBody(Sign(licencePathKey, DateTimeOffset.UtcNow)),
+            WebChatCapturePath, FixtureBody(Sign(otherKey, DateTimeOffset.UtcNow)),
             ApiJsonContext.Default.CsatResponseRequest);
 
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);

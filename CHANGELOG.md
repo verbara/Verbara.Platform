@@ -45,9 +45,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed — BREAKING
 
 - **Webchat surveys need their own token secret, `Csat__WebChatTokenSecret`.** The Api signs the link of each webchat
-  survey with this secret only, at least 32 characters, the same value on every Api replica. Before, it used a value
-  derived from the license file's path. Without the secret, or with a shorter one, the Api still starts and logs one
-  warning, offers no webchat survey and refuses every webchat rating; email, SMS and voice surveys are not affected.
+  survey with this secret only, at least 32 characters, the same value on every Api replica. Without the secret, or
+  with a shorter one, the Api still starts and logs one warning, offers no webchat survey and refuses every webchat
+  rating; email, SMS and voice surveys are not affected.
   A webchat survey link sent before the upgrade is no longer accepted. Set it as described in **Upgrading**.
 
 ### Changed
