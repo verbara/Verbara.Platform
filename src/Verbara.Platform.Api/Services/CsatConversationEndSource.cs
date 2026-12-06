@@ -33,8 +33,8 @@ namespace Verbara.Platform.Api.Services;
 /// signal — mirroring the <c>VerbaraCapacitySyncService</c> subscription pattern.
 /// </para>
 /// <para>
-/// Resolution: the <see cref="Conversation"/> (channel + queue owner + contact) is loaded via
-/// <see cref="IConversationStore"/>; only the supported channels
+/// Resolution: the <see cref="Conversation"/> (channel + CSAT queue + contact) is loaded via
+/// <see cref="IConversationStore"/>, its queue named by <see cref="CsatQueueResolver"/>; only the supported channels
 /// (<see cref="ChannelType.WebChat"/>/<see cref="ChannelType.Email"/>/<see cref="ChannelType.Sms"/>/<see cref="ChannelType.Voice"/>)
 /// proceed. The queue's <see cref="CsatConfig"/> snapshot
 /// (<c>Enabled</c>/<c>PreferredChannel</c>/<c>SamplingRatePercent</c>) comes from
@@ -173,18 +173,18 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
             var csatEnabled = false;
             string? preferredChannel = null;
             int? samplingRatePercent = null;
-            if (conversation.Owner is { Kind: ConversationOwnerKind.Queue, OwnerId: { } queueId })
+            // The queue comes from the one CSAT queue rule (design D-queue-link): the queue Owner, else the last queue
+            // that owned the conversation, else a voice call's first-connection stamp. An agent who accepted the
+            // conversation from a queue owns it now; its queue is still the CSAT queue (#754).
+            var queue = await CsatQueueResolver.ResolveAsync(_queueStore, tenant, conversation, ct).ConfigureAwait(false);
+            if (queue is not null)
             {
-                var queue = await _queueStore.GetByIdAsync(tenant, queueId, ct).ConfigureAwait(false);
-                if (queue is not null)
+                queueName = queue.Name;
+                if (queue.Csat is { } csat)
                 {
-                    queueName = queue.Name;
-                    if (queue.Csat is { } csat)
-                    {
-                        csatEnabled = csat.Enabled;
-                        preferredChannel = csat.PreferredChannel;
-                        samplingRatePercent = csat.SamplingRatePercent;
-                    }
+                    csatEnabled = csat.Enabled;
+                    preferredChannel = csat.PreferredChannel;
+                    samplingRatePercent = csat.SamplingRatePercent;
                 }
             }
 

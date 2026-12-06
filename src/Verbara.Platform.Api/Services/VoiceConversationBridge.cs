@@ -494,6 +494,11 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         var callerChannel = session.Participants.FirstOrDefault(p => p.Role == ParticipantRole.Caller)?.Channel;
         if (!string.IsNullOrEmpty(callerChannel))
             conversation.SetMetadata("customerChannel", callerChannel);
+        // csat-reaches-the-customer (design D-queue-link): the CSAT queue of a voice call is the queue its first
+        // connection answers, stamped once and never overwritten. QueueId stays the store's to write.
+        if (!conversation.Metadata.ContainsKey(CsatQueueResolver.VoiceStampKey)
+            && await ResolveCsatQueueStampAsync(tenantId, tenant, evt.QueueName).ConfigureAwait(false) is { } csatQueueId)
+            conversation.SetMetadata(CsatQueueResolver.VoiceStampKey, csatQueueId.Value);
         conversation.UpdatedAt = _clock.UtcNow;
 
         // Reserve BEFORE the Active row is saved, as the switchboard does: the persistent capacity service
@@ -779,6 +784,35 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     /// <see cref="ResolveQueueAutoAnswerAsync"/> (strip prefix, list + match by name). Best-effort:
     /// blank name, no match, or a lookup fault returns null and the fact is left unstamped.
     /// </summary>
+    /// <summary>
+    /// The queue id a voice call's CSAT stamp names (csat-reaches-the-customer, design D-queue-link): the queue whose
+    /// visit the connection answers, from the <c>{tenant}-{Queue.Name}</c> realtime name with the prefix stripped,
+    /// found by the tenant-scoped exact-name <see cref="IQueueStore.GetByNameAsync"/>. Not
+    /// <see cref="ResolveOriginQueueIdAsync"/>: that one matches inside a single 500-row page ordered by name, so a queue
+    /// sorting after the 500th is never found. A blank name returns null quietly; no match or a store fault returns
+    /// null and logs one warning naming the queue.
+    /// </summary>
+    private async Task<EntityId?> ResolveCsatQueueStampAsync(TenantId tenantId, string tenant, string? rawQueueName)
+    {
+        if (string.IsNullOrWhiteSpace(rawQueueName))
+            return null;
+
+        var prefix = tenant + "-";
+        var queueName = rawQueueName.StartsWith(prefix, StringComparison.Ordinal) ? rawQueueName[prefix.Length..] : rawQueueName;
+        try
+        {
+            var queue = await _queues.GetByNameAsync(tenantId, queueName, CancellationToken.None).ConfigureAwait(false);
+            if (queue is null)
+                LogCsatQueueStampUnresolved(queueName, "no queue of the tenant has that name");
+            return queue?.QueueId;
+        }
+        catch (Exception ex)
+        {
+            LogCsatQueueStampUnresolved(queueName, ex.Message);
+            return null;
+        }
+    }
+
     private async Task<EntityId?> ResolveOriginQueueIdAsync(TenantId tenantId, string tenant, string? rawQueueName)
     {
         if (string.IsNullOrWhiteSpace(rawQueueName))
@@ -1161,6 +1195,10 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-CONV] Queue {QueueName} auto-answer resolve for screen-pop failed: {Reason}")]
     private partial void LogQueueResolveFailed(string queueName, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "[VOICE-CONV] Queue {QueueName} of the call's first connection gives no CSAT queue stamp: {Reason}")]
+    private partial void LogCsatQueueStampUnresolved(string queueName, string reason);
 
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-CONV] Agent {AgentId} not found in tenant {TenantId} — skipping presence transition.")]

@@ -244,7 +244,7 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
     }
 
     [Fact]
-    public async Task SendAsync_ShouldThrowWithoutSendingOrRecording_WhenTheConversationHasNoQueueOwner()
+    public async Task SendAsync_ShouldThrowWithoutSendingOrRecording_WhenTheConversationResolvesToNoQueue()
     {
         await using var env = await Env.CreateAsync(_postgres);
         await env.SeedCsatSurveyAsync("ten-a");
