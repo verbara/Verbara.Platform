@@ -78,6 +78,10 @@ Platform consumes, and what it does about each:
 
 ### Fixed
 
+- **The voice transfer route accepts a transfer kind only by its name.** `POST /api/v1/conversations/{id}/voice-transfer`
+  accepts `kind` `queue`, `agent` or `external` in any letter case and answers 400 `invalid-kind` for anything else,
+  before any call control. A number (`"0"` to `"3"`, `"-1"`), a comma list such as `"Queue,Agent"` and `SurveyIvr` used
+  to be read as a transfer kind; `SurveyIvr` reached the survey context and the others transferred the call.
 - **A rescue callback keeps one conversation.** When an agent's call dropped and Platform called the customer back,
   the call could end up on a second conversation: the agent, the wrap-up and the call were recorded there, without
   the rescue details (`direction`, `rescuedFrom`, `callbackAttempts`) or the customer's contact, while the rescue
