@@ -27,6 +27,28 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rate outside 0..100, a preferred channel other than `voice`, `webchat`, `email` or `sms`, and a template id that is
   not a CSAT template of the caller's tenant. The prompt template id is stored and returned, but it does not yet choose
   the prompt: the survey still uses the tenant's template for the channel and locale.
+- **Voice callers are asked to rate the call when the agent hangs up.** On a queue with CSAT on, a caller who is still
+  on the line when the agent hangs up hears a short recorded question and rates the call from 1 to 5 on the keypad;
+  the rating is stored as the call's CSAT response. The agent goes to after-call work as soon as they hang up and does
+  not wait for the survey. A call is not surveyed when the caller hangs up first, when it was abandoned or transferred,
+  when it is not picked by the queue's sampling rate, when the tenant has no active CSAT survey (the caller is let go
+  at once), or when the agent's connection fails during the call (the call then ends with that failure, and a rescue
+  callback is made as before). A rescue callback is surveyed on its own conversation. A caller is never held longer
+  than 60 seconds after the agent leaves. The Asterisk image ships the question in English, Spanish and Portuguese,
+  chosen by the contact's language (English otherwise); see **Upgrading** if you run your own Asterisk configuration.
+- **Webchat visitors get the rating panel when the agent closes the conversation.** The widget asks the Api for a
+  pending survey over its own connection when it is told the conversation closed, when it reconnects and when it is
+  opened, so a visitor who was offline or kept writing still gets the panel, until they rate or the survey expires
+  after 7 days. The survey link is never written into the conversation's messages. Webchat surveys need the new
+  token secret (see **Changed — BREAKING**).
+
+### Changed — BREAKING
+
+- **Webchat surveys need their own token secret, `Csat__WebChatTokenSecret`.** The Api signs the link of each webchat
+  survey with this secret only, at least 32 characters, the same value on every Api replica. Before, it used a value
+  derived from the license file's path. Without the secret, or with a shorter one, the Api still starts and logs one
+  warning, offers no webchat survey and refuses every webchat rating; email, SMS and voice surveys are not affected.
+  A webchat survey link sent before the upgrade is no longer accepted. Set it as described in **Upgrading**.
 
 ### Changed
 
@@ -76,8 +98,28 @@ Platform consumes, and what it does about each:
   `1.21.0`. That scrape is a boot with no calls and no licence, so a meter that records only during calls is not in
   it. (#748)
 
+### Removed
+
+- **`POST /api/v1/csat/responses/voice` and its token check.** No release ever created the token that route
+  required, so no rating ever reached it; voice ratings are now recorded inside the Api when the caller presses a key.
+  The old survey menu context `[survey-ivr]` is gone from the shipped dialplan, and the voice transfer route no longer
+  reaches a survey (see **Fixed**).
+
 ### Fixed
 
+- **A conversation an agent accepted from a CSAT queue is surveyed.** An email, SMS or webchat conversation was
+  surveyed only while the queue still owned it when it closed, which in a staffed contact center is almost never: an
+  agent who accepts a conversation owns it, and only the owner can close it. The survey now follows the queue the
+  conversation came from, whoever closes it; a conversation that never came from a queue is still not surveyed.
+  (#754)
+- **A survey goes to the contact's address on the channel it is sent on.** When a queue prefers another channel than
+  the conversation's own, such as email for a webchat or a call, the survey now goes to the contact's email address
+  or phone number for that channel. When the contact has no address there, the survey is made on the conversation's
+  own channel instead. A call's survey is never sent to the calling number as an email or text address.
+- **A webchat or voice survey keeps one rating.** A second rating for the same conversation and survey, or two at
+  once, now stores nothing, as for email and SMS. On upgrade a database migration keeps the first of any repeated
+  webchat or voice ratings and deletes the later ones; the Api log gives the number removed, and their audit records
+  stay. (#703)
 - **The voice transfer route accepts a transfer kind only by its name.** `POST /api/v1/conversations/{id}/voice-transfer`
   accepts `kind` `queue`, `agent` or `external` in any letter case and answers 400 `invalid-kind` for anything else,
   before any call control. A number (`"0"` to `"3"`, `"-1"`), a comma list such as `"Queue,Agent"` and `SurveyIvr` used
@@ -92,7 +134,7 @@ Platform consumes, and what it does about each:
 - **A customer's reply to a CSAT survey sent by email is recorded as a rating.** The Api now keeps a record of each
   CSAT survey email it sends, with the conversation, survey and queue the reply belongs to, and the mail service finds
   it from the reply address. Before, the reply was read but matched no survey, and no rating was stored. A survey is
-  not sent while the tenant has no active CSAT survey, no queue owns the conversation, or the Api has no PostgreSQL
+  not sent while the tenant has no active CSAT survey, the conversation came from no queue, or the Api has no PostgreSQL
   database, since a reply to it could not be recorded; nor when its record cannot be written. Each survey email gets
   its own record, so two surveys to the same address are answered separately; one conversation's survey still keeps
   its first rating. (#724)
@@ -395,6 +437,32 @@ Platform consumes, and what it does about each:
   - Agent Assist's member-less admission, its admitted connection identity and its per-setup snoop ids, through the
     Agent Assist host the Api registers (see **Changed**).
   - Inert on Platform: the stored `CallEndedPayload.FinalState` (see **Changed**). (#748)
+- **Verbara.Sdk.Pro `2.34.0-pro` → `2.35.0-pro`**, the 21 `Verbara.Sdk.Pro.*` pins. It brings the voice survey
+  hand-off Platform now performs (Pro decides whether and how to survey, the Api plays the question and records the
+  key press), the caller's channel on the end-of-conversation signal, and one CSAT error count per failed survey
+  where Pro counted some twice.
+
+### Upgrading
+
+- **Set the webchat survey token secret before you upgrade.** Generate one value with `openssl rand -base64 32` and
+  give the same value to every Api replica:
+  - SMB reference deployment: `CSAT_WEBCHAT_TOKEN_SECRET` in `docker/.env.reference-smb`. The stack does not start
+    without it.
+  - Helm chart: create the Secret named by `api.csat.webChatTokenSecret` (`csat-webchat-token-secret`, key `key`, by
+    default) before the upgrade: the Api pods do not start until it exists.
+  - Full development stack (`docker/docker-compose.full.yml`): `CSAT_WEBCHAT_TOKEN_SECRET` in `docker/.env`; unset,
+    it uses a fixed local value that is not for production.
+  - Elsewhere: `Csat__WebChatTokenSecret`. Until it is set, webchat visitors are not asked to rate.
+- **If you mount your own Asterisk configuration, take the new `[stasis-queue]` context.** Copy it from
+  `docker/asterisk-config/extensions.conf` as it is, including the last line, a `Hangup()` with nothing inside the
+  brackets: a call that ends there after an agent's connection failed keeps the failure as its end reason only in that
+  form. With the old context, calls run as before and no caller is asked to rate.
+- **If you build your own Asterisk image, ship the `csat/rate` question.** The shipped image creates it at build time
+  with a speech synthesizer (`espeak-ng`, run by `docker/gen-csat-prompts.sh`) for `en`, `es` and `pt`, under
+  `/var/lib/asterisk/sounds/<language>/csat/`; the voice is synthetic, so you may replace those files with your own
+  recordings under the same name. Without the file, a caller who would be asked to rate is let go at once.
+- **Repeated webchat or voice ratings are reduced to the first** by the migration described in **Fixed**; export them
+  first if you need them.
 
 ### Known limitations
 
@@ -426,6 +494,18 @@ Platform consumes, and what it does about each:
   the live transcript, the caller's sentiment and, since `2.41.0`, a supervisor's text whisper as an
   `agentassist.suggestion`. Post-call QA compliance (`GET /api/v1/analytics/qa-availability`) is a separate feature and
   is not affected. Rules that each tenant writes and the engine reads are the follow-up `agent-assist-rules-per-tenant`.
+- **Voice and webchat CSAT limits of this release.**
+  - Transferred calls are not surveyed.
+  - No voice CSAT on Helm: the Helm Asterisk chart does not run Platform's dialplan.
+  - A webchat visitor connected to another Api replica than the one that closed the conversation sees the rating panel
+    only when the widget reconnects or is opened, until `webchat-cross-replica-delivery` lands.
+  - Desk-phone agents who transfer calls from the phone (SIP REFER) are not supported for voice CSAT; agents on the
+    browser softphone are.
+  - Asterisk 23 and 24, and keypad presses sent as SIP INFO or as in-band tones, have not been measured.
+  - If an agent's browser closes or loses its network during a call, the customer hears silence until they hang up,
+    the call is recorded as a normal end and it is not surveyed: Platform does not yet detect a dead agent connection
+    (`agent-leg-death-is-detected`, #761). A customer who hangs up within about 10 to 35 seconds of the agent's
+    browser dying may also get no rescue callback (#762).
 
 ## [2.41.3] - 2026-11-25
 
