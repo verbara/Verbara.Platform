@@ -40,7 +40,8 @@ namespace Verbara.Platform.Api.Services;
 /// (<c>Enabled</c>/<c>PreferredChannel</c>/<c>SamplingRatePercent</c>) comes from
 /// <see cref="IQueueStore"/>; the tenant's active CSAT <see cref="Survey"/> yields the
 /// <c>SurveyId</c> (<c>QuestionId</c> = <see cref="SurveyQuestionIds.CsatRating"/>); the
-/// <see cref="Contact"/>'s channel address is the recipient (null for webchat) and its
+/// <see cref="Contact"/>'s address on the effective channel is the recipient (design D-recipient; null for webchat),
+/// a call's persisted caller leg is the <c>CustomerChannel</c>, and the contact's
 /// <see cref="Contact.PreferredLanguage"/> the locale (default <c>en-US</c>). A fresh
 /// <c>SurveyResponseId</c> is minted per signal. A conversation whose queue has no CSAT config (or
 /// CSAT disabled) is still pushed with <c>CsatEnabled=false</c> so the orchestrator's
@@ -50,6 +51,9 @@ namespace Verbara.Platform.Api.Services;
 internal sealed partial class CsatConversationEndSource : BackgroundService, ICsatConversationEndSource
 {
     private const string DefaultLocale = "en-US";
+
+    /// <summary>The conversation metadata key under which the voice bridge persists the caller leg at connect.</summary>
+    private const string CustomerChannelMetadataKey = "customerChannel";
 
     private readonly PlatformEventBus _eventBus;
     private readonly IConversationStore _conversationStore;
@@ -194,17 +198,28 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
             if (csatSurvey is null)
                 return; // no CSAT survey configured for the tenant — nothing to solicit against
 
-            // Recipient address (null for webchat, which addresses the open conversation) + locale.
-            string? recipientAddress = null;
             var locale = DefaultLocale;
             var contact = await _contactStore
                 .GetByIdAsync(tenant, conversation.ContactId, ct).ConfigureAwait(false);
-            if (contact is not null)
+            if (contact is not null && !string.IsNullOrWhiteSpace(contact.PreferredLanguage))
+                locale = contact.PreferredLanguage!;
+
+            // The effective channel and its recipient (design D-recipient): the queue's preferred channel when the
+            // conversation can be surveyed there, else its own channel. On a fallback the signal carries no override.
+            var (effectiveChannel, recipientAddress) = ResolveRecipient(conversation.Channel, preferredChannel, contact);
+            if (preferredChannel is not null && effectiveChannel != preferredChannel)
             {
-                if (!string.IsNullOrWhiteSpace(contact.PreferredLanguage))
-                    locale = contact.PreferredLanguage!;
-                if (conversation.Channel is not ChannelType.WebChat)
-                    recipientAddress = contact.FindAddress(conversation.Channel)?.Address;
+                LogPreferredChannelFallback(evt.ConversationId, preferredChannel, nativeChannel);
+                preferredChannel = null;
+            }
+
+            // The caller leg the bridge persisted at connect; only a call has one.
+            string? customerChannel = null;
+            if (isVoice
+                && conversation.Metadata.TryGetValue(CustomerChannelMetadataKey, out var callerLeg)
+                && !string.IsNullOrEmpty(callerLeg))
+            {
+                customerChannel = callerLeg;
             }
 
             var signal = new CsatConversationEndedSignal
@@ -221,6 +236,7 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
                 PreferredChannel = preferredChannel,
                 SamplingRatePercent = samplingRatePercent,
                 RecipientAddress = recipientAddress,
+                CustomerChannel = customerChannel,
             };
 
             _ended.OnNext(signal);
@@ -234,6 +250,37 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
             LogResolutionError(ex, evt.ConversationId);
         }
     }
+
+    /// <summary>
+    /// The effective channel and the contact's address on it (design D-recipient). <c>email</c> and <c>sms</c>
+    /// qualify when the contact has an address on that channel; <c>voice</c> and <c>webchat</c> only as the
+    /// conversation's own channel (the caller parked in Stasis, the visitor's session). Anything else falls back to the
+    /// conversation's own channel. The address is the email or SMS address, the voice address for a call
+    /// (informational), and null for webchat (the socket path). No contact counts as no address.
+    /// </summary>
+    private static (string Channel, string? Address) ResolveRecipient(
+        ChannelType native, string? preferred, Contact? contact)
+    {
+        var nativeName = MapChannel(native)!;
+        if (preferred is not null)
+        {
+            var preferredType = preferred switch
+            {
+                "email" => ChannelType.Email,
+                "sms" => ChannelType.Sms,
+                _ => (ChannelType?)null,
+            };
+            if (preferredType is { } addressed && contact?.FindAddress(addressed)?.Address is { } preferredAddress)
+                return (preferred, preferredAddress);
+            if (string.Equals(preferred, nativeName, StringComparison.Ordinal) && native is ChannelType.Voice or ChannelType.WebChat)
+                return (preferred, AddressOn(native, contact));
+        }
+
+        return (nativeName, AddressOn(native, contact));
+    }
+
+    private static string? AddressOn(ChannelType channel, Contact? contact) =>
+        channel is ChannelType.WebChat ? null : contact?.FindAddress(channel)?.Address;
 
     // Channels the CSAT engine routes over; every other ChannelType is out of scope. Voice joins the
     // digital channels (csat-completion, Platform/ADR-0020): its adapter is Pro-owned but Platform still
@@ -268,4 +315,8 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
     [LoggerMessage(2, LogLevel.Error,
         "[CSAT] Failed to resolve conversation-end signal for conversation {ConversationId}")]
     private partial void LogResolutionError(Exception ex, string conversationId);
+
+    [LoggerMessage(3, LogLevel.Information,
+        "[CSAT] Conversation {ConversationId} cannot be surveyed on its queue's preferred channel {PreferredChannel}; it falls back to its own channel {NativeChannel}")]
+    private partial void LogPreferredChannelFallback(string conversationId, string preferredChannel, string nativeChannel);
 }
