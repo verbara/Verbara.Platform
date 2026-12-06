@@ -6,8 +6,8 @@ namespace Verbara.Platform.Storage.InMemory.Tests;
 
 /// <summary>
 /// csat-one-rating-per-dispatch (#697): the in-memory store keeps the rule of the Postgres one, so an email or SMS
-/// dispatch (tenant, conversation, survey, channel) yields one stored rating, the first; webchat and voice are not
-/// keyed by dispatch.
+/// dispatch (tenant, conversation, survey, channel) yields one stored rating, the first. Webchat and voice are keyed
+/// the same way since csat-reaches-the-customer task 2.7 (#703): see <see cref="InMemorySurveyResponseOneRatingTests"/>.
 /// </summary>
 public sealed class InMemorySurveyResponseStoreTests
 {
@@ -56,17 +56,6 @@ public sealed class InMemorySurveyResponseStoreTests
 
         (await store.GetByConversationAsync(new TenantId("t-1"), EntityId.From("conv-1"), CancellationToken.None))
             .Should().HaveCount(3);
-    }
-
-    [Theory]
-    [InlineData("webchat")]
-    [InlineData("voice")]
-    public async Task SaveAsync_ShouldLeaveTokenChannelsUnkeyed_WhenTheSameConversationIsCapturedTwice(string channel)
-    {
-        var store = new InMemorySurveyResponseStore();
-
-        (await store.SaveAsync(Capture("t-1", "srv-1", "conv-1", channel, 5), CancellationToken.None)).Should().BeTrue();
-        (await store.SaveAsync(Capture("t-1", "srv-1", "conv-1", channel, 3), CancellationToken.None)).Should().BeTrue();
     }
 
     [Fact]

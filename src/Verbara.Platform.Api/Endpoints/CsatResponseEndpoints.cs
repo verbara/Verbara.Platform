@@ -90,8 +90,14 @@ internal static class CsatResponseEndpoints
         if (token is null)
             return TypedResults.Unauthorized();
 
-        // The signed tenant/queue/channel MUST match the submitted claims.
-        if (!string.Equals(token.QueueName, body.QueueName, StringComparison.Ordinal) ||
+        // The signed queue, channel, conversation and survey MUST match the submitted ones (D-one-rating, #703): a token
+        // stores a rating only for the conversation and the survey it was minted for, so one token cannot store a new
+        // rating per invented survey id or for another conversation on the queue. A token without a conversation claim
+        // is refused. Refused before any store, push or audit.
+        if (string.IsNullOrEmpty(token.ConversationId) ||
+            !string.Equals(token.ConversationId, body.ConversationId, StringComparison.Ordinal) ||
+            !string.Equals(token.SurveyId, body.SurveyId, StringComparison.Ordinal) ||
+            !string.Equals(token.QueueName, body.QueueName, StringComparison.Ordinal) ||
             !string.Equals(token.Channel, body.Channel, StringComparison.Ordinal) ||
             !string.Equals(body.Channel, "webchat", StringComparison.Ordinal))
             return TypedResults.Unauthorized();
@@ -238,9 +244,10 @@ internal static class CsatResponseEndpoints
             CapturedAt = capturedAt,
         };
 
-        // An email or SMS dispatch yields one rating: the first capture is kept (#697). A later or concurrent capture
-        // of the same dispatch stores nothing, publishes nothing and writes no audit row, and still answers 200 with
-        // TotalResponses 0, so the mail poller and the SMS correlator treat it as handled instead of retrying it.
+        // One rating per (tenant, conversation, survey, channel) on every survey channel: the first capture is kept
+        // (#697 for email and SMS, #703 for webchat and voice). A later or concurrent capture of the same key stores
+        // nothing, publishes nothing and writes no audit row, and still answers 200 with TotalResponses 0, so the mail
+        // poller and the SMS correlator treat it as handled instead of retrying it.
         if (!await responseStore.SaveAsync(response, ct).ConfigureAwait(false))
         {
             return TypedResults.Ok(new CsatResponseDto(

@@ -254,6 +254,7 @@ public sealed class CsatWebChatTokenSecretTests : IDisposable
         SurveyId = FixtureSurvey,
         QueueName = FixtureQueue,
         Channel = "webchat",
+        ConversationId = FixtureConversation,
         IssuedAtUnixSeconds = issuedAt.ToUnixTimeSeconds(),
     };
 

@@ -47,11 +47,12 @@ internal interface ICsatWebChatTokenVerifier
 /// <summary>
 /// AOT-safe HMAC-SHA256 verifier for the versioned <c>v1.{payload}.{sig}</c> WebChat CSAT
 /// token. <c>payload</c> is the base64url (no padding) encoding of a compact JSON object
-/// <c>{ tid, svi, q, ch, iat }</c> and <c>sig</c> is the base64url HMAC-SHA256 of the UTF-8
+/// <c>{ tid, svi, q, ch, cid, iat }</c> and <c>sig</c> is the base64url HMAC-SHA256 of the UTF-8
 /// <c>"v1.{payload}"</c> prefix under the configured secret. Mirrors the design of Pro's
 /// <c>HmacCsatReplyTokenSigner</c> (no reflection, <see cref="HMACSHA256"/> only) but binds
-/// the <c>(tenant, survey, queue, channel)</c> claims the capture endpoint reconciles against
-/// the submitted <c>queueName</c>/<c>channel</c>.
+/// the <c>(tenant, survey, queue, channel, conversation)</c> claims the capture endpoint reconciles against
+/// the submitted <c>surveyId</c>/<c>queueName</c>/<c>channel</c>/<c>conversationId</c>; the capture refuses a token
+/// without <c>cid</c> (D-one-rating).
 /// </summary>
 internal sealed class HmacCsatWebChatTokenVerifier : ICsatWebChatTokenVerifier
 {

@@ -27,6 +27,7 @@ public sealed class CsatResponseEndpointsTests : IDisposable
     private const string TestTokenSecret = "csat-webchat-test-secret-000000000000";
     private const string TestQueue = "support-tier1";
     private const string TestSurveyId = "srv-csat-v1";
+    private const string TestConversationId = "conv-8f2a1c4e";
 
     private readonly AuthenticatedPlatformApiFactory _factory;
 
@@ -89,10 +90,12 @@ public sealed class CsatResponseEndpointsTests : IDisposable
         string channel,
         DateTimeOffset issuedAt,
         string secret = TestTokenSecret,
-        string surveyId = TestSurveyId)
+        string surveyId = TestSurveyId,
+        string conversationId = TestConversationId)
     {
         var payloadJson =
-            $"{{\"tid\":\"{tenantId}\",\"svi\":\"{surveyId}\",\"q\":\"{queueName}\",\"ch\":\"{channel}\",\"iat\":{issuedAt.ToUnixTimeSeconds()}}}";
+            $"{{\"tid\":\"{tenantId}\",\"svi\":\"{surveyId}\",\"q\":\"{queueName}\",\"ch\":\"{channel}\"," +
+            $"\"cid\":\"{conversationId}\",\"iat\":{issuedAt.ToUnixTimeSeconds()}}}";
         var payloadB64 = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(payloadJson));
         var signedPrefix = $"v1.{payloadB64}";
         var sig = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(signedPrefix));
@@ -110,7 +113,7 @@ public sealed class CsatResponseEndpointsTests : IDisposable
         rating,
         comment = "Fast and friendly, thanks!",
         capturedAt = "2026-07-07T09:15:00Z",
-        conversationId = "conv-8f2a1c4e",
+        conversationId = TestConversationId,
     };
 
     // ── Endpoint contract: webchat capture happy path ──────────────────────────

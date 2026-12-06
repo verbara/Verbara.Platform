@@ -1,0 +1,42 @@
+{
+  "_comment": "Golden wire shape for POST /api/v1/csat/responses/webchat after csat-reaches-the-customer (spec csat MODIFIED 'Token-signed WebChat CSAT capture wire shape', design D-one-rating). Supersedes the archived openspec/changes/archive/2026-07-12-csat-runner/fixtures/csat-response-capture.v1.json for this route. The nine body fields, their names and their types are UNCHANGED from v1 (CsatResponseRequest, registered in ApiJsonContext): responseToken, surveyId, questionId, channel, queueName, rating, comment, capturedAt, conversationId. What changes is the opaque token's payload: it now carries the conversation claim 'cid' ({tid, svi, q, ch, cid, iat}, see _examples.tokenPayload), and the endpoint answers 401, storing, pushing and auditing nothing, for a token with no 'cid' (the v1 payload {tid, svi, q, ch}), a body whose conversationId differs from 'cid', and a body whose surveyId differs from the signed 'svi' (audit round 1, F1; _examples.rejectedSurveyMismatch). The token is signed only with Csat:WebChatTokenSecret (at least 32 bytes, no derived fallback; spec csat 'Webchat CSAT token secret'). The token is VERBATIM the responseToken of csat-webchat-context.v1.json: Web echoes the csat_context token unread. rating is an integer 1..5; comment is a string or null; capturedAt is ISO-8601 UTC. The signature is a placeholder and iat 1764780000 (2025-12-03) is past the 7-day TTL, so this token is a shape example only: a test mints its own token for _examples.tokenPayload with the host's configured secret and a current iat (host task 2.7, audit round 2, F3). Consumers: Web child (CsatPanel submit), Platform CsatResponseEndpoints.",
+  "responseToken": "v1.eyJ0aWQiOiJ0ZW4tNDIiLCJzdmkiOiJzcnYtY3NhdC12MSIsInEiOiJzdXBwb3J0LXRpZXIxIiwiY2giOiJ3ZWJjaGF0IiwiY2lkIjoiY29udi04ZjJhMWM0ZSIsImlhdCI6MTc2NDc4MDAwMH0.c2lnbmF0dXJlLXBsYWNlaG9sZGVy",
+  "surveyId": "srv-csat-v1",
+  "questionId": "csat-rating-v1",
+  "channel": "webchat",
+  "queueName": "support-tier1",
+  "rating": 5,
+  "comment": "Fast and friendly, thanks!",
+  "capturedAt": "2026-07-07T09:15:00Z",
+  "conversationId": "conv-8f2a1c4e",
+  "_examples": {
+    "tokenPayload": {
+      "tid": "ten-42",
+      "svi": "srv-csat-v1",
+      "q": "support-tier1",
+      "ch": "webchat",
+      "cid": "conv-8f2a1c4e",
+      "iat": 1764780000
+    },
+    "rejectedTokenWithoutCid": {
+      "tokenPayload": {
+        "tid": "ten-42",
+        "svi": "srv-csat-v1",
+        "q": "support-tier1",
+        "ch": "webchat",
+        "iat": 1764780000
+      },
+      "status": "rejected, no SurveyResponse"
+    },
+    "rejectedConversationMismatch": {
+      "conversationId": "conv-0000aaaa",
+      "tokenCid": "conv-8f2a1c4e",
+      "status": "rejected, no SurveyResponse"
+    },
+    "rejectedSurveyMismatch": {
+      "surveyId": "srv-csat-v2",
+      "tokenSvi": "srv-csat-v1",
+      "status": "rejected (401), no SurveyResponse, no OnCsatResponseRecorded push, no csat audit row"
+    }
+  }
+}
