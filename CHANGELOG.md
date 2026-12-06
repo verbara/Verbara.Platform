@@ -19,6 +19,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that cuts a release stays green while its images do not exist yet. Run with `--ledger` and verbara-website's
   `data/authorized-digests.json`, it also checks both digests against the release ledger. The release workflow's
   digest reminder now also asks for a pull request that moves the chart to the new release. (#468)
+- **The admin queue API reads and writes a queue's CSAT settings.** `POST /api/v1/admin/queues`,
+  `PUT /api/v1/admin/queues/{id}` and the queue reads carry an optional `csat` object (`QueueCsatConfigDto`:
+  `enabled`, `samplingRatePercent`, `preferredChannel`, `promptTemplateId`). A queue with no stored settings reads
+  `"csat": null`, and `preferredChannel` and `promptTemplateId` are written as `null` when unset. On a write, an absent
+  or null `csat` keeps the stored settings and a present one replaces them whole. The API answers 400 for a sampling
+  rate outside 0..100, a preferred channel other than `voice`, `webchat`, `email` or `sms`, and a template id that is
+  not a CSAT template of the caller's tenant. The prompt template id is stored and returned, but it does not yet choose
+  the prompt: the survey still uses the tenant's template for the channel and locale.
 
 ### Changed
 
