@@ -1,3 +1,4 @@
+using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Verbara.Platform.Api.Services;
@@ -18,9 +19,10 @@ namespace Verbara.Platform.Api.Tests.Csat;
 /// csat-reaches-the-customer task 2.3, producer to release: the voice signal the survey step pushes
 /// (<see cref="CsatConversationEndSource.PushVoiceSignalAsync"/>) reaches the Pro dev pack's REAL
 /// <see cref="CsatRunnerOrchestrator"/> in the composed Program.cs graph, which runs or releases the parked caller
-/// through the host's <see cref="ICsatVoiceSurvey"/> (here a recording double: Platform's implementation is task 2.4).
-/// Spec scenarios "No active survey releases the caller at once" (the release half) and the voice scenarios of
-/// "Survey recipient follows the effective channel" (audit round 3, F1).
+/// through the host's <see cref="ICsatVoiceSurvey"/>: a recording double, or Platform's own <see cref="CsatVoiceSurvey"/>
+/// (task 2.4) over a substitute ARI client, which proves the caller is hung up at once, before the watchdog window ends.
+/// Spec scenarios "No active survey releases the caller at once", "Sampled out" of "A caller is never held without a
+/// survey" and the voice scenarios of "Survey recipient follows the effective channel" (audit round 3, F1).
 /// </summary>
 public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatformApiFactory>
 {
@@ -43,6 +45,35 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
         Assert.Equal(CallerChannel, release.CustomerChannel);
         Assert.Equal(rig.ConversationId.Value, release.ConversationId);
         Assert.Empty(rig.Runs);
+    }
+
+    [Theory]
+    [InlineData(false, 100)] // no active survey → no-survey
+    [InlineData(true, 0)] // sampled out → not-sampled
+    public async Task PushVoiceSignalAsync_ShouldHangTheParkedCallerUpBeforeTheWatchdogWindow_WhenProReleasesIt(
+        bool activeSurvey, int samplingRatePercent)
+    {
+        using var rig = await Rig.CreateAsync(
+            _factory, preferredChannel: null, activeSurvey, email: null, samplingRatePercent, platformSurvey: true);
+        var channels = Substitute.For<Verbara.Sdk.IAriChannelsResource>();
+        var client = Substitute.For<Verbara.Sdk.IAriClient>();
+        client.Channels.Returns(channels);
+        var hungUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        channels.HangupAsync("1733400000.42", Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            hungUp.TrySetResult();
+            return ValueTask.CompletedTask;
+        });
+        var survey = rig.PlatformSurvey;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        survey.Park(client, "1733400000.42", CallerChannel);
+
+        await rig.PushAsync();
+
+        (await Task.WhenAny(hungUp.Task, Task.Delay(CsatVoiceSurvey.WatchdogWindow))).Should().BeSameAs(hungUp.Task, "Pro's release hangs the caller up before the watchdog window ends"); // fence-allow: GUARD-TIMEOUT — the watchdog window is the bound under test
+        started.Elapsed.Should().BeLessThan(CsatVoiceSurvey.WatchdogWindow);
+        await channels.DidNotReceiveWithAnyArgs().PlayAsync(default!, default!);
+        survey.IsParked(CallerChannel).Should().BeFalse();
     }
 
     [Fact]
@@ -82,6 +113,7 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
 
         private Rig(IServiceProvider sp, Conversation conversation, RecordingVoiceSurvey survey, List<CsatEmailRequest> emails)
         {
+            PlatformSurvey = sp.GetRequiredService<CsatVoiceSurvey>();
             _sp = sp;
             _conversation = conversation;
             Survey = survey;
@@ -90,6 +122,9 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
         }
 
         public RecordingVoiceSurvey Survey { get; }
+
+        /// <summary>The host's own survey (task 2.4); it is the registered seam only when the rig was built with it.</summary>
+        public CsatVoiceSurvey PlatformSurvey { get; }
 
         public List<CsatEmailRequest> Emails { get; }
 
@@ -100,7 +135,8 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
         public IReadOnlyList<CsatVoiceSurveyRelease> Releases => Survey.Releases;
 
         public static async Task<Rig> CreateAsync(
-            UnifiedPlatformApiFactory factory, string? preferredChannel, bool activeSurvey, string? email)
+            UnifiedPlatformApiFactory factory, string? preferredChannel, bool activeSurvey, string? email,
+            int samplingRatePercent = 100, bool platformSurvey = false)
         {
             var survey = new RecordingVoiceSurvey();
             var emails = new List<CsatEmailRequest>();
@@ -119,7 +155,8 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
             {
                 Replace<ILicenseGuard>(services, licenseGuard);
                 Replace<ICsatEmailDispatcher>(services, dispatcher);
-                Replace<ICsatVoiceSurvey>(services, survey);
+                if (!platformSurvey)
+                    Replace<ICsatVoiceSurvey>(services, survey);
                 // The email body is not under test: a fixed template keeps the dispatch off the template store.
                 Replace<ICsatTemplateProvider>(services, new FixedTemplateProvider());
             }));
@@ -135,7 +172,7 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
                 QueueId = queueId,
                 TenantId = tenant,
                 Name = "support-tier1-" + queueId.Value[..8],
-                Csat = new CsatConfig(Enabled: true, PreferredChannel: preferredChannel, PromptTemplateId: null, SamplingRatePercent: 100),
+                Csat = new CsatConfig(Enabled: true, PreferredChannel: preferredChannel, PromptTemplateId: null, SamplingRatePercent: samplingRatePercent),
                 CreatedAt = DateTimeOffset.UtcNow,
             }, ct);
             var surveys = sp.GetRequiredService<ISurveyStore>();

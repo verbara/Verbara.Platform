@@ -18,9 +18,9 @@ namespace Verbara.Platform.Api.Services;
 /// genuinely needs AMI and no primary server exists.
 /// </summary>
 /// <remarks>
-/// Mirrors <see cref="AmiDtmfSource"/>'s fail-closed access to the pool (both reach the primary connection via
+/// Fail-closed access to the pool: it reaches the primary connection via
 /// <see cref="VerbaraServerPool.GetServer(string)"/>, the same accessor <c>VoiceConversationBridge</c> and
-/// <c>VoiceCallControlService</c> use) — no parallel access path. Native AOT clean (no reflection): every
+/// <c>VoiceCallControlService</c> use — no parallel access path. Native AOT clean (no reflection): every
 /// member is a direct virtual dispatch onto the resolved <see cref="IAmiConnection"/>. Voice CSAT dispatch
 /// only ever fires for voice conversations, which require a live AMI connection, so deferring the failure to
 /// the dispatch call site is semantically correct: an operator running the AMI-owner pod has a primary server;

@@ -1,0 +1,11 @@
+{
+  "_comment": "Golden shape of Pro's in-process record Verbara.Sdk.Pro.CsatRunner.Domain.CsatCapture as handed to ICsatVoiceCaptureSink.SubmitAsync(CsatCapture) on the voice path (csat-reaches-the-customer, design D-voice-driver). Pro produces it in VoiceCsatChannelAdapter from a RunAsync outcome with Status 'Rated' (fixture csat-voice-survey.v1.json, runOutcomeRated); Platform's CsatVoiceCaptureSinkAdapter consumes it and runs the unchanged persist -> publish -> audit path. Not on any HTTP wire: the former POST /api/v1/csat/responses/voice and its fixture openspec/changes/archive/2026-07-14-csat-completion/fixtures/csat-voice-capture.v1.json are RETIRED by this change (spec csat REMOVED 'Voice CSAT capture wire shape'). Keys are the record's [JsonPropertyName] values VERBATIM (CsatCaptureJsonContext): rating, comment, channel, queueName, conversationId, surveyId, questionId, capturedAt. On the voice path: channel is 'voice'; comment is null (DTMF carries no text); rating is the first DTMF digit 1..5 and the adapter submits nothing for any other outcome; queueName, conversationId, surveyId and questionId are copied from the CsatVoiceSurveyRequest; capturedAt is the capture instant (DateTimeOffset, ISO-8601 UTC). There is NO responseToken and NO tenant member: the sink resolves the tenant from conversationId (IConversationStore.FindByIdAcrossTenantsAsync) and drops a capture whose conversation it cannot resolve. Consumers: Pro child (VoiceCsatChannelAdapter, DtmfCollector rating range), Platform CsatVoiceCaptureSinkAdapter.",
+  "rating": 4,
+  "comment": null,
+  "channel": "voice",
+  "queueName": "support-tier1",
+  "conversationId": "conv-8f2a1c4e",
+  "surveyId": "srv-csat-v1",
+  "questionId": "csat-rating-v1",
+  "capturedAt": "2026-12-03T15:04:05Z"
+}

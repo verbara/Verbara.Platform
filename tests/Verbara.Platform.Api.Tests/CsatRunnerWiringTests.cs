@@ -10,7 +10,6 @@ using Verbara.Platform.Queues;
 using Verbara.Platform.Surveys;
 using Verbara.Sdk;
 using Verbara.Sdk.Live.Server;
-using Verbara.Sdk.Pro.CsatRunner.Adapters.Voice;
 using Verbara.Sdk.Pro.CsatRunner.Contracts;
 using Verbara.Sdk.Pro.CsatRunner.Engine;
 using Verbara.Sdk.Pro.Licensing;
@@ -64,10 +63,13 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
 
         // The voice-specific host seams the voice adapter/TtsPromptCache depend on.
         Assert.NotNull(sp.GetRequiredService<ICsatVoiceCaptureSink>());
-        // IDtmfSource is [Obsolete] since Pro 2.35.0-pro; csat-reaches-the-customer task 2.4 removes it and this line.
-#pragma warning disable CS0618
-        Assert.NotNull(sp.GetRequiredService<IDtmfSource>());
-#pragma warning restore CS0618
+        // csat-reaches-the-customer task 2.4: the voice survey seam is Platform's ARI driver, one instance.
+        Assert.Same(sp.GetRequiredService<CsatVoiceSurvey>(), sp.GetRequiredService<ICsatVoiceSurvey>());
+        // Pro's [Obsolete] DtmfCollector needs the IDtmfSource Platform no longer supplies: its descriptor is dropped, so
+        // ValidateOnBuild (Development) has nothing unresolvable. Looked up by name: the type is [Obsolete].
+        var dtmfCollector = typeof(ICsatVoiceSurvey).Assembly.GetType(
+            "Verbara.Sdk.Pro.CsatRunner.Adapters.Voice.DtmfCollector", throwOnError: true)!;
+        Assert.False(sp.GetRequiredService<IServiceProviderIsService>().IsService(dtmfCollector));
         Assert.NotNull(sp.GetRequiredService<IAmiConnection>());
     }
 

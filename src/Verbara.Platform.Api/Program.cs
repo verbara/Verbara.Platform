@@ -594,26 +594,21 @@ builder.Services.AddHostedService(sp =>
 
 // 5b.6 — voice CSAT seams (csat-completion, Platform/ADR-0020). AddProCsatRunner now wires the Pro
 // voice adapter unconditionally, so its host-supplied seams MUST resolve: the capture sink (lands the
-// collected DTMF rating on the Surveys capture path), the DTMF source (adapts the AMI DTMFEnd stream),
+// collected DTMF rating on the Surveys capture path), the voice survey (ARI on the parked caller),
 // the AMI connection (the primary server's connection), and a SpeechSynthesizer (the TtsPromptCache TTS
 // seam — a real provider when configured, else the offline SilenceSpeechSynthesizer). These are
 // registered BEFORE AddProCsatRunner so the voice adapter + TtsPromptCache construct.
 builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatVoiceCaptureSink,
     Verbara.Platform.Api.Services.CsatVoiceCaptureSinkAdapter>();
-// IDtmfSource is [Obsolete] since Pro 2.35.0-pro (ICsatVoiceSurvey replaces it). It stays registered because Pro's
-// AddProCsatRunner still registers the obsolete DtmfCollector, which needs it. csat-reaches-the-customer task 2.4
-// removes AmiDtmfSource and this registration; task 2.10 checks that no CS0618 suppression is left.
-#pragma warning disable CS0618
-builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Adapters.Voice.IDtmfSource,
-    Verbara.Platform.Api.Services.AmiDtmfSource>();
-#pragma warning restore CS0618
+// ICsatVoiceSurvey (csat-reaches-the-customer task 2.4): drives the caller the csat Stasis arm parked, over ARI.
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.CsatVoiceSurvey>().AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatVoiceSurvey>(sp => sp.GetRequiredService<Verbara.Platform.Api.Services.CsatVoiceSurvey>());
 // IAmiConnection: the voice adapter AMI-BlindTransfers the caller leg via the primary server's
 // connection. Deferred to first USE (DeferredPrimaryAmiConnection), NOT resolved at boot: the
 // CsatRunnerOrchestrator constructs the voice adapter (and thus resolves this) during Host.StartAsync,
 // so a throwing factory here crashed every headless / no-telephony boot (CI OpenAPI-export capture,
 // minimal deploys). The wrapper looks up GetServer("primary") on each member access and throws the
 // descriptive InvalidOperationException only when a dispatch genuinely needs AMI and none is configured
-// — fail-at-use, mirroring AmiDtmfSource's fail-closed pool access. The adapter only runs on the
+// — fail-at-use. The adapter only runs on the
 // AMI-owner pod with a live primary server, so deferring the failure is semantically correct.
 builder.Services.TryAddSingleton<Verbara.Sdk.IAmiConnection>(sp =>
     new Verbara.Platform.Api.Services.DeferredPrimaryAmiConnection(
@@ -641,6 +636,9 @@ Verbara.Sdk.Pro.CsatRunner.DependencyInjection.CsatRunnerServiceCollectionExtens
         })
         .WithVoice(voice => voice.SurveyIvrContext = "survey-ivr")
         .WithWebChat(web => web.SystemMessageType = "csat_requested"));
+// Pro still registers its [Obsolete] DtmfCollector, whose IDtmfSource Platform no longer supplies (task 2.4): nothing
+// resolves it, and its descriptor would fail ValidateOnBuild in Development. Matched by name: the type is [Obsolete].
+foreach (var d in builder.Services.Where(d => d.ServiceType.FullName == "Verbara.Sdk.Pro.CsatRunner.Adapters.Voice.DtmfCollector").ToList()) builder.Services.Remove(d);
 
 builder.Services.AddHostedService(sp =>
     sp.GetRequiredService<Verbara.Platform.Api.Services.Reports.ReportSchedulerService>());

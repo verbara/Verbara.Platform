@@ -21,7 +21,7 @@ internal sealed record CsatVoiceEntryRequest(string TenantId, string LinkedId, s
 /// <summary>What the <c>csat</c> handler does with the caller's channel.</summary>
 internal enum CsatVoiceEntryDecision
 {
-    /// <summary>The end signal was pushed: the caller stays parked until Pro runs or releases the survey.</summary>
+    /// <summary>The end signal was pushed: the caller stays parked until Pro runs or releases the survey, or <see cref="CsatVoiceSurvey"/>'s watchdog hangs it up.</summary>
     Surveyed,
 
     /// <summary>

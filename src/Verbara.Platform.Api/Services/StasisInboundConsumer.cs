@@ -140,6 +140,11 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
     // voice AMI side (no bridge): a caller entering Stasis(verbara,csat,…) is then hung up.
     private readonly ICsatVoiceEntry? _csatEntry;
 
+    // Platform's ICsatVoiceSurvey (csat-reaches-the-customer task 2.4): the csat arm parks each caller there before the
+    // end signal is pushed, and every ARI event reaches it so a running survey sees the digits, the prompt's end and the
+    // caller's hangup. Null in hosts that compose no survey: a surveyed caller then waits for TIMEOUT(absolute).
+    private readonly CsatVoiceSurvey? _csatSurvey;
+
     // Guards the connection states, _current and the replacement schedule: the observer (Sdk pump
     // thread) and EvaluateLeadershipAsync (timer thread) both move them.
     private readonly Lock _gate = new();
@@ -164,9 +169,11 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
         TimeProvider? timeProvider = null,
         IMeterFactory? meterFactory = null,
         CampaignStoreBase? campaigns = null,
-        ICsatVoiceEntry? csatEntry = null)
+        ICsatVoiceEntry? csatEntry = null,
+        CsatVoiceSurvey? csatSurvey = null)
     {
         _factory = factory;
+        _csatSurvey = csatSurvey;
         _campaigns = campaigns;
         _csatEntry = csatEntry;
         _leader = leader;
@@ -510,8 +517,8 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
     /// The survey step of a marked call (csat-reaches-the-customer, design D-voice-moment): the caller stayed up after
     /// the agent left and entered <c>Stasis(verbara,csat,${CHANNEL(linkedid)})</c>. The tenant comes from the channel's
     /// <c>TENANT_ID</c> and the call from the second Stasis argument, its linked id; <see cref="ICsatVoiceEntry"/> finds
-    /// the conversation, waits on the agent leg's verdict, runs the wrap-up and decides. A surveyed caller stays parked
-    /// until Pro runs or releases the survey; an abnormal agent death leaves Stasis by ARI <c>continue</c> with no
+    /// the conversation, waits on the agent leg's verdict, runs the wrap-up and decides. A surveyed caller stays parked in
+    /// <see cref="CsatVoiceSurvey"/> until Pro runs or releases the survey or its watchdog hangs it up; an abnormal agent death leaves Stasis by ARI <c>continue</c> with no
     /// arguments, so the dialplan's bare <c>Hangup()</c> ends the call with the cause the channel carries (cell 0.2b rung
     /// (g), <c>PLT-CSAT-09</c>; never an ARI hangup, which would overwrite it with 16); every other outcome is an ARI
     /// hangup with no reason. A failed request (the channel is gone) is logged and ignored. Never throws.
@@ -544,17 +551,22 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
                 return;
             }
 
-            var decision = await _csatEntry.EnterAsync(
-                new CsatVoiceEntryRequest(tenant, linkedId, evt.Channel?.Name ?? string.Empty), ct);
+            // Parked before the entry: the entry pushes the end signal, and Pro may run or release the survey before it
+            // returns. Parking also starts the watchdog (task 2.4).
+            var channelName = evt.Channel?.Name ?? string.Empty;
+            _csatSurvey?.Park(client, channelId, channelName);
+            var decision = await _csatEntry.EnterAsync(new CsatVoiceEntryRequest(tenant, linkedId, channelName), ct);
             switch (decision)
             {
                 case CsatVoiceEntryDecision.Surveyed:
                     return;
                 case CsatVoiceEntryDecision.ContinueWithAgentCause:
-                    await SafeContinueAsync(client, channelId, ct);
+                    if (_csatSurvey?.Unpark(channelName) ?? true)
+                        await SafeContinueAsync(client, channelId, ct);
                     return;
                 default:
-                    await SafeHangupAsync(client, channelId, ct);
+                    if (_csatSurvey?.Unpark(channelName) ?? true)
+                        await SafeHangupAsync(client, channelId, ct);
                     return;
             }
         }
@@ -565,7 +577,8 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             LogCsatHandleError(channelId, ex.Message);
-            await SafeHangupAsync(client, channelId, ct);
+            if (_csatSurvey?.Unpark(evt.Channel?.Name ?? string.Empty) ?? true)
+                await SafeHangupAsync(client, channelId, ct);
         }
     }
 
@@ -695,6 +708,9 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
             OnReplaced(connection, value);
             return;
         }
+
+        // The channel events of a caller in the CSAT survey step (digits, the prompt's end, the caller's hangup).
+        _csatSurvey?.OnAriEvent(value);
 
         // Every phase shares the per-record dispatch (ADR-0044 design D4): the campaign phase (design D11) and the
         // survey step (csat-reaches-the-customer) run on the client of the connection their StasisStart arrived on,
