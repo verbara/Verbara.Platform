@@ -83,9 +83,46 @@ public sealed class DialerAnsweredDialplanTests
     {
         var lines = Extension(ContextLines(path, "stasis-queue"), "s");
 
+        // csat-reaches-the-customer task 2.2 (design D-voice-moment): Queue runs with the mark's options (empty on an
+        // unmarked call, so the shipped behaviour holds); a marked caller who continues after the agent leaves gets an
+        // absolute bound and enters Stasis(verbara,csat,<linked id>), then a bare Hangup() with no cause argument (the
+        // abnormal verdict's ARI continue lands there, cell 0.2b rung (g), PLT-CSAT-09); everything else hangs up.
         lines.Should().Equal(
-            ["exten => s,1,Queue(${QUEUE_NAME})", "same => n,Hangup()"],
+            [
+                "exten => s,1,Queue(${QUEUE_NAME},${CSAT_QOPTS})",
+                "same => n,GotoIf($[\"${QUEUESTATUS}\" = \"CONTINUE\" & \"${CSAT_OFFER}\" = \"1\"]?csat)",
+                "same => n,Hangup()",
+                "same => n(csat),Set(TIMEOUT(absolute)=60)",
+                "same => n,Stasis(verbara,csat,${CHANNEL(linkedid)})",
+                "same => n,Hangup()",
+            ],
             "{0} must carry the context StasisInboundConsumer continues the answered leg into", path);
+    }
+
+    [Theory]
+    [InlineData(ShippedPath)]
+    [InlineData(DemoPath)]
+    public void ExtensionsConf_ShouldNotCarryTheSurveyIvrContext_WhenShipped(string path)
+    {
+        var text = File.ReadAllLines(Path.Join([RepoRoot(), .. path.Split('/')]))
+            .Select(raw => raw.Split(';', 2)[0].Trim());
+
+        text.Should().NotContain("[survey-ivr]",
+            "the voice survey enters from [stasis-queue] by Stasis(verbara,csat,...); the old redirect target is deleted");
+    }
+
+    [Theory]
+    [InlineData(ShippedPath)]
+    [InlineData(DemoPath)]
+    public void ExtensionsConf_ShouldStateTheCsatContractInAComment_WhenShipped(string path)
+    {
+        var comments = string.Join('\n', File.ReadAllLines(Path.Join([RepoRoot(), .. path.Split('/')]))
+            .Where(raw => raw.TrimStart().StartsWith(';')));
+
+        comments.Should().Contain("CSAT_OFFER").And.Contain("CSAT_QOPTS")
+            .And.Contain("linked id", "the third Stasis argument is the caller's linked id (audit round 1, F3)")
+            .And.Contain("no conversation id variable")
+            .And.Contain("bare Hangup()", "the abnormal path depends on the cause-less Hangup() after Stasis");
     }
 
     [Theory]

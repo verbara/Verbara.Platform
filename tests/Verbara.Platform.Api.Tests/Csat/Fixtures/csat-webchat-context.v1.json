@@ -1,0 +1,26 @@
+{
+  "_comment": "Golden shape of the 'csat_context' frame Platform sends on the visitor's WebSocket in answer to a 'csat_context_request' frame (csat-reaches-the-customer, design D-webchat, spec csat 'Webchat CSAT context reaches the visitor over its socket'). The six fields of 'context' are VERBATIM the existing Web CsatConfig / CsatEmbedContext (src/webchat/sdk/api.ts, src/webchat/embed/chat-widget.tsx) that CsatPanel echoes into POST /api/v1/csat/responses/webchat (fixture csat-response-capture.v2.json of this change, which carries this same token); the object is unchanged. 'context' is the newest pending solicitation recorded for the session's own address (the webchat-<32 hex> CustomerAddress the conversation records as _webchatSessionAddress), whatever the session's current conversation: a visitor message after the close opens a new conversation and re-points the session, and the context still names the closed one (audit round 2, F2). Pending = token unexpired and no webchat rating stored for its key. So context.conversationId may differ from the session's current conversation. 'context' is null when the session has no pending solicitation (example 'none'). responseToken is opaque to Web and minted by Platform under the CsatWebChatTokenVerifier scheme: 'v1.' + base64url(JSON {tid, svi, q, ch, cid, iat}) + '.' + base64url(HMAC-SHA256), channel 'webchat', same 7-day TTL, signed only with Csat:WebChatTokenSecret (at least 32 bytes, read at first use; no key derived from any other value). With the secret unset Platform mints nothing and every request answers the 'none' example (spec csat 'Webchat CSAT token secret'). 'cid' is new (design D-one-rating): the conversation id; the capture refuses a token without it and a body whose conversationId differs. The token never appears in a csat_requested hint or a stored message. The signature below is a placeholder and the iat is past the TTL: tests mint their own token (host task 2.7).",
+  "type": "csat_context",
+  "context": {
+    "responseToken": "v1.eyJ0aWQiOiJ0ZW4tNDIiLCJzdmkiOiJzcnYtY3NhdC12MSIsInEiOiJzdXBwb3J0LXRpZXIxIiwiY2giOiJ3ZWJjaGF0IiwiY2lkIjoiY29udi04ZjJhMWM0ZSIsImlhdCI6MTc2NDc4MDAwMH0.c2lnbmF0dXJlLXBsYWNlaG9sZGVy",
+    "surveyId": "srv-csat-v1",
+    "questionId": "csat-rating-v1",
+    "channel": "webchat",
+    "queueName": "support-tier1",
+    "conversationId": "conv-8f2a1c4e"
+  },
+  "_examples": {
+    "none": {
+      "type": "csat_context",
+      "context": null
+    },
+    "tokenPayload": {
+      "tid": "ten-42",
+      "svi": "srv-csat-v1",
+      "q": "support-tier1",
+      "ch": "webchat",
+      "cid": "conv-8f2a1c4e",
+      "iat": 1764780000
+    }
+  }
+}

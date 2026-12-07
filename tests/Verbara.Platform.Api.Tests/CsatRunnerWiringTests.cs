@@ -10,7 +10,6 @@ using Verbara.Platform.Queues;
 using Verbara.Platform.Surveys;
 using Verbara.Sdk;
 using Verbara.Sdk.Live.Server;
-using Verbara.Sdk.Pro.CsatRunner.Adapters.Voice;
 using Verbara.Sdk.Pro.CsatRunner.Contracts;
 using Verbara.Sdk.Pro.CsatRunner.Engine;
 using Verbara.Sdk.Pro.Licensing;
@@ -62,9 +61,15 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
         Assert.Contains(adapters, a => a.Channel == "sms");
         Assert.Contains(adapters, a => a.Channel == "voice");
 
-        // The voice-specific host seams the voice adapter/TtsPromptCache depend on.
+        // The voice-specific host seams the voice adapter depends on.
         Assert.NotNull(sp.GetRequiredService<ICsatVoiceCaptureSink>());
-        Assert.NotNull(sp.GetRequiredService<IDtmfSource>());
+        // csat-reaches-the-customer task 2.4: the voice survey seam is Platform's ARI driver, one instance.
+        Assert.Same(sp.GetRequiredService<CsatVoiceSurvey>(), sp.GetRequiredService<ICsatVoiceSurvey>());
+        // Pro's [Obsolete] DtmfCollector needs the IDtmfSource Platform no longer supplies: its descriptor is dropped, so
+        // ValidateOnBuild (Development) has nothing unresolvable. Looked up by name: the type is [Obsolete].
+        var dtmfCollector = typeof(ICsatVoiceSurvey).Assembly.GetType(
+            "Verbara.Sdk.Pro.CsatRunner.Adapters.Voice.DtmfCollector", throwOnError: true)!;
+        Assert.False(sp.GetRequiredService<IServiceProviderIsService>().IsService(dtmfCollector));
         Assert.NotNull(sp.GetRequiredService<IAmiConnection>());
     }
 
@@ -114,7 +119,7 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
     // ─── End-to-end: signal → orchestrator → adapter → Platform service ──────────
 
     [Fact]
-    public async Task ConversationEndSignal_ShouldRouteToWebchatAdapter_AndCallConversationService()
+    public async Task ConversationEndSignal_ShouldRouteToWebchatAdapter_AndRecordTheSolicitationWithoutAMessage()
     {
         var conversationService = Substitute.For<IConversationService>();
         conversationService
@@ -132,8 +137,10 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
         licenseGuard.CanExecuteAsync(Arg.Any<LicenseFeature>(), Arg.Any<CancellationToken>())
             .Returns(new LicenseGuardResult(true, null));
 
-        var factory = _factory.WithWebHostBuilder(builder =>
-            builder.ConfigureServices(services =>
+        var factory = _factory.WithWebHostBuilder(builder => builder
+            // Webchat CSAT is offered only with the webchat survey token secret configured (32+ bytes).
+            .UseSetting("Csat:WebChatTokenSecret", "csat-webchat-secret-0123456789abcdef")
+            .ConfigureServices(services =>
             {
                 foreach (var d in services.Where(d => d.ServiceType == typeof(IConversationService)).ToList())
                     services.Remove(d);
@@ -181,7 +188,8 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
             CreatedAt = DateTimeOffset.UtcNow,
         }, ct);
 
-        await sp.GetRequiredService<IConversationStore>().SaveAsync(new Conversation
+        const string sessionAddress = "webchat-5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+        var conversation = new Conversation
         {
             ConversationId = conversationId,
             TenantId = tenant,
@@ -190,7 +198,10 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
             State = ConversationState.Closed,
             Owner = ConversationOwner.ForQueue(queueId),
             CreatedAt = DateTimeOffset.UtcNow,
-        }, ct);
+        };
+        conversation.SetMetadata(WebChatConversationMetadata.SessionAddressKey, sessionAddress);
+        await sp.GetRequiredService<IConversationStore>().SaveAsync(conversation, ct);
+        var solicitations = sp.GetRequiredService<ICsatWebChatSolicitationStore>();
 
         // Subscribe the orchestrator to the end-source (production does this in its hosted
         // ExecuteAsync; hosted services are stubbed out in the test host, so start it explicitly).
@@ -210,22 +221,19 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
                     nameof(ConversationState.WrapUp), nameof(ConversationState.Closed)),
                 ct);
 
-            // Routing is fire-and-forget inside the orchestrator; poll for the seam call.
-            var called = await WaitUntilAsync(
-                () => conversationService.ReceivedCalls().Any(),
+            // Routing is fire-and-forget inside the orchestrator; poll for the recorded solicitation.
+            CsatWebChatSolicitation? recorded = null;
+            var found = await WaitUntilAsync(
+                () => (recorded = solicitations.FindPendingAsync(tenant, sessionAddress, DateTimeOffset.UtcNow, ct)
+                    .GetAwaiter().GetResult()) is not null,
                 TimeSpan.FromSeconds(10));
-            Assert.True(called, "expected the webchat adapter to call IConversationService.SendMessageAsync");
+            Assert.True(found, "expected the webchat adapter to record a solicitation for the conversation's session");
+            Assert.Equal(conversationId.Value, recorded!.ConversationId);
+            Assert.Equal("srv-wiring-e2e", recorded.SurveyId);
+            Assert.Equal("wiring-e2e-queue", recorded.QueueName);
 
-            await conversationService.Received(1).SendMessageAsync(
-                Arg.Is<EntityId>(id => id.Value == conversationId.Value),
-                Arg.Is<TenantId>(t => t.Value == UnifiedPlatformApiFactory.TestTenantId),
-                Arg.Is<MessageEnvelope>(e => e != null &&
-                    e.Blocks.Count == 1 &&
-                    e.Blocks[0] is TextBlock &&
-                    ((TextBlock)e.Blocks[0]).Text == "csat_requested"),
-                Arg.Any<EntityId>(),
-                ConversationOwnerKind.System,
-                Arg.Any<CancellationToken>());
+            // Design D-webchat: Platform sends no conversation message (the token never reaches a transcript).
+            Assert.Empty(conversationService.ReceivedCalls());
         }
         finally
         {

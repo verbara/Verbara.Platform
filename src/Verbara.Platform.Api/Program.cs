@@ -411,7 +411,7 @@ builder.Services.AddVerbaraOpenTelemetry(b => b
     // ADR-0026 Phase B — realtime.reconciliation.* (queue_memberships → Asterisk Realtime drift).
     .AddMeter(Verbara.Platform.Api.Services.RealtimeReconciliationService.MeterName)
     .AddMeter(Verbara.Platform.Api.Services.RecoveryCodeFamilyMetrics.MeterName) // mfa.recovery_codes.{users,redeemed}
-    .AddMeter(Verbara.Platform.Api.Services.StasisInboundConsumer.MeterName) // voice.stasis.app_replaced (ADR-0044)
+    .AddMeter(Verbara.Platform.Api.Services.StasisInboundConsumer.MeterName).AddMeter(Verbara.Platform.Api.Services.VoiceConversationBridge.MeterName) // voice.stasis.app_replaced (ADR-0044); csat.voice.agent_cause_wait_expired
     .AddMeter(Verbara.Platform.Api.Services.AgentAssist.AgentAssistCallClaimMetrics.MeterName) // platform.agentassist.* (call claim, toggle, recognizer, held events)
     .AddMeter(Verbara.Platform.Api.Services.DialerDispositionMetrics.MeterName).AddMeter(Verbara.Platform.Api.Services.ConversationCloseMetrics.MeterName).AddMeter(Verbara.Platform.Routing.Inbound.RoutingMetrics.MeterName) // dialer.disposition_dispatch.* (D16); conversations.system_closed (inactivity close D13); routing.last_agent (last-agent routing D8)
     .AddDigitalChannelMeters() // channels.delivery_status.unknown_id, whatsapp.webhook.rejected
@@ -507,32 +507,15 @@ builder.Services.AddSingleton<IReportDataBuilder, Verbara.Platform.Api.Services.
 builder.Services.AddSingleton<IReportDataBuilder, Verbara.Platform.Api.Services.Reports.ConversationSummaryReportBuilder>();
 builder.Services.AddSingleton<Verbara.Platform.Api.Services.Reports.ReportDataBuilderRegistry>();
 builder.Services.AddSingleton<Verbara.Platform.Api.Services.Reports.ReportSchedulerService>();
-// CSAT webchat capture token verifier (csat-runner Phase B). Verifies the Platform-minted,
-// session-signed v1.{payload}.{sig} responseToken. Secret is operator-supplied via
-// Csat:WebChatTokenSecret; when unset a stable per-deployment key is derived so the
-// verifier still rejects tampered/expired tokens (the minter ships with the WebChat embed).
-builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatTokenVerifier>(_ =>
-{
-    var configured = builder.Configuration["Csat:WebChatTokenSecret"];
-    var secret = !string.IsNullOrEmpty(configured)
-        ? System.Text.Encoding.UTF8.GetBytes(configured)
-        : System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes("verbara.csat.webchat.token:" + (licensePath ?? "default")));
-    return new Verbara.Platform.Api.Services.HmacCsatWebChatTokenVerifier(secret);
-});
-// CSAT voice-leg capture token verifier (csat-completion, Platform/ADR-0020). Verifies the
-// Platform-minted v1.{payload}.{sig} responseToken the survey-IVR leg submits with its DTMF rating.
-// Mirrors the webchat token pattern; the secret is shared (Csat:WebChatTokenSecret) so a single CSAT
-// signing key covers both channels, with the same stable per-deployment fallback.
-builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatVoiceTokenVerifier>(_ =>
-{
-    var configured = builder.Configuration["Csat:WebChatTokenSecret"];
-    var secret = !string.IsNullOrEmpty(configured)
-        ? System.Text.Encoding.UTF8.GetBytes(configured)
-        : System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes("verbara.csat.webchat.token:" + (licensePath ?? "default")));
-    return new Verbara.Platform.Api.Services.HmacCsatVoiceTokenVerifier(secret);
-});
+// CSAT webchat survey tokens (csat-reaches-the-customer, design D-token-secret). Signed and checked only with
+// Csat:WebChatTokenSecret (32+ bytes, shared by every replica), read at first use, never at host start: while it is
+// unset or short the Api still starts, mints nothing, refuses every webchat capture and logs one warning.
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.CsatWebChatTokenSecret>();
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.DeferredCsatWebChatTokens>();
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatTokenVerifier>(
+    sp => sp.GetRequiredService<Verbara.Platform.Api.Services.DeferredCsatWebChatTokens>());
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatTokenSigner>(
+    sp => sp.GetRequiredService<Verbara.Platform.Api.Services.DeferredCsatWebChatTokens>());
 // CSAT template provider (csat-runner Phase E). Platform's in-process implementation of
 // Pro's Verbara.Sdk.Pro.CsatRunner.ICsatTemplateProvider contract — Pro's channel adapters
 // resolve locale-templated prompts via DI (NOT an API call; Platform/ADR-0020 boundary).
@@ -550,7 +533,15 @@ builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatTemplate
 // Pro ILicenseGuard (no composition-time gate needed). The 5 seams (4 here + the
 // ICsatTemplateProvider above) MUST all resolve or the orchestrator fails to construct.
 
-// 5b.1 — webchat: bridges to IConversationService.SendMessageAsync (csat_requested system message).
+// 5b.1 — webchat (csat-reaches-the-customer, design D-webchat): records the solicitation (no conversation message) in
+// the shared database when Postgres is configured, in process otherwise, and the visitor's socket reads it back.
+// The choice follows the core connection string (sharedCoreDataSource), not whether any NpgsqlDataSource is registered.
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICsatWebChatSolicitationStore>(sp =>
+    sharedCoreDataSource is { } csatDataSource
+        ? new Verbara.Platform.Api.Services.PostgresCsatWebChatSolicitationStore(csatDataSource, sp.GetService<TimeProvider>())
+        : new Verbara.Platform.Api.Services.InMemoryCsatWebChatSolicitationStore(
+            sp.GetRequiredService<Verbara.Platform.Surveys.ISurveyResponseStore>()));
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.CsatWebChatContextReader>();
 builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatConversationSignal,
     Verbara.Platform.Api.Services.CsatConversationSignalAdapter>();
 
@@ -594,21 +585,22 @@ builder.Services.AddHostedService(sp =>
 
 // 5b.6 — voice CSAT seams (csat-completion, Platform/ADR-0020). AddProCsatRunner now wires the Pro
 // voice adapter unconditionally, so its host-supplied seams MUST resolve: the capture sink (lands the
-// collected DTMF rating on the Surveys capture path), the DTMF source (adapts the AMI DTMFEnd stream),
-// the AMI connection (the primary server's connection), and a SpeechSynthesizer (the TtsPromptCache TTS
-// seam — a real provider when configured, else the offline SilenceSpeechSynthesizer). These are
-// registered BEFORE AddProCsatRunner so the voice adapter + TtsPromptCache construct.
+// collected DTMF rating on the Surveys capture path), the voice survey (ARI on the parked caller),
+// the AMI connection (the primary server's connection), and a SpeechSynthesizer (the admin voice preview's TTS
+// seam — a real provider when configured, else the offline SilenceSpeechSynthesizer; Pro's [Obsolete] TtsPromptCache,
+// still registered by AddProCsatRunner and used by nothing here, also needs it to construct). These are
+// registered BEFORE AddProCsatRunner so the voice adapter constructs.
 builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatVoiceCaptureSink,
     Verbara.Platform.Api.Services.CsatVoiceCaptureSinkAdapter>();
-builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Adapters.Voice.IDtmfSource,
-    Verbara.Platform.Api.Services.AmiDtmfSource>();
+// ICsatVoiceSurvey (csat-reaches-the-customer task 2.4): drives the caller the csat Stasis arm parked, over ARI.
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.CsatVoiceSurvey>().AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatVoiceSurvey>(sp => sp.GetRequiredService<Verbara.Platform.Api.Services.CsatVoiceSurvey>());
 // IAmiConnection: the voice adapter AMI-BlindTransfers the caller leg via the primary server's
 // connection. Deferred to first USE (DeferredPrimaryAmiConnection), NOT resolved at boot: the
 // CsatRunnerOrchestrator constructs the voice adapter (and thus resolves this) during Host.StartAsync,
 // so a throwing factory here crashed every headless / no-telephony boot (CI OpenAPI-export capture,
 // minimal deploys). The wrapper looks up GetServer("primary") on each member access and throws the
 // descriptive InvalidOperationException only when a dispatch genuinely needs AMI and none is configured
-// — fail-at-use, mirroring AmiDtmfSource's fail-closed pool access. The adapter only runs on the
+// — fail-at-use. The adapter only runs on the
 // AMI-owner pod with a live primary server, so deferring the failure is semantically correct.
 builder.Services.TryAddSingleton<Verbara.Sdk.IAmiConnection>(sp =>
     new Verbara.Platform.Api.Services.DeferredPrimaryAmiConnection(
@@ -621,8 +613,8 @@ builder.Services.TryAddSingleton<Verbara.Sdk.VoiceAi.SpeechSynthesizer,
 
 // 5b.5 — host Pro's CSAT engine. WithEmail configures the tokenized Reply-To (domain + HMAC
 // signing secret shared with the Phase-C inbound reply parser); WithWebChat pins the
-// csat_requested system-message type; WithVoice pins the shared survey-IVR dialplan context/exten
-// (matching Platform's [survey-ivr] context + VoiceCallControlService.SurveyIvr handoff). The
+// csat_requested system-message type. No WithVoice: Pro reads none of CsatVoiceOptions since 2.35.0-pro, because
+// the voice adapter surveys the caller through Platform's ICsatVoiceSurvey (registered above). The
 // orchestrator + 4 channel adapters + hosted service register here.
 Verbara.Sdk.Pro.CsatRunner.DependencyInjection.CsatRunnerServiceCollectionExtensions.AddProCsatRunner(
     builder.Services,
@@ -634,8 +626,10 @@ Verbara.Sdk.Pro.CsatRunner.DependencyInjection.CsatRunnerServiceCollectionExtens
                 ?? builder.Configuration["Csat:WebChatTokenSecret"]
                 ?? "verbara.csat.email.reply-token." + (licensePath ?? "default");
         })
-        .WithVoice(voice => voice.SurveyIvrContext = "survey-ivr")
         .WithWebChat(web => web.SystemMessageType = "csat_requested"));
+// Pro still registers its [Obsolete] DtmfCollector, whose IDtmfSource Platform no longer supplies (task 2.4): nothing
+// resolves it, and its descriptor would fail ValidateOnBuild in Development. Matched by name: the type is [Obsolete].
+foreach (var d in builder.Services.Where(d => d.ServiceType.FullName == "Verbara.Sdk.Pro.CsatRunner.Adapters.Voice.DtmfCollector").ToList()) builder.Services.Remove(d);
 
 builder.Services.AddHostedService(sp =>
     sp.GetRequiredService<Verbara.Platform.Api.Services.Reports.ReportSchedulerService>());
@@ -1070,7 +1064,8 @@ if (!string.IsNullOrEmpty(clusterConn))
             builder.Services.AddHostedService<Verbara.Platform.Api.Services.StasisInboundConsumer>();
         if (voiceAmiEnabled)
         {
-            builder.Services.AddHostedService<Verbara.Platform.Api.Services.VoiceConversationBridge>();
+            // One bridge instance, hosted and asked by the csat Stasis arm (ICsatVoiceEntry) to wrap a marked call up.
+            builder.Services.AddSingleton<Verbara.Platform.Api.Services.VoiceConversationBridge>().AddHostedService(sp => sp.GetRequiredService<Verbara.Platform.Api.Services.VoiceConversationBridge>()).AddSingleton<Verbara.Platform.Api.Services.ICsatVoiceEntry, Verbara.Platform.Api.Services.CsatVoiceEntry>();
             // Blind transfer (3B.2c queue/agent; 3B.2d external) — leader-gated AMI Redirect; request-driven.
             // External transfer, click-to-dial, the callback rescue and the phone listen share one trunk
             // resolution (outbound-calls-reach-the-trunk): the tenant's route trunk, else DefaultTrunk by name.

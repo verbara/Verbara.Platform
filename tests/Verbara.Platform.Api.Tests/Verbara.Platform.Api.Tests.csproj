@@ -79,6 +79,9 @@
     <!-- call-records-are-written-once: the CDR list and detail wire shapes the console reads (full, sparse, empty and
          partial), copied verbatim from the change's cross-repo contract fixtures. -->
     <None Include="CallRecords/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- csat-reaches-the-customer: the queue CSAT settings wire shape (QueueDto.csat, QueueCsatConfigDto), copied
+         verbatim from the change's cross-repo contract fixtures. -->
+    <None Include="Csat/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

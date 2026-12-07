@@ -8,8 +8,9 @@ namespace Verbara.Platform.Storage.Postgres.Tests.Stores;
 /// <summary>
 /// csat-one-rating-per-dispatch (#697): an email or SMS survey dispatch yields at most one stored rating. The first
 /// capture of a (tenant, survey, conversation, channel) is kept; a later or concurrent capture of the same dispatch
-/// stores nothing and <see cref="PostgresSurveyResponseStore.SaveAsync"/> reports it. Webchat and voice captures are
-/// not keyed. Migration 035 keeps the first rating of a dispatch that already holds several and runs again unchanged.
+/// stores nothing and <see cref="PostgresSurveyResponseStore.SaveAsync"/> reports it. Migration 035 keeps the first
+/// rating of a dispatch that already holds several and runs again unchanged; it leaves webchat and voice alone, which
+/// migration 037 keys the same way (csat-reaches-the-customer task 2.7, <see cref="PostgresSurveyResponseOneRatingTests"/>).
 /// Live-DB (Testcontainers), every real migration applied.
 /// </summary>
 [Trait("Category", "Integration")]
@@ -142,21 +143,6 @@ public sealed class SurveyResponseOnePerDispatchTests : IClassFixture<Conversati
         (await RowsAsync(store, tenant, "conv-d")).Should().HaveCount(3);
         (await RowsAsync(store, tenant, "conv-e")).Should().ContainSingle();
         (await RowsAsync(store, other, "conv-d")).Should().ContainSingle();
-    }
-
-    [Theory]
-    [InlineData("webchat")]
-    [InlineData("voice")]
-    public async Task SaveAsync_ShouldLeaveTokenChannelsUnkeyed_WhenTheSameConversationIsCapturedTwice(string channel)
-    {
-        // Webchat and voice captures carry no dispatch: this change keys only email and SMS (design D4).
-        var store = new PostgresSurveyResponseStore(await _fixture.CreateDatabaseAsync());
-        var tenant = new TenantId("t-697");
-
-        (await store.SaveAsync(Capture(tenant, "srv-1", "conv-w", channel, 5, T0), CancellationToken.None)).Should().BeTrue();
-        (await store.SaveAsync(Capture(tenant, "srv-1", "conv-w", channel, 3, T0.AddMinutes(1)), CancellationToken.None)).Should().BeTrue();
-
-        (await RowsAsync(store, tenant, "conv-w")).Should().HaveCount(2);
     }
 
     [Fact]

@@ -70,6 +70,13 @@ api:
     audience: r55-staging
     keySecret: jwt-signing-key
     keyField: key
+  csat:
+    # Signs the rating token of each webchat CSAT survey (Csat__WebChatTokenSecret, 32+ chars, the same on every
+    # replica). Operator pre-creates the Secret:
+    #   kubectl create secret generic csat-webchat-token-secret --from-literal=key="$(openssl rand -base64 32)"
+    webChatTokenSecret:
+      name: csat-webchat-token-secret
+      key: key
   serviceKey: r55-staging-service-key-change-in-prod
   corsOrigins: "http://r55.local,http://api.r55.local"
   # Public address of the console, as users open it (Platform__PublicBaseUrl).

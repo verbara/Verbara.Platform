@@ -21,8 +21,8 @@ namespace Verbara.Platform.Api.Services.SupervisorListen;
 /// arms).
 /// <para>
 /// It subscribes on first use only (the defer-external-seams rule): a host with no AMI boots, and nothing here runs at
-/// host start. AOT-clean: events are matched on the string-keyed <see cref="ManagerEvent.RawFields"/>, as
-/// <see cref="AmiDtmfSource"/> does. <c>OnNext</c> never throws.
+/// host start. AOT-clean: events are matched on the string-keyed <see cref="ManagerEvent.RawFields"/>.
+/// <c>OnNext</c> never throws.
 /// </para>
 /// </summary>
 internal sealed partial class SupervisorListenObserver : ISupervisorListenLegControl, IObserver<ManagerEvent>, IDisposable

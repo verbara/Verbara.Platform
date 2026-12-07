@@ -1,0 +1,27 @@
+{
+  "_comment": "Golden shape of Pro's new in-process seam Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatVoiceSurvey (csat-reaches-the-customer, Pro 2.35.0-pro, design D-voice-driver option 3). Pro defines it; Platform implements it with ARI on the caller channel parked in Stasis(verbara,csat,...). Not serialized on any wire; keys are the C# property names VERBATIM. RunAsync(CsatVoiceSurveyRequest) -> CsatVoiceSurveyOutcome: Platform plays sound:csat/rate with ARI lang from Locale (en-US->en, es-419->es, pt-BR->pt, else en), reads the first DTMF 1..5, hangs up, and returns. Status is one of Rated | TimedOut | CallerGone | PromptFailed | Refused (Refused: unknown channel, transferred or already ended); Rating is set only for Rated. Pro then captures a Rated outcome through ICsatVoiceCaptureSink and counts metrics. ReleaseAsync(CsatVoiceSurveyRelease): the orchestrator calls it for a voice signal that ends in no voice dispatch, and Platform hangs the caller up at once. Reason is one of disabled | unlicensed | not-sampled | other-channel | no-survey | error.",
+  "runRequest": {
+    "TenantId": "ten-42",
+    "ConversationId": "conv-8f2a1c4e",
+    "CustomerChannel": "PJSIP/t-7f3a-0000002a",
+    "QueueName": "support-tier1",
+    "Locale": "es-419",
+    "SurveyId": "srv-csat-v1",
+    "QuestionId": "csat-rating-v1",
+    "SurveyResponseId": "sr-01JF3Q7Z9K"
+  },
+  "runOutcomeRated": {
+    "Status": "Rated",
+    "Rating": 4
+  },
+  "runOutcomeTimedOut": {
+    "Status": "TimedOut",
+    "Rating": null
+  },
+  "release": {
+    "TenantId": "ten-42",
+    "ConversationId": "conv-8f2a1c4e",
+    "CustomerChannel": "PJSIP/t-7f3a-0000002a",
+    "Reason": "not-sampled"
+  }
+}

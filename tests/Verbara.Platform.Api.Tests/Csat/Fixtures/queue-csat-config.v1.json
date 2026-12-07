@@ -1,0 +1,34 @@
+{
+  "_comment": "Golden wire shape of a queue's CSAT settings in the admin queue API (csat-reaches-the-customer, spec csat 'Per-queue CSAT configuration', design D-settings-api option 1). The 'csat' object is the serialized QueueCsatConfigDto (Verbara.Platform.Api/Dtos/QueueCsatConfigDto.cs, registered in ApiJsonContext), the projection of Verbara.Platform.Queues.CsatConfig, and it is the optional 'csat' member of CreateQueueRequest, UpdateQueueRequest and QueueDto. Its four fields are frozen here VERBATIM. Rules: samplingRatePercent is an integer 0..100; preferredChannel is null (auto) or one of voice|webchat|email|sms; promptTemplateId is null or a csat_templates id of the caller's tenant; it is stored and returned only, no dispatch path reads it, and the Web form offers no control for it and echoes the loaded value. In a queue update an absent 'csat' keeps the stored config and a present one replaces it whole; a stored config cannot be cleared to null through an update ('enabled': false is the off switch). A queue with no stored config reads 'csat': null. Consumers: Web child (queue form, generated OpenAPI types).",
+  "csat": {
+    "enabled": true,
+    "preferredChannel": "email",
+    "promptTemplateId": null,
+    "samplingRatePercent": 30
+  },
+  "_examples": {
+    "queueDtoWithoutCsat": {
+      "csat": null
+    },
+    "rejected": [
+      {
+        "csat": {
+          "enabled": true,
+          "preferredChannel": "email",
+          "promptTemplateId": null,
+          "samplingRatePercent": 101
+        },
+        "status": 400
+      },
+      {
+        "csat": {
+          "enabled": true,
+          "preferredChannel": "fax",
+          "promptTemplateId": null,
+          "samplingRatePercent": 30
+        },
+        "status": 400
+      }
+    ]
+  }
+}

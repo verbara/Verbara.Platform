@@ -203,6 +203,7 @@ internal static partial class WebChatEndpoints
         [FromServices] IClock clock,
         [FromServices] PlatformEventBus eventBus,
         [FromServices] IConversationStore conversations,
+        [FromServices] CsatWebChatContextReader csatContext,
         [FromServices] IOptions<WebChatOptions> options,
         [FromServices] ILoggerFactory loggerFactory)
     {
@@ -302,6 +303,16 @@ internal static partial class WebChatEndpoints
                     var pipelineResult = await inboundRouter.ProcessInboundAsync(pipeline, inbound, session.TenantId, ct);
                     await inboundRouter.RouteFirstInboundAsync(
                         sessionId, session.TenantId, pipelineResult, inbound.Content, ct);
+                }
+                else if (clientMsg?.Type == WebChatCsatFrames.ContextRequestType)
+                {
+                    // The session's newest pending survey, keyed by its own address, never by its current
+                    // conversation (csat-reaches-the-customer, design D-webchat). Answered on this socket only.
+                    var answer = await csatContext.ReadAsync(session, ct);
+                    await transport.SendFrameAsync(
+                        sessionId, ws,
+                        JsonSerializer.SerializeToUtf8Bytes(answer, WebChatJsonContext.Default.WebChatCsatContextFrame),
+                        ct);
                 }
                 else if (clientMsg?.Type == "typing")
                 {

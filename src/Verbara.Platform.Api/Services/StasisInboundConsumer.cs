@@ -63,7 +63,7 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
     public const string StasisQueueContext = "stasis-queue";
 
     /// <summary>
-    /// Fixed dialplan extension in <c>[stasis-queue]</c> (priority-1 <c>Queue(${QUEUE_NAME})</c>).
+    /// Fixed dialplan extension in <c>[stasis-queue]</c> (priority-1 <c>Queue(${QUEUE_NAME},${CSAT_QOPTS})</c>).
     /// Continuing to a constant extension + carrying the queue name in a channel variable
     /// decouples the dialplan from the tenant/queue charset: a hyphenated / non-numeric /
     /// mixed-case queue name can never miss an extension pattern and silently drop the call
@@ -73,7 +73,7 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
 
     /// <summary>
     /// Channel variable carrying the Asterisk realtime queue name (<c>{tenantId}-{queueName}</c>)
-    /// that <c>[stasis-queue]</c> reads as <c>Queue(${QUEUE_NAME})</c>.
+    /// that <c>[stasis-queue]</c> reads as <c>Queue(${QUEUE_NAME},${CSAT_QOPTS})</c>.
     /// </summary>
     public const string QueueNameVariable = "QUEUE_NAME";
 
@@ -85,6 +85,12 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
     /// (dialer-places-calls-end-to-end, design D11).
     /// </summary>
     private const string CampaignPhase = "campaign";
+
+    /// <summary>
+    /// Phase marker emitted by <c>[stasis-queue]</c> as <c>Stasis(verbara,csat,${CHANNEL(linkedid)})</c> for a marked
+    /// caller who stays up after the agent left (csat-reaches-the-customer, design D-voice-moment).
+    /// </summary>
+    private const string CsatPhase = "csat";
 
     /// <summary>Channel variable carrying the owning tenant id (set via ps_endpoints set_var).</summary>
     private const string TenantVariable = "TENANT_ID";
@@ -130,6 +136,15 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
     // D11): the campaign phase loads the answered leg's campaign through it, tenant-scoped.
     private readonly CampaignStoreBase? _campaigns;
 
+    // The survey step of a marked call (csat-reaches-the-customer, design D-voice-moment), null when the host has no
+    // voice AMI side (no bridge): a caller entering Stasis(verbara,csat,…) is then hung up.
+    private readonly ICsatVoiceEntry? _csatEntry;
+
+    // Platform's ICsatVoiceSurvey (csat-reaches-the-customer task 2.4): the csat arm parks each caller there before the
+    // end signal is pushed, and every ARI event reaches it so a running survey sees the digits, the prompt's end and the
+    // caller's hangup. Null in hosts that compose no survey: a surveyed caller then waits for TIMEOUT(absolute).
+    private readonly CsatVoiceSurvey? _csatSurvey;
+
     // Guards the connection states, _current and the replacement schedule: the observer (Sdk pump
     // thread) and EvaluateLeadershipAsync (timer thread) both move them.
     private readonly Lock _gate = new();
@@ -153,10 +168,14 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
         ILogger<StasisInboundConsumer> logger,
         TimeProvider? timeProvider = null,
         IMeterFactory? meterFactory = null,
-        CampaignStoreBase? campaigns = null)
+        CampaignStoreBase? campaigns = null,
+        ICsatVoiceEntry? csatEntry = null,
+        CsatVoiceSurvey? csatSurvey = null)
     {
         _factory = factory;
+        _csatSurvey = csatSurvey;
         _campaigns = campaigns;
+        _csatEntry = csatEntry;
         _leader = leader;
         _didRoutes = didRoutes;
         _queues = queues;
@@ -487,6 +506,104 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
         && string.Equals(args[0], CampaignPhase, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// True only for a <see cref="StasisStartEvent"/> of the survey step
+    /// (<c>Stasis(verbara,csat,${CHANNEL(linkedid)})</c>, csat-reaches-the-customer design D-voice-moment).
+    /// </summary>
+    internal static bool IsCsatStart(AriEvent evt) =>
+        evt is StasisStartEvent { Args: { Length: > 0 } args }
+        && string.Equals(args[0], CsatPhase, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The survey step of a marked call (csat-reaches-the-customer, design D-voice-moment): the caller stayed up after
+    /// the agent left and entered <c>Stasis(verbara,csat,${CHANNEL(linkedid)})</c>. The tenant comes from the channel's
+    /// <c>TENANT_ID</c> and the call from the second Stasis argument, its linked id; <see cref="ICsatVoiceEntry"/> finds
+    /// the conversation, waits on the agent leg's verdict, runs the wrap-up and decides. A surveyed caller stays parked in
+    /// <see cref="CsatVoiceSurvey"/> until Pro runs or releases the survey or its watchdog hangs it up (the watchdog starts
+    /// only after the entry decided to survey); an abnormal agent death leaves Stasis by ARI <c>continue</c> with no
+    /// arguments, so the dialplan's bare <c>Hangup()</c> ends the call with the cause the channel carries (cell 0.2b rung
+    /// (g), <c>PLT-CSAT-09</c>; never an ARI hangup, which would overwrite it with 16); every other outcome is an ARI
+    /// hangup with no reason. A failed request (the channel is gone) is logged and ignored. Never throws.
+    /// </summary>
+    internal async Task HandleCsatStartAsync(IAriClient client, StasisStartEvent evt, CancellationToken ct)
+    {
+        var channelId = evt.Channel?.Id;
+        if (string.IsNullOrEmpty(channelId))
+        {
+            LogChannelIdMissing();
+            return;
+        }
+
+        try
+        {
+            var tenant = await ReadTenantAsync(client, channelId, ct);
+            if (string.IsNullOrWhiteSpace(tenant))
+            {
+                LogTenantUnresolved(channelId);
+                await SafeHangupAsync(client, channelId, ct);
+                return;
+            }
+
+            var linkedId = evt.Args is { Length: > 1 } args ? args[1] : null;
+            if (string.IsNullOrWhiteSpace(linkedId) || _csatEntry is null)
+            {
+                LogCsatRefused(channelId, tenant, linkedId ?? "",
+                    _csatEntry is null ? "this host has no voice AMI side to wrap the call up" : "the linked id argument is missing");
+                await SafeHangupAsync(client, channelId, ct);
+                return;
+            }
+
+            // Parked before the entry: the entry pushes the end signal, and Pro may run or release the survey before it
+            // returns. The watchdog (task 2.4) starts only once the entry decided to survey: while the entry still waits
+            // on the agent leg's verdict and wraps the call up, a watchdog hangup would end an abnormal call with
+            // cause 16 instead of the agent leg's (verifier P3).
+            var channelName = evt.Channel?.Name ?? string.Empty;
+            _csatSurvey?.Park(client, channelId, channelName);
+            var decision = await _csatEntry.EnterAsync(new CsatVoiceEntryRequest(tenant, linkedId, channelName), ct);
+            switch (decision)
+            {
+                case CsatVoiceEntryDecision.Surveyed:
+                    _csatSurvey?.ArmWatchdog(channelName);
+                    return;
+                case CsatVoiceEntryDecision.ContinueWithAgentCause:
+                    if (_csatSurvey?.Unpark(channelName) ?? true)
+                        await SafeContinueAsync(client, channelId, ct);
+                    return;
+                default:
+                    if (_csatSurvey?.Unpark(channelName) ?? true)
+                        await SafeHangupAsync(client, channelId, ct);
+                    return;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Shutdown: the dialplan's TIMEOUT(absolute) still bounds the call.
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogCsatHandleError(channelId, ex.Message);
+            if (_csatSurvey?.Unpark(evt.Channel?.Name ?? string.Empty) ?? true)
+                await SafeHangupAsync(client, channelId, ct);
+        }
+    }
+
+    /// <summary>
+    /// ARI <c>continue</c> with no arguments: the channel leaves Stasis at the next priority, the bare <c>Hangup()</c>
+    /// after <c>Stasis(verbara,csat,…)</c>, and ends with the cause it already carries. A failure (the channel is gone)
+    /// is logged and ignored.
+    /// </summary>
+    private async Task SafeContinueAsync(IAriClient client, string channelId, CancellationToken ct)
+    {
+        try
+        {
+            await client.Channels.ContinueAsync(channelId, cancellationToken: ct);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogContinueFailed(channelId, ex.Message);
+        }
+    }
+
+    /// <summary>
     /// Continues an answered campaign leg into its campaign's target queue (dialer-places-calls-end-to-end design
     /// D11): the tenant from the leg's <c>TENANT_ID</c>, the campaign id from the second Stasis argument, the
     /// campaign loaded tenant-scoped (another tenant's id never reaches this tenant's queue), its
@@ -568,6 +685,7 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
 
             var asteriskQueue = $"{tenant}-{queue.Name}";
             await client.Channels.SetVariableAsync(channelId, QueueNameVariable, asteriskQueue, ct);
+            await MarkCsatAsync(client, channelId, queue, ct);
             await client.Channels.ContinueAsync(
                 channelId, context: StasisQueueContext, extension: QueueEntryExtension, priority: 1, label: null, ct);
             LogCampaignRoutedToQueue(channelId, tenant, campaignText, asteriskQueue);
@@ -595,27 +713,53 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
             return;
         }
 
-        // Both phases share the per-record dispatch (ADR-0044 design D4): the campaign phase (design D11) runs on
-        // the client of the connection its StasisStart arrived on, counted in that connection's drain.
-        var inbound = IsInboundStart(value);
-        if (!inbound && !IsCampaignStart(value))
+        // The channel events of a caller in the CSAT survey step (digits, the prompt's end, the caller's hangup).
+        _csatSurvey?.OnAriEvent(value);
+
+        // Every phase shares the per-record dispatch (ADR-0044 design D4): the campaign phase (design D11) and the
+        // survey step (csat-reaches-the-customer) run on the client of the connection their StasisStart arrived on,
+        // counted in that connection's drain.
+        Phase phase;
+        if (IsInboundStart(value))
+            phase = Phase.Inbound;
+        else if (IsCampaignStart(value))
+            phase = Phase.Campaign;
+        else if (IsCsatStart(value))
+            phase = Phase.Csat;
+        else
             return;
 
-        // Fire-and-forget with its own guard (neither phase handler throws), on the client of
+        // Fire-and-forget with its own guard (no phase handler throws), on the client of
         // the connection the call arrived on — never a newer one — and counted so a retiring
-        // connection keeps its REST client until the handler is done.
+        // connection keeps its REST client until the handler is done. The survey step's agent-leg wait
+        // (at most 500 ms) therefore never blocks the ARI pump.
         connection.HandlerStarted();
-        _ = RunHandlerAsync(connection, (StasisStartEvent)value, inbound);
+        _ = RunHandlerAsync(connection, (StasisStartEvent)value, phase);
     }
 
-    private async Task RunHandlerAsync(Connection connection, StasisStartEvent evt, bool inbound)
+    private enum Phase
+    {
+        Inbound,
+        Campaign,
+        Csat,
+    }
+
+    private async Task RunHandlerAsync(Connection connection, StasisStartEvent evt, Phase phase)
     {
         try
         {
-            if (inbound)
-                await HandleStasisStartAsync(connection.Client, evt, _stoppingToken);
-            else
-                await HandleCampaignStartAsync(connection.Client, evt, _stoppingToken);
+            switch (phase)
+            {
+                case Phase.Inbound:
+                    await HandleStasisStartAsync(connection.Client, evt, _stoppingToken);
+                    break;
+                case Phase.Campaign:
+                    await HandleCampaignStartAsync(connection.Client, evt, _stoppingToken);
+                    break;
+                default:
+                    await HandleCsatStartAsync(connection.Client, evt, _stoppingToken);
+                    break;
+            }
         }
         finally
         {
@@ -676,11 +820,12 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
 
             // Asterisk realtime queue name = {tenantId}-{queueName} (RealtimeSyncEngine).
             // Pass it via the QUEUE_NAME channel variable and continue to the fixed extension
-            // "s" so the dialplan ([stasis-queue]: exten => s,1,Queue(${QUEUE_NAME})) routes
+            // "s" so the dialplan ([stasis-queue]: exten => s,1,Queue(${QUEUE_NAME},${CSAT_QOPTS})) routes
             // regardless of the queue name's charset — no pattern to miss, no post-Answer drop.
             var asteriskQueue = $"{tenant}-{queue.Name}";
             await client.Channels.AnswerAsync(channelId, ct);
             await client.Channels.SetVariableAsync(channelId, QueueNameVariable, asteriskQueue, ct);
+            await MarkCsatAsync(client, channelId, queue, ct);
 
             // Typification P1 implicit voice capture: resolve the most-specific reason hint for the
             // DID/queue and push it to the VERBARA_REASON channel var so VoiceConversationBridge can
@@ -715,6 +860,21 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
             LogHandleError(channelId, ex.Message);
             await SafeHangupAsync(client, channelId, ct);
         }
+    }
+
+    /// <summary>
+    /// csat-reaches-the-customer (design D-voice-moment): marks a call whose queue has CSAT enabled with
+    /// <c>CSAT_OFFER=1</c> and <c>CSAT_QOPTS=c</c> before it is continued into <c>[stasis-queue]</c>; leaves both unset
+    /// otherwise, so <c>Queue</c> runs with no options. A failure here is a failure of the routing step, like
+    /// <c>QUEUE_NAME</c>: the caller's handler hangs the call up.
+    /// </summary>
+    private static async Task MarkCsatAsync(IAriClient client, string channelId, Queue queue, CancellationToken ct)
+    {
+        if (!CsatQueueMark.Applies(queue))
+            return;
+
+        await client.Channels.SetVariableAsync(channelId, CsatQueueMark.OfferVariable, CsatQueueMark.OfferValue, ct);
+        await client.Channels.SetVariableAsync(channelId, CsatQueueMark.QueueOptionsVariable, CsatQueueMark.QueueOptionsValue, ct);
     }
 
     private async Task<string?> ReadTenantAsync(IAriClient client, string channelId, CancellationToken ct)
@@ -934,4 +1094,16 @@ internal sealed partial class StasisInboundConsumer : BackgroundService
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[STASIS] Channel {ChannelId}: hangup failed: {Reason}")]
     private partial void LogHangupFailed(string channelId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "[STASIS] Channel {ChannelId} (tenant {TenantId}, linked id {LinkedId}): survey step refused, {Reason} — hanging up.")]
+    private partial void LogCsatRefused(string channelId, string tenantId, string linkedId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "[STASIS] Channel {ChannelId}: error handling the survey step: {Reason}")]
+    private partial void LogCsatHandleError(string channelId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "[STASIS] Channel {ChannelId}: continue to the dialplan's Hangup() failed (channel gone?): {Reason}")]
+    private partial void LogContinueFailed(string channelId, string reason);
 }

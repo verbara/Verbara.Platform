@@ -11,8 +11,8 @@ internal sealed class InMemorySurveyResponseStore : ISurveyResponseStore
 
     public Task<bool> SaveAsync(SurveyResponse response, CancellationToken ct)
     {
-        // Mirrors PostgresSurveyResponseStore: a stored response id, or a stored capture of the same email/SMS
-        // dispatch (tenant, conversation, survey, channel), is not overwritten (#697).
+        // Mirrors PostgresSurveyResponseStore: a stored response id, or a stored CSAT rating of the same
+        // (tenant, conversation, survey, channel) on email, SMS (#697), webchat or voice (#703), is not overwritten.
         lock (_gate)
         {
             if (_items.ContainsKey((response.TenantId, response.ResponseId)))
@@ -24,7 +24,7 @@ internal sealed class InMemorySurveyResponseStore : ISurveyResponseStore
         }
     }
 
-    private static bool IsDispatchKeyed(string? channel) => channel is "email" or "sms";
+    private static bool IsDispatchKeyed(string? channel) => channel is "email" or "sms" or "webchat" or "voice";
 
     private static bool SameDispatch(SurveyResponse a, SurveyResponse b) =>
         a.TenantId == b.TenantId && a.ConversationId == b.ConversationId && a.SurveyId == b.SurveyId &&

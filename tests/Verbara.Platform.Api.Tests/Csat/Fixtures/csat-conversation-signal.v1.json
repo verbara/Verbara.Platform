@@ -1,0 +1,12 @@
+{
+  "_comment": "Golden shape of the call Pro's WebChat CSAT adapter makes on the in-process seam Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatConversationSignal.SendSystemMessageAsync(string tenantId, string conversationId, string systemMessageType, CancellationToken) (csat-reaches-the-customer, design D-webchat, spec csat 'Platform records the webchat solicitation'). Pro defines the seam and its signature is UNCHANGED; keys are the C# parameter names VERBATIM. Not serialized on any wire. Pro calls it after the licence, queue-enabled and sampling gates passed, once the webchat conversation is Closed. systemMessageType is 'csat_requested'. What CHANGES is Platform's meaning (CsatConversationSignalAdapter): Platform sends NO conversation message and stores nothing in the transcript. It resolves the queue (D-queue-link) and the active survey itself, mints the webchat responseToken bound to the conversation (claim cid; csat-webchat-context.v1.json _examples.tokenPayload), records the solicitation in the shared database, and sends the token-free csat_requested hint (csat-webchat-frames.v1.json 'hint') to a session on this replica. The token never travels in this call, a hint or a stored message. Platform does not answer a systemMessageType other than 'csat_requested' (rule below). Consumers: Pro child (WebChat adapter, the seam's XML doc), Platform CsatConversationSignalAdapter.",
+  "tenantId": "ten-42",
+  "conversationId": "conv-8f2a1c4e",
+  "systemMessageType": "csat_requested",
+  "_rules": {
+    "conversationMessageSent": false,
+    "tokenInCall": false,
+    "platformRecords": "one solicitation for (tenantId, conversationId) with a token whose cid is conversationId",
+    "otherSystemMessageType": "ignored: nothing recorded, no message sent"
+  }
+}

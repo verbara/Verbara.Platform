@@ -1,4 +1,15 @@
 ARG ASTERISK_VERSION=22
+
+# Build stage: synthesize the voice CSAT prompt `csat/rate` for en, es and pt (csat-reaches-the-customer,
+# design D-prompt). Only the generated files reach the final image; the synthesizer stays here.
+FROM andrius/asterisk:${ASTERISK_VERSION} AS csat-prompts
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends espeak-ng sox \
+    && rm -rf /var/lib/apt/lists/*
+COPY gen-csat-prompts.sh /usr/local/bin/gen-csat-prompts.sh
+RUN sh /usr/local/bin/gen-csat-prompts.sh /csat-sounds
+
 FROM andrius/asterisk:${ASTERISK_VERSION}
 
 USER root
@@ -31,6 +42,10 @@ RUN apt-get update \
     # — used as the fallback when /etc/asterisk/keys is a root-owned bind mount.
     && mkdir -p /var/lib/asterisk/keys \
     && chown asterisk:asterisk /var/lib/asterisk/keys
+
+# Voice CSAT prompt: Platform plays `sound:csat/rate` over ARI with `lang` en, es or pt. `pt` has no core
+# sound pack here, so it gets its own directory holding only this prompt.
+COPY --from=csat-prompts --chown=asterisk:asterisk /csat-sounds/ /var/lib/asterisk/sounds/
 
 COPY entrypoint-asterisk.sh /entrypoint-asterisk.sh
 COPY gen-asterisk-cert.sh /usr/local/bin/gen-asterisk-cert.sh

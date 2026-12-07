@@ -123,7 +123,7 @@ internal sealed class CsatSmsDispatcherAdapter : ICsatSmsDispatcher
     }
 
     // survey_id is NOT NULL in csat_pending_dispatches; queue_name is nullable. The conversation's
-    // queue owner yields the queue name; the tenant's active CSAT survey yields the survey id. When
+    // CSAT queue (CsatQueueResolver) yields the queue name; the tenant's active CSAT survey yields the survey id. When
     // no CSAT survey exists we synthesize a stable non-empty id rather than fail the NOT-NULL column.
     private async Task<(string SurveyId, string? QueueName)> ResolveSurveyAndQueueAsync(
         TenantId tenant, string conversationId, CancellationToken ct)
@@ -133,9 +133,9 @@ internal sealed class CsatSmsDispatcherAdapter : ICsatSmsDispatcher
         {
             var conversation = await _conversationStore
                 .GetByIdAsync(tenant, EntityId.From(conversationId), ct).ConfigureAwait(false);
-            if (conversation?.Owner is { Kind: ConversationOwnerKind.Queue, OwnerId: { } queueId })
+            if (conversation is not null)
             {
-                var queue = await _queueStore.GetByIdAsync(tenant, queueId, ct).ConfigureAwait(false);
+                var queue = await CsatQueueResolver.ResolveAsync(_queueStore, tenant, conversation, ct).ConfigureAwait(false);
                 queueName = queue?.Name;
             }
         }

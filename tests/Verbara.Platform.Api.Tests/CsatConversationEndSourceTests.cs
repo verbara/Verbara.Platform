@@ -42,21 +42,50 @@ public sealed class CsatConversationEndSourceTests
         Assert.True(signal.CsatEnabled);
     }
 
+    /// <summary>
+    /// csat-reaches-the-customer task 2.3 (verifier C1 of the task 0.10 item 8 ruling, owner 2026-12-04): a call's
+    /// signal is pushed only by the <c>csat</c> Stasis handler of a marked call. The <c>WrapUp</c> of an unmarked call
+    /// on a CSAT-enabled queue (a rescue duplicate, a call a <c>queue</c> transfer cleared) pushes no signal: there is
+    /// no caller parked in the survey step to survey.
+    /// </summary>
+    [Theory]
+    [InlineData("rescue-duplicate")]
+    [InlineData("queue-transfer")]
+    public async Task HandleClosedAsync_ShouldPushNoSignal_WhenAnUnmarkedCallOnACsatQueueWrapsUp(string shape)
+    {
+        var pushed = await HandleAsync(closedReason: null, ChannelType.Voice, ConversationState.WrapUp, conversation =>
+        {
+            // An agent took the call from the CSAT-enabled queue: the first connection stamped that queue.
+            conversation.Owner = ConversationOwner.ForAgent(EntityId.From("agent-csat"));
+            conversation.SetMetadata(CsatQueueResolver.VoiceStampKey, QueueId.Value);
+            conversation.SetMetadata("customerChannel", "PJSIP/t-7f3a-0000002a");
+            if (shape == "queue-transfer")
+                conversation.SetMetadata("csatTransferred", "true");
+        });
+
+        Assert.Empty(pushed);
+    }
+
     /// <summary>A queue-owned WebChat conversation, CSAT enabled on its queue and an active CSAT survey, closed.</summary>
-    private static async Task<List<CsatConversationEndedSignal>> HandleAsync(string? closedReason)
+    private static async Task<List<CsatConversationEndedSignal>> HandleAsync(
+        string? closedReason,
+        ChannelType channel = ChannelType.WebChat,
+        ConversationState newState = ConversationState.Closed,
+        Action<Conversation>? shape = null)
     {
         var conversation = new Conversation
         {
             ConversationId = ConversationId,
             TenantId = Tenant,
             ContactId = ContactId,
-            Channel = ChannelType.WebChat,
-            State = ConversationState.Closed,
+            Channel = channel,
+            State = newState,
             Owner = ConversationOwner.ForQueue(QueueId),
             CreatedAt = DateTimeOffset.UtcNow.AddDays(-4),
         };
         if (closedReason is not null)
             conversation.SetMetadata(ConversationCloseReasons.MetadataKey, closedReason);
+        shape?.Invoke(conversation);
 
         var conversationStore = Substitute.For<IConversationStore>();
         conversationStore.GetByIdAsync(Tenant, ConversationId, Arg.Any<CancellationToken>())
@@ -96,7 +125,10 @@ public sealed class CsatConversationEndSourceTests
         using var sub = source.Ended.Subscribe(pushed.Add);
 
         await source.HandleClosedAsync(
-            new ConversationStateChangedEvent(Tenant.Value, ConversationId.Value, nameof(ConversationState.Active), nameof(ConversationState.Closed)),
+            new ConversationStateChangedEvent(
+                Tenant.Value, ConversationId.Value,
+                newState == ConversationState.Closed ? nameof(ConversationState.WrapUp) : nameof(ConversationState.Active),
+                newState.ToString()),
             CancellationToken.None);
         return pushed;
     }

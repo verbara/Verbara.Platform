@@ -189,6 +189,110 @@ public sealed class StasisInboundConsumerTests
         await channels.DidNotReceive().HangupAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
+    // ─── csat-reaches-the-customer: marking at queue entry (spec "Calls on a CSAT queue are marked at queue entry") ──
+
+    private static Queue CsatQueue(string queueId, string name, CsatConfig? csat) => new()
+    {
+        QueueId = EntityId.From(queueId),
+        TenantId = new TenantId(Tenant),
+        Name = name,
+        Csat = csat,
+        CreatedAt = DateTimeOffset.UtcNow,
+    };
+
+    private static readonly CsatConfig CsatOn = new(Enabled: true, PreferredChannel: null, PromptTemplateId: null, SamplingRatePercent: 100);
+    private static readonly CsatConfig CsatOff = new(Enabled: false, PreferredChannel: null, PromptTemplateId: null, SamplingRatePercent: 100);
+
+    /// <summary>The ARI channel calls of <paramref name="channels"/>, in order, as "Method:arg1" strings.</summary>
+    private static List<string> ChannelCalls(IAriChannelsResource channels) =>
+        [.. channels.ReceivedCalls().Select(c => c.GetMethodInfo().Name switch
+        {
+            "SetVariableAsync" => $"SetVariableAsync:{c.GetArguments()[1]}={c.GetArguments()[2]}",
+            var other => other,
+        })];
+
+    private static async Task<IAriChannelsResource> RouteInboundAsync(CsatConfig? csat)
+    {
+        var (client, channels) = NewClient();
+        channels.GetVariableAsync(Channel, "TENANT_ID", Arg.Any<CancellationToken>())
+            .Returns(new AriVariable { Value = Tenant });
+        var didRoutes = Substitute.For<IDidRouteStore>();
+        didRoutes.GetByDidAsync(new TenantId(Tenant), Did, Arg.Any<CancellationToken>())
+            .Returns(Route("q-csat"));
+        var queues = Substitute.For<IQueueStore>();
+        queues.GetByIdAsync(new TenantId(Tenant), EntityId.From("q-csat"), Arg.Any<CancellationToken>())
+            .Returns(CsatQueue("q-csat", "Support", csat));
+
+        var consumer = NewConsumer(LeaderStub(true), didRoutes, queues);
+        await consumer.HandleStasisStartAsync(client, InboundStart(), CancellationToken.None);
+        return channels;
+    }
+
+    [Fact]
+    public async Task HandleStasisStartAsync_ShouldMarkTheCallBeforeTheContinue_WhenTheQueueHasCsatEnabled()
+    {
+        var channels = await RouteInboundAsync(CsatOn);
+
+        var calls = ChannelCalls(channels);
+        calls.Should().Contain(["SetVariableAsync:CSAT_OFFER=1", "SetVariableAsync:CSAT_QOPTS=c"]);
+        calls.IndexOf("SetVariableAsync:CSAT_OFFER=1").Should().BeLessThan(calls.IndexOf("ContinueAsync"),
+            "[stasis-queue] reads the mark at Queue(), so it must be on the channel before the continue");
+        calls.IndexOf("SetVariableAsync:CSAT_QOPTS=c").Should().BeLessThan(calls.IndexOf("ContinueAsync"));
+        await channels.Received(1).ContinueAsync(Channel, "stasis-queue", "s", 1, null, Arg.Any<CancellationToken>());
+        await channels.DidNotReceive().HangupAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleStasisStartAsync_ShouldNotMarkTheCall_WhenTheQueueHasCsatDisabled()
+    {
+        var channels = await RouteInboundAsync(CsatOff);
+
+        await channels.DidNotReceive().SetVariableAsync(Channel, "CSAT_OFFER", Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await channels.DidNotReceive().SetVariableAsync(Channel, "CSAT_QOPTS", Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await channels.Received(1).ContinueAsync(Channel, "stasis-queue", "s", 1, null, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleStasisStartAsync_ShouldNotMarkTheCall_WhenTheQueueHasNoCsatConfig()
+    {
+        var channels = await RouteInboundAsync(csat: null);
+
+        await channels.DidNotReceive().SetVariableAsync(Channel, "CSAT_OFFER", Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await channels.DidNotReceive().SetVariableAsync(Channel, "CSAT_QOPTS", Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await channels.Received(1).ContinueAsync(Channel, "stasis-queue", "s", 1, null, Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleCampaignStartAsync_ShouldMarkTheCallOnlyWhenTheTargetQueueHasCsatEnabled(bool csatEnabled)
+    {
+        var (client, channels) = CampaignClient();
+        var queues = Substitute.For<IQueueStore>();
+        var queue = CampaignQueue("sales");
+        queue.Csat = csatEnabled ? CsatOn : CsatOff;
+        queues.GetByNameAsync(new TenantId(CampaignTenant), "sales", Arg.Any<CancellationToken>()).Returns(queue);
+        var consumer = NewCampaignConsumer(queues, CampaignStore(11, "sales"), new LogRecordCapture());
+
+        await consumer.HandleCampaignStartAsync(client, CampaignStart("campaign", "11"), CancellationToken.None);
+
+        var calls = ChannelCalls(channels);
+        if (csatEnabled)
+        {
+            calls.Should().Contain(["SetVariableAsync:CSAT_OFFER=1", "SetVariableAsync:CSAT_QOPTS=c"]);
+            calls.IndexOf("SetVariableAsync:CSAT_OFFER=1").Should().BeLessThan(calls.IndexOf("ContinueAsync"));
+            calls.IndexOf("SetVariableAsync:CSAT_QOPTS=c").Should().BeLessThan(calls.IndexOf("ContinueAsync"));
+        }
+        else
+        {
+            calls.Should().NotContain(c => c.StartsWith("SetVariableAsync:CSAT_", StringComparison.Ordinal));
+        }
+
+        await channels.Received(1).ContinueAsync(
+            CampaignChannel, "stasis-queue", "s", 1, null, Arg.Any<CancellationToken>());
+        await channels.DidNotReceive().HangupAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
     // ─── Typification P1 implicit voice capture (VERBARA_REASON channel var) ─────
 
     [Fact]

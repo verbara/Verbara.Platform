@@ -17,9 +17,9 @@ internal sealed class PostgresSurveyResponseStore : ISurveyResponseStore
     {
         var answersJson = JsonSerializer.Serialize(response.Answers, PostgresJson.Ctx.IReadOnlyListSurveyAnswer);
 
-        // ON CONFLICT without a target covers both the primary key and ux_survey_resp_one_per_dispatch (migration
-        // 035, email/sms only): a second capture of the same dispatch — sequential or concurrent — inserts nothing,
-        // and the first capture stays (#697).
+        // ON CONFLICT without a target covers both the primary key and ux_survey_resp_one_rating (migration 037,
+        // which widened 035's email/SMS key to webchat and voice): a second capture of the same (tenant, conversation,
+        // survey, channel) — sequential or concurrent — inserts nothing, and the first capture stays (#697, #703).
         var inserted = await _dataSource.ExecuteAsync(
             "INSERT INTO survey_responses (response_id, survey_id, tenant_id, conversation_id, contact_id, " +
             "agent_id, answers, submitted_at, channel, queue_name, rating, comment, captured_at, call_id) " +

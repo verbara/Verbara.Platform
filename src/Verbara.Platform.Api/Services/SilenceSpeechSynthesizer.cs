@@ -12,9 +12,9 @@ namespace Verbara.Platform.Api.Services;
 /// provider (registered before this in the composition root) supersedes it.
 /// </summary>
 /// <remarks>
-/// The voice-CSAT path only needs a resolvable <see cref="SpeechSynthesizer"/> for the
-/// <c>TtsPromptCache</c> to warm the rating prompt and for the admin <c>preview-voice</c> endpoint to
-/// return synthesized audio. Where lifelike speech matters, an operator wires a real provider via the
+/// The voice survey plays a shipped recording (csat-reaches-the-customer), so the only reader here is the
+/// admin <c>preview-voice</c> endpoint, which returns synthesized audio (Pro's <c>[Obsolete]</c>
+/// <c>TtsPromptCache</c> still needs a resolvable <see cref="SpeechSynthesizer"/> to construct). Where lifelike speech matters, an operator wires a real provider via the
 /// SDK TTS DI extensions; this keeps a single-host / dev deployment self-contained and AOT-clean (no
 /// reflection, no network). Duration is bounded so a long template body cannot allocate an unbounded
 /// buffer.

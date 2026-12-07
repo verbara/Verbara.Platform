@@ -206,6 +206,9 @@ services:
       # csat+<token>@ this domain MUST be delivered to the mailbox the mail
       # service polls (IMAP_* below), or replies are never captured.
       Csat__Email__ReplyToDomain: ${CSAT_REPLY_TO_DOMAIN:-csat.verbara.local}
+      # CSAT by webchat: the API signs the rating link of each webchat survey
+      # with this secret and checks it on capture. 32+ chars.
+      Csat__WebChatTokenSecret: ${CSAT_WEBCHAT_TOKEN_SECRET:?CSAT_WEBCHAT_TOKEN_SECRET required (32+ chars)}
       # Licensed-agent day cut (IANA zone id). Fixed in the database at the first
       # start of v2.27.0 or later; changing it afterwards stops the daily close.
       Licensing__Metering__DayZone: ${LICENSE_DAY_ZONE:-UTC}

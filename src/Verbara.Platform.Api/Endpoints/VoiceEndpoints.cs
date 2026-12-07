@@ -60,7 +60,7 @@ internal static class VoiceEndpoints
     {
         var tenantId = GetTenantId(context);
 
-        if (!Enum.TryParse<VoiceTransferKind>(body.Kind, ignoreCase: true, out var kind))
+        if (!TryParseAgentTransferKind(body.Kind, out var kind))
             return TypedResults.BadRequest(new VoiceTransferResponse(false, "invalid-kind"));
         if (string.IsNullOrWhiteSpace(body.Target))
             return TypedResults.BadRequest(new VoiceTransferResponse(false, "missing-target"));
@@ -97,6 +97,36 @@ internal static class VoiceEndpoints
         }
 
         return TypedResults.BadRequest(new VoiceTransferResponse(false, outcome.Error));
+    }
+
+    /// <summary>
+    /// The transfer kinds an agent may ask for, matched by name in any letter case: <c>queue</c>, <c>agent</c>,
+    /// <c>external</c>. Every other value is refused, a survey kind and every numeric string included
+    /// (csat-reaches-the-customer, spec csat "Voice survey is not reachable from the agent transfer route"):
+    /// <c>Enum.TryParse</c> also reads <c>"0"</c>, <c>"-1"</c> or <c>"Queue,Agent"</c> as a value, so it is not used.
+    /// </summary>
+    internal static bool TryParseAgentTransferKind(string? value, out VoiceTransferKind kind)
+    {
+        if (string.Equals(value, "queue", StringComparison.OrdinalIgnoreCase))
+        {
+            kind = VoiceTransferKind.Queue;
+            return true;
+        }
+
+        if (string.Equals(value, "agent", StringComparison.OrdinalIgnoreCase))
+        {
+            kind = VoiceTransferKind.Agent;
+            return true;
+        }
+
+        if (string.Equals(value, "external", StringComparison.OrdinalIgnoreCase))
+        {
+            kind = VoiceTransferKind.External;
+            return true;
+        }
+
+        kind = default;
+        return false;
     }
 
     private static async Task<Results<Ok<VoiceDialResponse>, BadRequest<VoiceDialResponse>, JsonHttpResult<VoiceDialResponse>>> Dial(
@@ -168,7 +198,7 @@ internal static class VoiceEndpoints
     }
 }
 
-/// <summary>Blind-transfer request: <c>Kind</c> = "queue"|"agent", <c>Target</c> = the queue/agent id.</summary>
+/// <summary>Blind-transfer request: <c>Kind</c> = "queue"|"agent"|"external" (by name, any case), <c>Target</c> = the queue/agent id or the external number.</summary>
 internal sealed record VoiceTransferRequest(string Kind, string Target);
 
 /// <summary>

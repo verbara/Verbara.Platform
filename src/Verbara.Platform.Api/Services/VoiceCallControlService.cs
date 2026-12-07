@@ -11,28 +11,20 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Verbara.Platform.Api.Services;
 
 /// <summary>
-/// Where a live voice call is being blind-transferred (3B.2c queue/agent; 3B.2d external;
-/// csat-completion survey-IVR handoff).
+/// Where a live voice call is being blind-transferred (3B.2c queue/agent; 3B.2d external). The survey-IVR kind of
+/// csat-completion is deleted (csat-reaches-the-customer task 2.4): no kind moves a caller into a survey.
 /// </summary>
 internal enum VoiceTransferKind
 {
     Queue,
     Agent,
     External,
-    /// <summary>
-    /// csat-completion (Platform/ADR-0020): hand the caller leg off to the shared survey-IVR dialplan
-    /// context so the caller can rate the call by DTMF. <see cref="VoiceTransferTarget.Value"/> is the
-    /// survey id and <see cref="VoiceTransferTarget.Token"/> the Platform-minted voice-leg token.
-    /// </summary>
-    SurveyIvr,
 }
 
 /// <summary>
-/// A blind-transfer destination: <see cref="Value"/> is the queue id, agent id, external number, or —
-/// for <see cref="VoiceTransferKind.SurveyIvr"/> — the survey id. <see cref="Token"/> carries the
-/// Platform-minted voice-leg token for a survey-IVR handoff (null for the other kinds).
+/// A blind-transfer destination: <see cref="Value"/> is the queue id, agent id or external number.
 /// </summary>
-internal sealed record VoiceTransferTarget(VoiceTransferKind Kind, string Value, string? Token = null);
+internal sealed record VoiceTransferTarget(VoiceTransferKind Kind, string Value);
 
 /// <summary>
 /// Result of a transfer attempt — <see cref="Error"/> is a stable machine code on failure; <see cref="TrunkId"/> names
@@ -70,18 +62,6 @@ internal sealed partial class VoiceCallControlService : IVoiceCallControlService
     private const string OutboundCallerIdVariable = "OUTBOUND_CALLERID";
     /// <summary>Fixed extension in both <c>[stasis-queue]</c> and <c>[transfer-agent]</c> (external uses the number).</summary>
     private const string FixedExten = "s";
-    /// <summary>
-    /// csat-completion: the shared survey-IVR dialplan context the caller leg is redirected into to
-    /// collect a DTMF CSAT rating (static + shared across tenants like <c>[stasis-queue]</c> /
-    /// <c>[transfer-agent]</c>; per-tenant survey config comes from the queue <c>CsatConfig</c> +
-    /// Realtime DB, NOT a per-tenant rendered file). Mirrors the Pro voice-adapter default
-    /// <c>CsatVoiceOptions.SurveyIvrContext</c>.
-    /// </summary>
-    private const string SurveyIvrContext = "survey-ivr";
-    /// <summary>Channel variable the <c>[survey-ivr]</c> context reads to resolve the active survey.</summary>
-    private const string SurveyIdVariable = "SURVEY_ID";
-    /// <summary>Channel variable carrying the Platform-minted voice-leg capture token.</summary>
-    private const string SurveyTokenVariable = "SURVEY_TOKEN";
 
     private readonly IConversationStore _conversations;
     private readonly IQueueStore _queues;
@@ -131,11 +111,10 @@ internal sealed partial class VoiceCallControlService : IVoiceCallControlService
             return new VoiceTransferOutcome(false, "ami-unavailable");
 
         // Resolve the destination, set the variable(s) the target context reads, then Redirect the
-        // customer leg. Queue → [stasis-queue] (the inbound contract: QUEUE_NAME + exten s);
+        // customer leg. Queue → [stasis-queue] (the inbound contract: QUEUE_NAME + exten s, CSAT mark cleared);
         // Agent → [transfer-agent] (dials TRANSFER_TARGET); External → [outbound-agent] (TRUNK + TRUNK_HOST +
-        // OUTBOUND_CALLERID, exten = the dialed number — shared with click-to-dial 3B.2d);
-        // SurveyIvr → [survey-ivr] (SURVEY_ID + SURVEY_TOKEN — csat-completion voice CSAT handoff). AMI
-        // sends are best-effort (mirrors RealtimeStateBridge): a stale channel just leaves the call as-is.
+        // OUTBOUND_CALLERID, exten = the dialed number — shared with click-to-dial 3B.2d). No kind reaches a
+        // survey context (csat-reaches-the-customer). AMI sends are best-effort (mirrors RealtimeStateBridge): a stale channel just leaves the call as-is.
         string context;
         var exten = FixedExten;
         switch (target.Kind)
@@ -146,6 +125,11 @@ internal sealed partial class VoiceCallControlService : IVoiceCallControlService
                 if (queue is null)
                     return new VoiceTransferOutcome(false, "queue-not-found");
                 await SendVarAsync(server, channel, StasisInboundConsumer.QueueNameVariable, $"{tenantId.Value}-{queue.Name}", ct).ConfigureAwait(false);
+                // csat-reaches-the-customer (design D-overlap): the Redirect re-enters [stasis-queue], so the CSAT mark
+                // of the first queue is cleared first; a transferred call is never surveyed, whatever the target
+                // queue's CSAT (cell 0.4, PLT-CSAT-07: the leftover mark surveyed an unmarked target queue).
+                await SendVarAsync(server, channel, CsatQueueMark.OfferVariable, string.Empty, ct).ConfigureAwait(false);
+                await SendVarAsync(server, channel, CsatQueueMark.QueueOptionsVariable, string.Empty, ct).ConfigureAwait(false);
                 context = StasisInboundConsumer.StasisQueueContext;
                 break;
             }
@@ -184,22 +168,16 @@ internal sealed partial class VoiceCallControlService : IVoiceCallControlService
                 exten = number;
                 break;
             }
-            case VoiceTransferKind.SurveyIvr:
-            {
-                // csat-completion (Platform/ADR-0020): set the survey id + the Platform-minted voice-leg
-                // token the IVR reads, then Redirect the customer leg into the shared [survey-ivr] context.
-                // Per-tenant survey config is resolved from the queue CsatConfig + Realtime DB inside the
-                // dialplan — this handoff is tenant-agnostic in the shared context.
-                if (string.IsNullOrEmpty(target.Value))
-                    return new VoiceTransferOutcome(false, "invalid-survey");
-                await SendVarAsync(server, channel, SurveyIdVariable, target.Value, ct).ConfigureAwait(false);
-                await SendVarAsync(server, channel, SurveyTokenVariable, target.Token ?? string.Empty, ct).ConfigureAwait(false);
-                context = SurveyIvrContext;
-                break;
-            }
             default:
                 return new VoiceTransferOutcome(false, "unsupported-target");
         }
+
+        // csat-reaches-the-customer (design D-overlap; spec "Transferred calls are not surveyed"): a transferred call is
+        // never surveyed. The stamp is written before the Redirect, on a fresh read so a concurrent save of the bridge
+        // is not overwritten; the survey step refuses a stamped conversation whatever path brought the caller there.
+        var stamped = await _conversations.GetByIdAsync(tenantId, conversationId, ct).ConfigureAwait(false) ?? conversation;
+        stamped.SetMetadata(VoiceConversationBridge.CsatTransferredKey, "true");
+        await _conversations.SaveAsync(stamped, ct).ConfigureAwait(false);
 
         await server.Connection.SendActionAsync(
             new RedirectAction { Channel = channel, Context = context, Exten = exten, Priority = 1 },

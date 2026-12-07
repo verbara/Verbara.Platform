@@ -127,7 +127,7 @@ public sealed class CsatTemplateAdminEndpointsTests : IClassFixture<UnifiedPlatf
     public async Task PreviewVoice_ShouldReturnSynthesizedAudio_WhenTemplateExists()
     {
         // csat-completion — the voice channel ships, so preview-voice synthesizes the resolved template
-        // body through the Pro TTS seam (TtsPromptCache → SpeechSynthesizer) instead of returning 501.
+        // body through the SDK SpeechSynthesizer seam instead of returning 501.
         var id = $"tmpl-{Guid.NewGuid():N}";
         await UpsertAsync(id, "voice", "en-US", body: "Rate one to five.");
 

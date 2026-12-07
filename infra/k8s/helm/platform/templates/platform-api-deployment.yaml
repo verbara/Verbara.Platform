@@ -151,6 +151,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.api.jwt.keySecret }}
                   key: {{ .Values.api.jwt.keyField }}
+            # Webchat CSAT survey token secret, shared by every replica.
+            - name: Csat__WebChatTokenSecret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.csat.webChatTokenSecret.name }}
+                  key: {{ .Values.api.csat.webChatTokenSecret.key }}
             - name: Services__ServiceKey
               value: {{ .Values.api.serviceKey }}
             - name: CORS_ORIGINS
