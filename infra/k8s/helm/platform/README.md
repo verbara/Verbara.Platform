@@ -21,6 +21,22 @@ The chart defaults `api.image.repository` and `web.image.repository` to
 Pro/ADR-0011. These are the canonical published images signed by the Verbara
 cosign keypair.
 
+## Service key
+
+Realtime calls the Api's service routes with a shared key, read by both
+from a Secret the chart does not create. Create it before `helm install` or
+`helm upgrade`, with a newly generated key (32 bytes or more):
+
+```sh
+kubectl -n <namespace> create secret generic platform-service-key \
+  --from-literal=key="$(openssl rand -hex 32)"
+```
+
+`api.serviceKeySecret.name` and `api.serviceKeySecret.key` name it. The
+former `api.serviceKey` value is no longer read, and a render that still
+sets it fails. On Helm the service routes stay reachable through the api
+and console hostnames, and the service key is what protects them.
+
 ## Local KVM dev cluster override
 
 The maintainer's k3s/Talos lab pushes images to a local registry on

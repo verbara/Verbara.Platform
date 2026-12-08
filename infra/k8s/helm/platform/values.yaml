@@ -77,7 +77,14 @@ api:
     webChatTokenSecret:
       name: csat-webchat-token-secret
       key: key
-  serviceKey: r55-staging-service-key-change-in-prod
+  # The key Realtime and the mail service send to the Api's service routes (Services__ServiceKey, 32 bytes or more,
+  # the same on the Api and Realtime). The chart carries no value: the operator creates the Secret before
+  # installing or upgrading, with a newly generated key:
+  #   kubectl create secret generic platform-service-key --from-literal=key="$(openssl rand -hex 32)"
+  # The former api.serviceKey value is no longer read; a render that still sets it fails.
+  serviceKeySecret:
+    name: platform-service-key
+    key: key
   corsOrigins: "http://r55.local,http://api.r55.local"
   # Public address of the console, as users open it (Platform__PublicBaseUrl).
   # Password-reset links and the OIDC redirect_uri are built from it, never from a
