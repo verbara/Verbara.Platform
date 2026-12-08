@@ -1,3 +1,6 @@
+{{- if hasKey .Values.api "serviceKey" }}
+{{- fail "api.serviceKey is no longer read: the service key comes from a Secret. Create it with kubectl create secret generic platform-service-key --from-literal=key=\"$(openssl rand -hex 32)\", name it in api.serviceKeySecret.name and api.serviceKeySecret.key, and remove api.serviceKey from your values." }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -157,8 +160,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.api.csat.webChatTokenSecret.name }}
                   key: {{ .Values.api.csat.webChatTokenSecret.key }}
+            # The service key comes from a Secret the operator creates (api.serviceKeySecret).
             - name: Services__ServiceKey
-              value: {{ .Values.api.serviceKey }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.serviceKeySecret.name }}
+                  key: {{ .Values.api.serviceKeySecret.key }}
             - name: CORS_ORIGINS
               value: {{ .Values.api.corsOrigins | quote }}
             {{- range $i, $cidr := (.Values.api.forwardedHeaders | default dict).trustedProxies }}

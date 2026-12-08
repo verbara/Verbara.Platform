@@ -335,6 +335,38 @@ public sealed partial class NginxGatewayAccessLogTests
     }
 
     [Fact]
+    public void Parse_ShouldKeepABackslashInsideAQuotedString_WhenItEscapesNoQuote()
+    {
+        // The dot-segment refusal of the shipped confs, verbatim. nginx keeps a backslash in a quoted string
+        // unless it escapes a quote, a backslash or t/r/n, so `\.` and `\?` reach PCRE intact.
+        var directives = NginxAccessLogScanner.Parse(
+            """server { if ($request_uri ~* "^[^?]*(/|%2f)(\.|%2e){1,2}(/|%2f|\?|$)") { return 404; } }""");
+
+        var refusal = directives.Single().Children!.Single();
+        refusal.Name.Should().Be("if");
+        var pattern = ServiceRouteExposureScanner.IfPattern(refusal);
+
+        pattern.Should().Be("""^[^?]*(/|%2f)(\.|%2e){1,2}(/|%2f|\?|$)""");
+        var regex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        regex.IsMatch("/api/v1/internal//../hub-audit").Should().BeTrue();
+        regex.IsMatch("/a/%2E./b").Should().BeTrue();
+        regex.IsMatch("/ws/").Should().BeFalse();
+        regex.IsMatch("/api/v1/admin/queues").Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("""log_format f "a\"b";""", "a\"b")]
+    [InlineData("""log_format f 'a\'b';""", "a'b")]
+    [InlineData("""log_format f "a\\b";""", "a\\b")]
+    [InlineData("""log_format f "a\tb";""", "a\tb")]
+    [InlineData("""log_format f "a\nb";""", "a\nb")]
+    [InlineData("""log_format f "a\.b";""", "a\\.b")]
+    public void Parse_ShouldReadBackslashesInAQuotedStringAsNginxDoes(string config, string expected)
+    {
+        NginxAccessLogScanner.Parse(config).Single().Args[1].Should().Be(expected);
+    }
+
+    [Fact]
     public void Parse_ShouldJoinAMultiLineFormat_WhenItsStringsSpanSeveralLines()
     {
         var config = "log_format split '$remote_addr '\n    '$request';\n" +

@@ -24,7 +24,9 @@ A service is recognised by what it runs: the Api built from the root Dockerfile 
 production check counts only when the service's ASPNETCORE_ENVIRONMENT is Production or unset (ASP.NET Core's
 default). A service with an `env_file:` passes a required key when it is in one of those files
 (the operator's file, or its `.example` copy when the operator's own is not in the tree) or in the service's
-`environment:`, with any value, an empty placeholder included. A setting needed while a switch is true is checked even
+`environment:`; an empty placeholder is the operator's to fill, but a value the Api's production check refuses fails,
+whether it is in the env file (or its `.example`) or set inline in `environment:` (the service key: one of
+ServiceKeyPolicy.ShippedKeys, or shorter than ServiceKeyPolicy.MinimumBytes bytes of UTF-8). A setting needed while a switch is true is checked even
 when the file leaves the switch off: the file must carry a line for the switch and one for each such setting, set or
 commented out (`# Key=`), so the operator who turns the switch on finds them next to it; when the file sets the switch
 to true, each setting must have a value (an empty `Key=`, or one that interpolates to empty, fails, as the service
@@ -34,8 +36,9 @@ A service with no `env_file:` passes its settings inline (`environment:` with `$
 fills the variables from the stack's example: docker-compose.<name>.yml reads .env.<name>.example next to it
 (docker-compose.yml and compose.yml read .env.example). Each required key the service sets inline is interpolated with
 that example as given. It fails when the value is a default the check refuses besides an empty one (`key ==
-"value"` in the production block, such as the built-in service key: `${VAR:-default}` falls back to it also when the
-example leaves VAR empty, so the stack must refuse to start without VAR, `${VAR:?...}`, instead); when compose refuses
+"value"` in the production block, or for the service key a key ServiceKeyPolicy refuses, one it lists in ShippedKeys or
+one shorter than its MinimumBytes: `${VAR:-default}` falls back to it also when the example leaves VAR empty, so the
+stack must refuse to start without VAR, `${VAR:?...}`, instead); when compose refuses
 to start without a variable (`${VAR:?...}`) the example has no line for; or when the value is empty and the example
 has no line for its variable; or when the value is empty, the check refuses an empty value of that key
 (`string.IsNullOrEmpty(x)` in the production block, not as a condition) and only `${VAR:?...}` makes compose refuse
@@ -45,6 +48,9 @@ env_file is. A required key the service does not set inline, and the switch sett
 left to the service's own defaults. A service with neither `build:` nor `image:` is an overlay and is left to the file
 it is layered on.
 Each failure line names the file, the service, the setting, where the code requires it and what to add.
+
+The production block hands the service key to `ServiceKeyPolicy.RefusalFor(x)`; the policy's lists are read from
+src/Verbara.Platform.Api/ServiceKeyPolicy.cs (`MinimumBytes = N`, the string literals of `ShippedKeys = [...]`).
 
 Limits: a key is found only through the `builder.Configuration["Key"]` indexer; a refusal that reads its key with
 GetValue, GetConnectionString or GetSection is not seen. Refusals outside the production block (such as the Api's
@@ -81,6 +87,7 @@ _EXIT_INPUT = 2
 
 API_PROGRAM = os.path.join("src", "Verbara.Platform.Api", "Program.cs")
 API_APPSETTINGS = os.path.join("src", "Verbara.Platform.Api", "appsettings.json")
+API_SERVICE_KEY_POLICY = os.path.join("src", "Verbara.Platform.Api", "ServiceKeyPolicy.cs")
 
 # Each service the stacks run: its source folder, the Dockerfile it is built from (relative to the repository root)
 # and the pattern of its published image name.
@@ -110,6 +117,9 @@ _REQUIRE = re.compile(r"\bRequire\(\s*\w+\s*,\s*\$?\"([^\"]+)\"")
 _INDEX = re.compile(r"\{[^}]*\}")
 _REFUSED_LITERAL = re.compile(r"\b(\w+)\s*==\s*\"([^\"]*)\"")
 _REFUSED_EMPTY = re.compile(r"(!\s*)?\bstring\.IsNullOr(?:Empty|WhiteSpace)\(\s*(\w+)\s*\)")
+_POLICY_CALL = re.compile(r"\bServiceKeyPolicy\.RefusalFor\(\s*(\w+)\s*\)")
+_POLICY_MINIMUM = re.compile(r"\bMinimumBytes\s*=\s*(\d+)\s*;")
+_POLICY_SHIPPED = re.compile(r"\bShippedKeys\s*=\s*\[(.*?)\]\s*;", re.DOTALL)
 _VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))")
 
 
@@ -117,7 +127,8 @@ class Requirement:
     """One setting a service refuses to start without; `when` is a key that must have a value for it to apply, and
     `switch` a key whose true value it applies under (the env file must still list it while the switch is off)."""
 
-    def __init__(self, key, where, when=None, production=False, switch=None, refused=(), refuses_empty=False):
+    def __init__(self, key, where, when=None, production=False, switch=None, refused=(), refuses_empty=False,
+                 shipped=(), min_bytes=0):
         self.key = key
         self.where = where
         self.when = when
@@ -125,6 +136,19 @@ class Requirement:
         self.switch = switch
         self.refused = frozenset(refused)  # values the check refuses besides an empty one (a built-in default)
         self.refuses_empty = refuses_empty  # the check tests it with string.IsNullOrEmpty (not as a condition)
+        self.shipped = frozenset(shipped)  # keys ServiceKeyPolicy refuses as shipped by this repository
+        self.min_bytes = min_bytes  # ServiceKeyPolicy's minimum length in UTF-8 bytes, 0 when no policy applies
+
+    def refusal(self, value):
+        """Why the production check refuses this non-empty value, as words after the setting's name, or None. The
+        value itself is never part of the answer."""
+        if value in self.refused:
+            return "at the built-in default"
+        if value in self.shipped:
+            return "set to a key this repository has shipped"
+        if self.min_bytes and len(value.encode("utf-8")) < self.min_bytes:
+            return f"shorter than {self.min_bytes} bytes"
+        return None
 
     @property
     def env_name(self):
@@ -210,9 +234,27 @@ def api_production_requirements(root):
     # `string.IsNullOrEmpty(x)` (not negated, so not a condition): the check refuses an empty value of x's key.
     refuses_empty = {var_keys[em.group(2)][0] for em in _REFUSED_EMPTY.finditer(body)
                      if not em.group(1) and em.group(2) in var_keys}
+    # `ServiceKeyPolicy.RefusalFor(x)`: the check also refuses x's key when the policy lists it or it is too short.
+    policy = {}
+    for pm in _POLICY_CALL.finditer(body):
+        if pm.group(1) in var_keys:
+            policy[var_keys[pm.group(1)][0]] = service_key_policy(root)
     return [Requirement(key, f"the production check, {API_PROGRAM.replace(os.sep, '/')}:{line}", when, production=True,
-                        refused=refused.get(key, ()), refuses_empty=key in refuses_empty)
+                        refused=refused.get(key, ()), refuses_empty=key in refuses_empty,
+                        shipped=policy.get(key, ((), 0))[0], min_bytes=policy.get(key, ((), 0))[1])
             for key, (when, line) in sorted(found.items())]
+
+
+def service_key_policy(root):
+    """(shipped keys, minimum bytes) read from ServiceKeyPolicy.cs."""
+    raw = _read(os.path.join(root, API_SERVICE_KEY_POLICY))
+    text = _LINE_COMMENT.sub("", raw)
+    minimum = _POLICY_MINIMUM.search(text)
+    shipped = _POLICY_SHIPPED.search(text)
+    if minimum is None or shipped is None:
+        raise InputError(f"{API_SERVICE_KEY_POLICY}: no `MinimumBytes = N;` or `ShippedKeys = [...];` found")
+    keys = [m.group(0)[1:-1] for m in _STRING.finditer(shipped.group(1))]
+    return keys, int(minimum.group(1))
 
 
 def switch_requirements(root, folder):
@@ -371,7 +413,21 @@ def check_inline(rel, name, kind, service, root, requirements, example):
                                 f"without {e}, and {where} has no {e} line; add {e}= to "
                                 f"{shown or 'the stack' + chr(39) + 's .env example'} with a comment on what it is")
             continue
-        if value in req.refused:
+        bare = value.strip().strip("\"'")
+        refusal = req.refusal(bare) if bare else None
+        if refusal is not None and bare not in req.refused:
+            example_name = shown or "the stack's .env example"
+            if not names:
+                fix = "set it from a variable the stack's .env example names, ${VAR:?...}"
+            elif re.search(r"\$\{" + re.escape(names[0]) + r":\?", raw):
+                fix = (f"leave {names[0]}= empty in {example_name} for the operator to fill with a generated key "
+                       "(openssl rand -hex 32)")
+            else:
+                fix = (f"make compose refuse to start without {names[0]} (${{{names[0]}:?...}}), list {names[0]}= in "
+                       f"{example_name} and generate it (openssl rand -hex 32)")
+            failures.append(f"{rel}: {name} refuses to start with {req.env_name} {refusal} ({req.where}), and {rel} "
+                            f"sets it that way (read with {where}); {fix}")
+        elif value in req.refused:
             fix = (f"make compose refuse to start without {names[0]} (${{{names[0]}:?...}}) and add {names[0]}= to "
                    f"{shown or 'the stack' + chr(39) + 's .env example'}, with a comment on what it is") if names \
                 else f"set {req.env_name} from a variable the stack's .env example names"
@@ -413,8 +469,9 @@ def check_service(rel, name, service, compose_dir, root, requirements, example=N
         shown.append(os.path.relpath(found, root).replace(os.sep, "/"))
         seen.update(_read_env_file(found))
         commented |= _read_commented_keys(found)
-    for k, v in _env(service).items():
-        seen[str(k).lower()] = None if v is None else str(v)
+    from_file = dict(seen)
+    inline = {str(k).lower(): None if v is None else str(v) for k, v in _env(service).items()}
+    seen.update(inline)
     if missing and not shown:
         return True, [f"{rel}: {name} reads its settings from {', '.join(missing)}, which is not in the tree, nor its "
                       f".example, so nothing shows the operator what {name} needs to start"]
@@ -437,12 +494,38 @@ def check_service(rel, name, service, compose_dir, root, requirements, example=N
             if not value:
                 continue
         if req.env_name.lower() in seen:
+            failures += _check_env_file_value(rel, name, req, inline, from_file, shown)
             continue
         cond = f" while {req.when.replace(':', '__')} is set" if req.when else ""
         failures.append(f"{rel}: {name} refuses to start without {req.env_name}{cond} ({req.where}), and "
                         f"{', '.join(shown)} has no {req.env_name} line; add {req.env_name}= to it with a comment "
                         f"on what it is")
     return True, failures
+
+
+def _check_env_file_value(rel, name, req, inline, from_file, shown):
+    """A value set for a required key in a service with an env_file: inline in `environment:` (it wins) or in the env
+    file. An empty one is the operator's placeholder; a value the production check refuses fails."""
+    key = req.env_name.lower()
+    if key in inline:
+        raw = inline[key]
+        if raw is None:
+            return []  # passed through from the shell that runs compose
+        try:
+            value = interpolate(raw, {})
+        except Refused:
+            return []  # compose refuses to start without the variable, so the operator supplies it
+        source = f"{rel} sets it inline in {name}'s environment"
+    else:
+        value = from_file.get(key) or ""
+        source = f"{', '.join(shown)} sets it"
+    value = value.strip().strip("\"'")
+    refusal = req.refusal(value) if value else None
+    if refusal is None:
+        return []
+    return [f"{rel}: {name} refuses to start with {req.env_name} {refusal} ({req.where}), and {source} that way; "
+            f"leave {req.env_name}= empty in the tracked file for the operator to fill with a generated key "
+            "(openssl rand -hex 32)"]
 
 
 def _has_value(seen, key):

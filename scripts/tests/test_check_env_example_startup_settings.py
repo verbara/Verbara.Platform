@@ -3,6 +3,7 @@
 Runs the script as a subprocess against a small repository tree written to a temp directory (`--root`), and once
 against this repository's own tree. Needs PyYAML, which the `coverage-scripts` CI job installs.
 """
+import importlib.util
 import os
 import subprocess
 import sys
@@ -44,6 +45,42 @@ if (app.Environment.IsProduction())
         throw new InvalidOperationException("Production configuration errors");
 }
 """
+
+# The production block after service-routes-stay-inside: the empty test stays inline, the policy judges the rest.
+_PROGRAM_WITH_POLICY = """
+var serviceKey = builder.Configuration["Services:ServiceKey"] ?? "";
+var corsOrigins = builder.Configuration["CORS_ORIGINS"]?.Split(',') ?? new[] { "*" };
+
+if (app.Environment.IsProduction())
+{
+    var configErrors = new List<string>();
+
+    if (string.IsNullOrEmpty(serviceKey))
+        configErrors.Add("Services:ServiceKey must be configured in production");
+    else if (ServiceKeyPolicy.RefusalFor(serviceKey) is { } serviceKeyRefusal)
+        configErrors.Add(serviceKeyRefusal);
+
+    if (corsOrigins.Contains("*"))
+        configErrors.Add("CORS_ORIGINS must not contain '*' in production");
+
+    var amiHost = builder.Configuration["Asterisk:Ami:Hostname"];
+    if (!string.IsNullOrEmpty(amiHost))
+    {
+        var amiUser = builder.Configuration["Asterisk:Ami:Username"];
+        var amiPass = builder.Configuration["Asterisk:Ami:Password"];
+        if (string.IsNullOrEmpty(amiUser) || string.IsNullOrEmpty(amiPass))
+            configErrors.Add("required");
+    }
+}
+"""
+
+
+def _policy(shipped):
+    entries = "".join(f'        "{k}",\n' for k in shipped)
+    return ("namespace Verbara.Platform.Api;\n\ninternal static class ServiceKeyPolicy\n{\n"
+            "    public const int MinimumBytes = 32;\n\n"
+            "    public static readonly string[] ShippedKeys =\n    [\n" + entries + "    ];\n}\n")
+
 
 _APPSETTINGS = '{ "Asterisk": { "Ami": { "Hostname": "localhost", "Port": 5038 } } }\n'
 
@@ -524,6 +561,118 @@ class CheckEnvExampleStartupSettingsTests(unittest.TestCase):
                      example="POSTGRES_PASSWORD=x\n")
         r = self._run()
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    # The service-key policy (service-routes-stay-inside): Program.cs keeps the empty test inline and asks
+    # ServiceKeyPolicy for the rest, a key shorter than MinimumBytes of UTF-8 or one of ShippedKeys.
+    def _with_policy(self, shipped=("platform_internal_secret", "r55-staging-service-key-change-in-prod",
+                                    "demo-service-key-2026"), program=None):
+        self._write("src/Verbara.Platform.Api/Program.cs", program or _PROGRAM_WITH_POLICY)
+        self._write("src/Verbara.Platform.Api/ServiceKeyPolicy.cs", _policy(shipped))
+
+    def test_an_inline_short_key_fails_in_production(self):
+        self._with_policy()
+        self._inline(["Services__ServiceKey=${SERVICE_KEY:-a-key-of-thirty-one-bytes-xxxxx}"], example="SERVICE_KEY=\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api refuses to start with Services__ServiceKey shorter than 32 bytes", r.stdout)
+        self.assertNotIn("a-key-of-thirty-one-bytes-xxxxx", r.stdout)
+
+    def test_an_inline_shipped_key_fails_in_production(self):
+        self._with_policy()
+        for raw in ("demo-service-key-2026", "${SERVICE_KEY:-r55-staging-service-key-change-in-prod}"):
+            with self.subTest(raw=raw):
+                self._inline(["Services__ServiceKey=" + raw], example="SERVICE_KEY=\n")
+                r = self._run()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("platform-api refuses to start with Services__ServiceKey set to a key this repository "
+                              "has shipped", r.stdout)
+                self.assertNotIn("service-key", r.stdout.replace("Services__ServiceKey", ""))
+
+    def test_an_inline_generated_key_passes_with_the_policy(self):
+        self._with_policy()
+        self._inline(["Services__ServiceKey=${SERVICE_KEY:?run openssl rand -hex 32}"], example="SERVICE_KEY=\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_mutation_an_emptied_shipped_list_lets_a_long_shipped_key_pass(self):
+        # The shipped case is caught by ShippedKeys, read from the policy file, not by the length rule: the Helm
+        # chart's former default is 38 bytes.
+        self._with_policy(shipped=())
+        self._inline(["Services__ServiceKey=r55-staging-service-key-change-in-prod"], example="SERVICE_KEY=\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_empty_key_still_fails_with_the_policy_block(self):
+        self._with_policy()
+        self._inline(["Services__ServiceKey=${SERVICE_KEY:-}"], example="SERVICE_KEY=\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api refuses to start with Services__ServiceKey empty", r.stdout)
+
+    def test_mutation_removing_the_inline_empty_test_lets_an_empty_key_pass(self):
+        program = _PROGRAM_WITH_POLICY.replace(
+            "    if (string.IsNullOrEmpty(serviceKey))\n"
+            "        configErrors.Add(\"Services:ServiceKey must be configured in production\");\n"
+            "    else if",
+            "    if")
+        self.assertNotEqual(program, _PROGRAM_WITH_POLICY)
+        self._with_policy(program=program)
+        self._inline(["Services__ServiceKey=${SERVICE_KEY:-}"], example="SERVICE_KEY=\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def _env_file_stack(self, environment=None, env_value=""):
+        api = _service("platform-api", "Dockerfile",
+                       environment=["ASPNETCORE_ENVIRONMENT=Production"] + (environment or []))
+        example = _COMPLETE.replace("Services__ServiceKey=\n", f"Services__ServiceKey={env_value}\n")
+        self.assertIn(f"Services__ServiceKey={env_value}\n", example)
+        self._stack(api, example=example)
+
+    def test_env_file_branch_an_inline_override_that_is_short_or_shipped_fails(self):
+        self._with_policy()
+        for raw, refusal in (("a-key-of-thirty-one-bytes-xxxxx", "shorter than 32 bytes"),
+                             ("${SERVICE_KEY:-demo-service-key-2026}", "a key this repository has shipped")):
+            with self.subTest(raw=raw):
+                self._env_file_stack(environment=["Services__ServiceKey=" + raw])
+                r = self._run()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("docker/docker-compose.production.yml: platform-api refuses to start with "
+                              f"Services__ServiceKey {'set to ' if 'shipped' in refusal else ''}{refusal}", r.stdout)
+
+    def test_env_file_branch_a_short_or_shipped_value_in_the_env_file_fails(self):
+        self._with_policy()
+        for value, refusal in (("a-key-of-thirty-one-bytes-xxxxx", "shorter than 32 bytes"),
+                               ("r55-staging-service-key-change-in-prod", "a key this repository has shipped"),
+                               ('"demo-service-key-2026"', "a key this repository has shipped")):
+            with self.subTest(value=value):
+                self._env_file_stack(env_value=value)
+                r = self._run()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(refusal, r.stdout)
+                self.assertIn("docker/.env.production.example", r.stdout)
+
+    def test_env_file_branch_an_empty_placeholder_for_the_operator_passes(self):
+        self._with_policy()
+        self._env_file_stack()
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_env_file_branch_a_generated_value_passes(self):
+        self._with_policy()
+        self._env_file_stack(env_value="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_the_repository_reads_the_service_key_policy(self):
+        spec = importlib.util.spec_from_file_location("check_env_example_startup_settings", _SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        reqs = {r.key: r for r in module.api_production_requirements(_REPO)}
+        key = reqs["Services:ServiceKey"]
+        self.assertTrue(key.refuses_empty)
+        self.assertEqual(key.min_bytes, 32)
+        self.assertIn("r55-staging-service-key-change-in-prod", key.shipped)
+        self.assertIn("platform_internal_secret", key.shipped)
 
     def test_the_repository_passes(self):
         r = self._run(_REPO)

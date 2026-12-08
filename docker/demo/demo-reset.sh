@@ -10,6 +10,13 @@ set -a
 source "$ENV_FILE"
 set +a
 
+# The demo stack requires SERVICE_KEY (${SERVICE_KEY:?} in the compose file, read by every Compose call below), and
+# the Api refuses a short or shipped key. Generate one for this run when it is unset or left empty.
+if [ -z "${SERVICE_KEY:-}" ]; then
+    SERVICE_KEY="$(openssl rand -hex 32)"
+fi
+export SERVICE_KEY
+
 echo "============================================"
 echo "  Verbara Platform — Demo Reset"
 echo "============================================"

@@ -81,7 +81,10 @@ spec:
             # Phase A.2+A.3 adds SignalR backplane + Pro.Cluster + JWT env vars.
             # A.1 stages only the X-Service-Key + Platform.Api base URL.
             - name: Services__ServiceKey
-              value: {{ .Values.api.serviceKey }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.serviceKeySecret.name }}
+                  key: {{ .Values.api.serviceKeySecret.key }}
             - name: Services__PlatformApi__BaseUrl
               value: "http://platform-api.{{ .Values.namespace }}.svc.cluster.local:{{ .Values.api.port }}"
             # Phase A.5 — Pro.Cluster leader election (per-resource).

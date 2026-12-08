@@ -46,8 +46,11 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+    # Host loopback only: other hosts reach the Api through nginx-gateway, which answers 404 for the service
+    # routes. To open the port to other hosts, write a Compose override with `ports: !override` and accept the
+    # exposure (guarded by tests/Verbara.Platform.Governance.Tests/ComposeApiPortBindingTests.cs).
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     environment:
       # Agent Assist: each replica tells Asterisk its own address for snoop audio (route to the ARI host).
       - AgentAssist__AudioSocket__AdvertisedHost=auto

@@ -262,8 +262,36 @@ internal static partial class NginxAccessLogScanner
                         var quote = config[i++];
                         while (i < config.Length && config[i] != quote)
                         {
+                            // nginx's rule: \" \' and \\ become the bare character, \t \r \n the control
+                            // character; any other backslash stays, with the character after it (so a quoted
+                            // regex keeps `\.` and `\?`).
                             if (config[i] == '\\' && i + 1 < config.Length)
-                                i++;
+                            {
+                                var escaped = config[i + 1];
+                                switch (escaped)
+                                {
+                                    case '"' or '\'' or '\\':
+                                        text.Append(escaped);
+                                        i += 2;
+                                        continue;
+                                    case 't':
+                                        text.Append('\t');
+                                        i += 2;
+                                        continue;
+                                    case 'r':
+                                        text.Append('\r');
+                                        i += 2;
+                                        continue;
+                                    case 'n':
+                                        text.Append('\n');
+                                        i += 2;
+                                        continue;
+                                    default:
+                                        text.Append(config[i++]);
+                                        break;
+                                }
+                            }
+
                             if (config[i] == '\n')
                                 line++;
                             text.Append(config[i++]);

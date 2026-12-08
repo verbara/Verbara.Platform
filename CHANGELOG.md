@@ -9,8 +9,40 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Service routes stay on the internal network, and the service key is one you generate. Read **Changed — BREAKING**
+and **Upgrading** first.
+
+### Changed — BREAKING
+
+- **The Docker stacks publish the Api's port 5000 on the host only.** The full, demo and production stacks publish
+  `127.0.0.1:5000:5000`, and the scaling overlay's balancer `127.0.0.1:5000:80`. Tools on the host keep working; from
+  another machine the stack is reached through the gateway on port 80. There is no variable to widen the binding: an
+  operator who needs the port elsewhere writes a Compose override with `ports: !override`. The four uses of
+  `host:5000` from elsewhere that move are listed in **Upgrading**.
+- **The Helm chart reads the service key from a Secret.** The Api and Realtime read `Services__ServiceKey` through
+  `secretKeyRef` from the Secret named by `api.serviceKeySecret` (`platform-service-key`, key `key`), which the
+  operator creates. `api.serviceKey` is removed, and a render that still sets it fails with a message that names the
+  Secret settings.
+- **In Production the Api refuses a service key shorter than 32 bytes, or one this repository has shipped.** Besides
+  an empty key, the start-up check now refuses a key shorter than 32 bytes of UTF-8 and every key a tracked file has
+  shipped (the Helm chart's former default, the demo and soak stacks' keys, the development key, the CI keys and the
+  reference SMB example's placeholder). Each case has its own message, which never prints the key.
+- **The demo stack and the AOT soak overlay require `SERVICE_KEY`.** Both take `${SERVICE_KEY:?...}` instead of a
+  written key. `docker/demo/demo-reset.sh` and the post-release smoke (`docker/verbara-smoke-released.sh`) generate
+  one for each run when it is unset or empty; the new `docker/demo/.env.demo.example` and
+  `docker/.env.soak-aot.example` list it. The reference SMB example ships `SERVICE_KEY=` empty, so Compose asks for it.
+
 ### Changed
 
+- **Service routes stay on the internal network.** The gateway (`docker/nginx-gateway.conf`) and the scaling
+  balancer (`docker/nginx-loadbalancer.conf`) answer 404 for `/api/<version>/internal/...` and
+  `/api/<version>/csat/responses/{email,sms}`, with or without the version segment and in any letter case. Realtime
+  and the mail service already call these routes at `http://platform-api:5000`, so nothing they do changes. The same
+  paths with an upper-case `/API/` prefix, which reached the web image, and service-route paths with a version the Api
+  does not route, which got the Api's own 404, now get the gateway's 404. Every other route is forwarded as before.
+- **The gateway and the balancer answer 404 to a path with a `.` or `..` segment**, literal or percent-encoded, before
+  they choose a route. Browsers resolve such segments before they send a request, so no console request has one.
+- CI's Production boot step (graceful stop of the AOT binary) generates its service key for each run.
 - **The voice CSAT question sounds natural.** The Asterisk image now synthesizes the question `csat/rate` with Piper
   text-to-speech instead of `espeak-ng`, one voice per language: `en_US-joe-medium`, `es_ES-davefx-medium` and
   `pt_BR-cadu-medium`. The Spanish voice has a Spain accent. The texts, formats, level and file paths are unchanged.
@@ -22,6 +54,34 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   where the recordings come from, and how to replace them with your own by mounting a directory over
   `/var/lib/asterisk/sounds/<language>/csat/`; it also states what `preview-voice` does (silence from the default
   synthesizer, not the caller's recording).
+
+### Added
+
+- **Guards for the service routes and the service key.** A governance test (`ServiceRouteExposureTests`) fails when
+  a shipped nginx configuration forwards a service route in any case or version form, lets a location win over the
+  deny location, or lacks the dot-segment refusal in a server block. Another (`ComposeApiPortBindingTests`) fails when
+  a tracked compose stack with a gateway, or an overlay on one, publishes the Api or a balancer in front of it on any
+  interface but the loopback, and when a tracked compose file is not classified. `scripts/check-helm-service-key.py`
+  (Invariant Gates) fails a chart template that sets the service key with `value:` and a values file that carries
+  one. `scripts/check-env-example-startup-settings.py` reads the new refusals from the code and fails a stack whose
+  service key, inline or in a tracked env file, is short or shipped.
+
+### Upgrading
+
+- **Generate a service key and set the same value on every service** (`openssl rand -hex 32`): `SERVICE_KEY` in the
+  reference SMB and full stacks' `.env`, `Services__ServiceKey` in `docker/.env.production`. A key copied from a
+  shipped file now stops the Api in Production.
+- **Helm: create the Secret before `helm upgrade`**, with a newly generated key, and remove `api.serviceKey` from
+  your values:
+  `kubectl -n <namespace> create secret generic platform-service-key --from-literal=key="$(openssl rand -hex 32)"`.
+  Without it the new Api and Realtime pods do not start. Until the chart pins a release with the new start-up check,
+  override the Api and Realtime image digests to get it. On Helm, and on the verified stack, the service routes stay
+  reachable through their front doors and the service key is what protects them.
+- **Docker stacks: port 5000 now answers on the host only.** Four uses of `host:5000` from another place move:
+  (1) a proxy or load balancer on another host, and (2) a proxy container that targets the host's bridge address or
+  `host.docker.internal:5000`, move to the gateway on port 80; (3) a Prometheus on another host scraping `/metrics`
+  moves onto the host or into the Compose network (`platform-api:5000`); (4) a developer opening `/scalar/v1` from
+  another machine uses an SSH tunnel. Details: `docs/operations/upgrade-service-routes-and-service-key.md`.
 
 ## [2.43.0] - 2026-12-07
 

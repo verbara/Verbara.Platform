@@ -142,6 +142,43 @@ same. The shipped services therefore keep query strings out of their logs:
   recreate the gateway when only that file changed: run
   `docker compose -f <compose file> up -d --force-recreate nginx-gateway`.
 
+## Service routes and the Api's own port
+
+Realtime and the mail service call a few Api routes with the shared service key
+(`Services__ServiceKey`): `/api/v1/internal/...` and `/api/v1/csat/responses/{email,sms}`.
+They call them on the stack's internal network, at `http://platform-api:5000`, never
+through a front door. So:
+
+- **The gateway answers 404 for the service routes.** `nginx-gateway.conf` and
+  `nginx-loadbalancer.conf` refuse `/api/<version>/internal/...` and
+  `/api/<version>/csat/responses/{email,sms}`, with or without the version segment and in
+  any letter case. Every other `/api/` route is forwarded as before.
+- **They also answer 404 to a path with a `.` or `..` segment**, literal or
+  percent-encoded (`/a/../b`, `/a/%2e%2e/b`), before any location is chosen. Browsers
+  resolve such segments before they send a request, so the console never sends one.
+- **The Api's own port is published on the host loopback only** in the full, demo and
+  production stacks (`127.0.0.1:5000:5000`), and so is the scaling overlay's balancer
+  (`127.0.0.1:5000:80`). Tools on the host itself (`curl http://localhost:5000/...`, the
+  Web dev server's proxy, Playwright) keep working; another machine reaches the stack
+  through the gateway on port 80. The gateway does not forward `/metrics`: scrape it from
+  the host or from inside the Compose network (`platform-api:5000`).
+- **To open the port to other hosts anyway**, write a Compose override and accept that the
+  service routes and `/metrics` are then reachable from those hosts, protected only by the
+  service key:
+
+  ```yaml
+  # docker/docker-compose.override.yml, passed with a second -f
+  services:
+    platform-api:
+      ports: !override
+        - "5000:5000"
+  ```
+
+- **The service key must be generated.** In Production the Api refuses to start with a key
+  shorter than 32 bytes or one this repository has shipped. Generate it with
+  `openssl rand -hex 32` and set the same value on every service of the stack. The demo
+  stack's `demo-reset.sh` and the post-release smoke generate one for each run.
+
 ## Gateway connections to the services
 
 `nginx-gateway.conf` reuses its connections to platform-api, realtime and web: each

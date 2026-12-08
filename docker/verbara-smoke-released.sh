@@ -95,6 +95,14 @@ fail() { printf '\n=== SMOKE FAILED: %s ===\n' "$1" >&2; }
 
 STOP_TIMEOUT_SECONDS=60
 
+# The demo stack requires SERVICE_KEY (${SERVICE_KEY:?} in the compose file), and Compose reads it on every call,
+# the EXIT trap's `down -v` included; the Api refuses a short or shipped key. Generate one for this run when it is
+# unset or left empty, before the first Compose call.
+if [ -z "${SERVICE_KEY:-}" ]; then
+  SERVICE_KEY="$(openssl rand -hex 32)"
+fi
+export SERVICE_KEY
+
 COMPOSE=(docker compose -p "$PROJECT_NAME" -f "$COMPOSE_BASE" -f "$COMPOSE_OVERRIDE" --env-file "$ENV_FILE")
 
 teardown() {

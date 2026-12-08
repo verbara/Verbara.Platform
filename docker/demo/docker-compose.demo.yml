@@ -98,8 +98,11 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
+    # Host loopback only: other hosts reach the Api through nginx-gateway, which answers 404 for the service
+    # routes. To open the port to other hosts, write a Compose override with `ports: !override` and accept the
+    # exposure (guarded by tests/Verbara.Platform.Governance.Tests/ComposeApiPortBindingTests.cs).
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     environment:
       # Agent Assist: each replica tells Asterisk its own address for snoop audio (route to the ARI host).
       AgentAssist__AudioSocket__AdvertisedHost: auto
@@ -129,7 +132,7 @@ services:
       Asterisk__Ari__Application: verbara
       Asterisk__Ari__NodeApplication: verbara-node
       Redis__ConnectionString: redis:6379
-      Services__ServiceKey: demo-service-key-2026
+      Services__ServiceKey: ${SERVICE_KEY:?run demo-reset.sh or set SERVICE_KEY (openssl rand -hex 32)}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
       # The gateway (and any proxy in front of it) puts the visitor's address in X-Forwarded-For;
       # the API believes it only from these networks. Without it every visitor shares the gateway's
@@ -168,7 +171,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:-platform_demo}
       ConnectionStrings__Redis: redis:6379
       ConnectionStrings__IdentityRedis: redis:6379
-      Services__ServiceKey: demo-service-key-2026
+      Services__ServiceKey: ${SERVICE_KEY:?run demo-reset.sh or set SERVICE_KEY (openssl rand -hex 32)}
       Services__PlatformApi__BaseUrl: http://platform-api:5000
       Asterisk__ClusterNodeId: realtime-demo
     depends_on:

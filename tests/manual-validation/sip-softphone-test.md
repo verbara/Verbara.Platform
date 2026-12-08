@@ -176,8 +176,12 @@ endpoint. Si querés borrar las credenciales del PJSIP:
 $ curl -X DELETE \
     -H "Authorization: Bearer $TOKEN" \
     -H "X-Tenant-Id: platform" \
-    http://192.168.40.100:5000/api/v1/admin/agents/agente1/webrtc
+    http://192.168.40.100/api/v1/admin/agents/agente1/webrtc
 ```
+
+> Desde otra máquina, la llamada entra por el `nginx-gateway` (puerto 80):
+> el puerto 5000 del API sólo atiende en el propio server. En el server
+> mismo también sirve `http://localhost:5000/...`.
 
 > No es necesario hacerlo después de cada test — los endpoints son
 > idempotentes y se pueden reusar.
