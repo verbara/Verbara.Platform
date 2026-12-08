@@ -9,6 +9,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.43.0] - 2026-12-07
+
+CSAT surveys reach the customer on every channel: a voice caller rates the call on the keypad when the agent hangs up, a
+webchat visitor gets the rating panel when the conversation closes, a conversation an agent accepted from a CSAT queue
+is surveyed, and a customer's reply to a survey email is recorded as a rating, once (#764, #739, #698, #699). A rescue
+callback keeps one conversation (#760). The voice hangup releases the capacity of the agent who holds the call (#731).
+The Docker stacks and the Helm chart reach their own Postgres with any password, start from their examples and run the
+current releases (#667, #678, #685, #686, #687, #692, #720, #721, #722, #732, #733, #734). Verbara.Sdk `2.11.0` and
+Verbara.Sdk.Pro `2.35.0-pro` (#748, #764). The Api applies five database migrations at start-up (`033` to `037`), and
+the Pro event store one (`V006`). 2.42.0 was never published; its changes ship in 2.43.0. Read **Changed — BREAKING**
+and **Upgrading** first.
+
 ### Added
 
 - **CI fails when the Helm chart's images fall behind the releases.** A new check,
@@ -18,7 +30,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   headings besides the newest one are newer than the pin. The newest heading is never counted, so the pull request
   that cuts a release stays green while its images do not exist yet. Run with `--ledger` and verbara-website's
   `data/authorized-digests.json`, it also checks both digests against the release ledger. The release workflow's
-  digest reminder now also asks for a pull request that moves the chart to the new release. (#468)
+  digest reminder now also asks for a pull request that moves the chart to the new release. (#720, #468)
 - **The admin queue API reads and writes a queue's CSAT settings.** `POST /api/v1/admin/queues`,
   `PUT /api/v1/admin/queues/{id}` and the queue reads carry an optional `csat` object (`QueueCsatConfigDto`:
   `enabled`, `samplingRatePercent`, `preferredChannel`, `promptTemplateId`). A queue with no stored settings reads
@@ -26,7 +38,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or null `csat` keeps the stored settings and a present one replaces them whole. The API answers 400 for a sampling
   rate outside 0..100, a preferred channel other than `voice`, `webchat`, `email` or `sms`, and a template id that is
   not a CSAT template of the caller's tenant. The prompt template id is stored and returned, but it does not yet choose
-  the prompt: the survey still uses the tenant's template for the channel and locale.
+  the prompt: the survey still uses the tenant's template for the channel and locale. (#764)
 - **Voice callers are asked to rate the call when the agent hangs up.** On a queue with CSAT on, a caller who is still
   on the line when the agent hangs up hears a short recorded question and rates the call from 1 to 5 on the keypad;
   the rating is stored as the call's CSAT response. The agent goes to after-call work as soon as they hang up and does
@@ -36,11 +48,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   callback is made as before). A rescue callback is surveyed on its own conversation. A caller is never held longer
   than 60 seconds after the agent leaves. The Asterisk image ships the question in English, Spanish and Portuguese,
   chosen by the contact's language (English otherwise); see **Upgrading** if you run your own Asterisk configuration.
+  (#764)
 - **Webchat visitors get the rating panel when the agent closes the conversation.** The widget asks the Api for a
   pending survey over its own connection when it is told the conversation closed, when it reconnects and when it is
   opened, so a visitor who was offline or kept writing still gets the panel, until they rate or the survey expires
   after 7 days. The survey link is never written into the conversation's messages. Webchat surveys need the new
-  token secret (see **Changed — BREAKING**).
+  token secret (see **Changed — BREAKING**). (#764)
 
 ### Changed — BREAKING
 
@@ -48,7 +61,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   survey with this secret only, at least 32 characters, the same value on every Api replica. Without the secret, or
   with a shorter one, the Api still starts and logs one warning, offers no webchat survey and refuses every webchat
   rating; email, SMS and voice surveys are not affected.
-  A webchat survey link sent before the upgrade is no longer accepted. Set it as described in **Upgrading**.
+  A webchat survey link sent before the upgrade is no longer accepted. Set it as described in **Upgrading**. (#764)
 
 ### Changed
 
@@ -97,13 +110,19 @@ Platform consumes, and what it does about each:
   no array or map label value. The one visible difference is `target_info`'s `telemetry_sdk_version`, `1.20.1` →
   `1.21.0`. That scrape is a boot with no calls and no licence, so a meter that records only during calls is not in
   it. (#748)
+- **A release is built only from a tag whose commit is on `main`.** The release workflow now checks the tagged
+  commit first and stops, before any image is built, pushed or signed, when it is not `main` or an ancestor of it.
+  (#676)
 
 ### Removed
 
+- **The demo stack no longer mounts `res_config_pgsql.conf`.** Asterisk never read that file: it reads
+  `res_pgsql.conf`, which its container writes from the `PG_REALTIME_*` settings. The SMB SIP troubleshooting
+  manual now checks `res_pgsql.conf`. (#672)
 - **`POST /api/v1/csat/responses/voice` and its token check.** No release ever created the token that route
   required, so no rating ever reached it; voice ratings are now recorded inside the Api when the caller presses a key.
   The old survey menu context `[survey-ivr]` is gone from the shipped dialplan, and the voice transfer route no longer
-  reaches a survey (see **Fixed**).
+  reaches a survey (see **Fixed**). (#764)
 
 ### Fixed
 
@@ -111,25 +130,25 @@ Platform consumes, and what it does about each:
   surveyed only while the queue still owned it when it closed, which in a staffed contact center is almost never: an
   agent who accepts a conversation owns it, and only the owner can close it. The survey now follows the queue the
   conversation came from, whoever closes it; a conversation that never came from a queue is still not surveyed.
-  (#754)
+  (#764, #754)
 - **A survey goes to the contact's address on the channel it is sent on.** When a queue prefers another channel than
   the conversation's own, such as email for a webchat or a call, the survey now goes to the contact's email address
   or phone number for that channel. When the contact has no address there, the survey is made on the conversation's
-  own channel instead. A call's survey is never sent to the calling number as an email or text address.
+  own channel instead. A call's survey is never sent to the calling number as an email or text address. (#764)
 - **A webchat or voice survey keeps one rating.** A second rating for the same conversation and survey, or two at
   once, now stores nothing, as for email and SMS. On upgrade a database migration keeps the first of any repeated
   webchat or voice ratings and deletes the later ones; the Api log gives the number removed, and their audit records
-  stay. (#703)
+  stay. (#764, #703)
 - **The voice transfer route accepts a transfer kind only by its name.** `POST /api/v1/conversations/{id}/voice-transfer`
   accepts `kind` `queue`, `agent` or `external` in any letter case and answers 400 `invalid-kind` for anything else,
   before any call control. A number (`"0"` to `"3"`, `"-1"`), a comma list such as `"Queue,Agent"` and `SurveyIvr` used
-  to be read as a transfer kind; `SurveyIvr` reached the survey context and the others transferred the call.
+  to be read as a transfer kind; `SurveyIvr` reached the survey context and the others transferred the call. (#764)
 - **A rescue callback keeps one conversation.** When an agent's call dropped and Platform called the customer back,
   the call could end up on a second conversation: the agent, the wrap-up and the call were recorded there, without
   the rescue details (`direction`, `rescuedFrom`, `callbackAttempts`) or the customer's contact, while the rescue
   conversation was later closed as abandoned. The rescue conversation now exists before the callback is dialed, and
   the call is linked to it; a callback the trunk refuses still leaves no conversation behind. Conversations
-  already split this way are not merged. (#759)
+  already split this way are not merged. (#760, #759)
 
 - **A customer's reply to a CSAT survey sent by email is recorded as a rating.** The Api now keeps a record of each
   CSAT survey email it sends, with the conversation, survey and queue the reply belongs to, and the mail service finds
@@ -137,7 +156,7 @@ Platform consumes, and what it does about each:
   not sent while the tenant has no active CSAT survey, the conversation came from no queue, or the Api has no PostgreSQL
   database, since a reply to it could not be recorded; nor when its record cannot be written. Each survey email gets
   its own record, so two surveys to the same address are answered separately; one conversation's survey still keeps
-  its first rating. (#724)
+  its first rating. (#739, #724)
 
 - **The hangup of an answered voice call releases the capacity of the agent who holds the call.** The hangup now
   releases the voice capacity of the Conversation's agent Owner and moves that agent to after-call work. It never
@@ -163,7 +182,7 @@ Platform consumes, and what it does about each:
   own), then update, then bring them back, or the update stops the gateway and leaves it stopped. `docker/README.md`
   documents the variables together and the update steps, and a new check, `scripts/check-compose-network-addresses.py`,
   runs in the `Invariant Gates` job and fails when a fixed address lies inside its network's range or a network with
-  a fixed address sets no range. (#706)
+  a fixed address sets no range. (#732, #706)
 
 - **The SMB reference stack connects with a Postgres user and database name that hold a `;`, a quote, a `=` or a
   space, and names a Redis password it cannot use.** `docker/docker-compose.reference-smb.yml` pasted `POSTGRES_USER` and `POSTGRES_DB` into the Api's, realtime's
@@ -182,7 +201,7 @@ Platform consumes, and what it does about each:
   now also fails in CI when a stack pastes the Postgres user into a connection string, a string without one has no
   `PGUSER` equal to the stack's Postgres user, or a pasted database name or Redis password is unquoted or not checked
   before the services start, or when `postgres`' health check pastes a value into its shell line or hands
-  `pg_isready` the database name. The demo stack's smoke run waits for the same check. (#681)
+  `pg_isready` the database name. The demo stack's smoke run waits for the same check. (#733, #681)
 
 - **The demo's Grafana reads its dashboards from the demo's own Postgres.** Its PostgreSQL datasource named a
   `verbara` database the demo never creates and a fixed `platform_demo` password, so its dashboards showed no data, and
@@ -190,7 +209,7 @@ Platform consumes, and what it does about each:
   Grafana's environment, which `docker/demo/docker-compose.demo.yml` sets from the same `POSTGRES_DB`, `POSTGRES_USER`
   and `POSTGRES_PASSWORD` (and defaults) as the demo's Postgres. `scripts/check-asterisk-realtime.py` now also fails
   in CI when a stack's Grafana Postgres datasource would read another database, user, password or host than that
-  stack's Postgres, with the defaults and with your own `.env`. (#680)
+  stack's Postgres, with the defaults and with your own `.env`. (#734, #680)
 
 - **A drained cluster node can be changed and removed from any replica.** `PUT` and
   `DELETE /api/v1/management/cluster/nodes/{nodeId}` looked the node up only in the answering replica's in-memory
@@ -200,7 +219,7 @@ Platform consumes, and what it does about each:
   `Offline`, no live replica owns it, and the answering replica is itself in the live set: `PUT` saves the weight,
   priority tier, capacity and tags and returns the node, and `DELETE` removes an `Offline` node and answers 400 for a
   `Draining` one, as it already did for a node in the in-memory view. Any other node the in-memory view lacks still
-  answers 404, as before. (#530)
+  answers 404, as before. (#728, #530)
 
 - **Adding a cluster node that another replica serves answers with the node, and the console reports it as
   added.** When the answering replica does not end up serving the node, usually because a live replica already owns
@@ -208,7 +227,7 @@ Platform consumes, and what it does about each:
   the node connected there as a warm standby. The call answered 202 with no body, which the admin console could not
   read, so it showed an error and kept the dialog open although the add had worked. It still answers 202, now with
   the node (id, state, weight, priority tier, capacity) and its `Location`, as the 201 answer for a new node already
-  did. The `state` is the stored row's. (#530)
+  did. The `state` is the stored row's. (#730, #530)
 
 - **The production stack, the SMB reference stack and the Helm chart run the current console.** They started Web
   `v3.27.1-web`, five releases behind. The reference stack's pair moves together to API `v2.41.3` and Web
@@ -218,7 +237,7 @@ Platform consumes, and what it does about each:
   when the reference stack's API pin trails `CHANGELOG.md` by more than two releases besides the newest, or when the
   chart's Web image differs from the template's; with `--web-changelog` it applies the same rule to the Web pin. The
   SMB manuals name the new pair, note that the `v2.41.3` tag's own defaults still name the old one, and add two upgrade
-  steps for installations older than v2.38.0 and v2.41.3. No new setting is required. (#704)
+  steps for installations older than v2.38.0 and v2.41.3. No new setting is required. (#721, #704)
 
 - **The full stack starts from its example.** `docker/docker-compose.full.yml` runs the Api in Production and gave it
   the built-in service key when `SERVICE_KEY` was unset, which `docker/.env.full.example` never set; the Api refuses
@@ -229,7 +248,7 @@ Platform consumes, and what it does about each:
   inline (`environment:` with `${VAR:-default}`) against their `.env.<name>.example`: it fails when a setting the Api
   refuses to start without falls back to a default the Api refuses, or names a variable the example does not list.
   `scripts/check-scale-backplane.py` renders the full stack with the values its example leaves to fill.
-  `docs/getting-started.md` shows the copy step. (#689)
+  `docs/getting-started.md` shows the copy step. (#722, #689)
 
 - **The full stack's Api and mail service sign and check CSAT email replies with the same value.** In
   `docker/docker-compose.full.yml` the mail service read `Imap__TokenSigningSecret` from `CSAT_REPLY_TOKEN_SECRET`,
@@ -240,7 +259,7 @@ Platform consumes, and what it does about each:
   `Csat__WebChatTokenSecret` set on the Api, so a stack that matched the two services by hand through a compose
   override sets `CSAT_REPLY_TOKEN_SECRET` instead. A new check in the `Invariant Gates`
   job, `scripts/check-compose-csat-reply-secret.py`, fails when a compose file under `docker/` that runs both
-  services gives them different values, with or without the operator's `.env`. (#718)
+  services gives them different values, with or without the operator's `.env`. (#723, #718)
 
 - **The mail service waits for the database upgrade without logging errors.** On an upgrade the mail service starts
   before the Api has applied migration `034_MailImapPollPositions.sql` (the Api waits for the mail service to be
@@ -248,7 +267,7 @@ Platform consumes, and what it does about each:
   service's log. It now writes one line per mailbox, at Information, saying it is waiting for the database to be
   upgraded, and keeps polling quietly; once the Api has migrated, reading resumes on its own. A reply that arrives
   while it waits is no longer skipped: it is recorded once, after the migration, unless the mail service restarts
-  during the wait. Other database errors are logged as before. (#702)
+  during the wait. Other database errors are logged as before. (#714, #702)
 
 - **The mail service starts without the CSAT reply secret when the reply mailbox is off.** The mail service refused to
   start without `Imap__TokenSigningSecret` in every deployment, also those that never read CSAT email replies
@@ -256,7 +275,7 @@ Platform consumes, and what it does about each:
   reply address the Api has already signed. The secret is now read the first time a reply is checked. With the reply
   mailbox off the mail service starts and sends without it; with the mailbox on it refuses to start without it, naming
   `Imap__TokenSigningSecret` next to the other settings the mailbox needs. `docker/.env.production.example` now lists
-  it, commented, with the reply-mailbox settings. (#690)
+  it, commented, with the reply-mailbox settings. (#715, #690)
 - **The Api log shows what a database upgrade removed.** Some migrations report what they changed, such as
   `024_UserRolesUserForeignKey.sql` (role assignments of users that no longer exist) and
   `035_SurveyResponseOnePerDispatch.sql` (repeated email or SMS ratings), but when the Api applied them at start-up
@@ -264,7 +283,7 @@ Platform consumes, and what it does about each:
   reports is now written to the Api log during start-up, at Information (Warning when the database flags it
   as a warning), naming the migration, under the category `Verbara.Platform.Api.Services.DatabaseMigrationService`.
   When a later migration fails and the Api stops, the error names the messages of the migrations it had already
-  applied. (#701)
+  applied. (#710, #701)
 - **The CLI's `migrate` command shows what a database upgrade removed.** `migrate`
   (`tools/Verbara.Platform.Cli`) applied the same migrations as the Api but printed nothing of what they report, so an
   operator who upgraded with it could not see how many role assignments `024_UserRolesUserForeignKey.sql` or how many
@@ -274,14 +293,14 @@ Platform consumes, and what it does about each:
   reads `(WARNING)`. A migration that fails prints
   its error and none of its messages, since nothing it did is kept. `migrate` and the Api now apply migrations with
   the same code, so a database first migrated with an older `migrate` no longer stops the Api at start-up when it
-  applies a later migration. (#711)
+  applies a later migration. (#716, #711)
 - **The CSAT reply mailbox reads the folder it is configured with.** A mailbox set to read another folder than INBOX
   (`Imap__Mailboxes__N__Folder`) was still read from INBOX, so replies filed into that folder were never recorded and
   replies in INBOX were. The mail service now opens the configured folder, named as the mail server lists it with its
   own separator (`INBOX.CsatReplies`, `INBOX/CsatReplies`, `CsatReplies`). INBOX stays the default, in any case, and
   a mailbox with no folder set behaves as before, keeping its place in the mailbox. A folder the server does not have
   is written to the mail service's log as an error on every poll and nothing is read from that mailbox; the other
-  mailboxes keep being read. The SMB stack takes the folder from `IMAP_FOLDER`. (#705)
+  mailboxes keep being read. The SMB stack takes the folder from `IMAP_FOLDER`. (#709, #705)
 - **CSAT email replies are recorded once across restarts of the mail service.** The mail service remembered which
   replies it had read only while it ran, so after each restart it read the reply mailbox from the start and sent every
   reply still in it to the Api again, adding its rating once more; and when one reply in a poll failed, the next poll
@@ -295,7 +314,7 @@ Platform consumes, and what it does about each:
   The mailbox is still only read, never changed. On upgrade, the first read of each mailbox starts after its newest
   message and sends none of the replies already in it, which the previous version had read; a reply that arrives
   before the upgraded Api has started and applied the migration (while the mail service is stopped, or already running
-  ahead of the Api) is not recorded. (#696)
+  ahead of the Api) is not recorded. (#698, #696)
 - **An email or SMS survey keeps one rating.** Every CSAT capture stored a new rating, so a second reply to the same
   survey email, or the same reply forwarded again, added a second rating for that survey and conversation and counted
   twice in the CSAT averages. Now the first rating of an email or SMS survey is kept: a later reply, or two replies
@@ -304,7 +323,7 @@ Platform consumes, and what it does about each:
   database migration (`035_SurveyResponseOnePerDispatch.sql`) adds that rule to the `survey_responses` table; on a
   database that already holds several ratings for one email or SMS survey it keeps the first one captured and removes
   the later ones (their audit records are kept), and it runs at start-up and can run again. Webchat and voice ratings
-  are unchanged. (#697)
+  are unchanged. (#699, #697)
 - **CSAT ratings answer success once they are recorded.** Every CSAT capture (webchat, voice, email and SMS) and
   every CSAT template change saved its data and then failed on its audit record, whose category `csat` the audit
   table did not accept, so the call answered 500 for work that was done. The mail service took that answer as a
@@ -313,14 +332,14 @@ Platform consumes, and what it does about each:
   start-up and keeps every existing audit record. A change to a user's listen phone, whose audit record was dropped
   the same way (the change itself was saved), is now recorded under `auth`, with the administrator's other changes
   to a user. A new governance test reads the categories the code writes and the ones the migrations accept, and fails
-  when they disagree. (#694)
+  when they disagree. (#695, #694)
 - **The production stack runs the web console.** `docker/docker-compose.production.yml` started a gateway that sends
   the console's pages to a `web` service, but the stack had none, so the gateway restarted in a loop (`host not found
   in upstream "web:80"`) and neither the console nor the Api was reachable through it. The stack now runs the
   published Web image as `web`, at the same release as the reference SMB stack (`PLATFORM_WEB_TAG`, read from the
   shell or `docker/.env`; `scripts/check-smb-pins.py` keeps the two stacks on one release). A new governance test
   reads the nginx configuration each compose service mounts and fails when the stack has no service for a host it
-  proxies to, or starts that service only under a profile the proxy does not share. (#688)
+  proxies to, or starts that service only under a profile the proxy does not share. (#692, #688)
 - **CSAT email replies reach the Api once the reply mailbox is on.** With `Imap__Enabled=true`, the mail service
   needs the Api's address (`CsatCapture__ApiBaseAddress`) and the mailbox's tenant, host, user and password to read
   replies and record their ratings, and `docker/.env.production.example` listed none of them: a stack started from it
@@ -334,7 +353,7 @@ Platform consumes, and what it does about each:
   `Imap__Enabled` (`IMAP_ENABLED`) back to `false`. An unset
   `CsatCapture__ServiceKey` now sends `Services__ServiceKey`, the key the Api checks on that call, so you set the key
   once. `scripts/check-env-example-startup-settings.py` also reads these settings from the mail service's code and
-  fails when an env file a stack hands the mail service does not list them next to `Imap__Enabled`. (#691)
+  fails when an env file a stack hands the mail service does not list them next to `Imap__Enabled`. (#693, #691)
 - **The production stack starts from its example settings.** `docker/.env.production.example` left out settings the
   services of `docker/docker-compose.production.yml` refuse to start without, so a stack started from a copy of it
   restarted in a loop with the reason only in the logs: the mail service stopped without `Imap__TokenSigningSecret`,
@@ -351,7 +370,7 @@ Platform consumes, and what it does about each:
   `scripts/check-env-example-startup-settings.py`, reads from the code which settings the Api and the mail service
   refuse to start without and fails when the env file a stack hands them lacks one, and
   `scripts/check-compose-postgres-password.py` now fails when Postgres does not read the env file the services take
-  `PGPASSWORD` from. (#683)
+  `PGPASSWORD` from. (#687, #683)
 - **Asterisk installed with the Kubernetes Helm chart loads its endpoints from the platform's database.** The chart
   passed the database settings under names nothing read, and its start command replaced the image's own, so Asterisk
   kept a sample configuration, never connected to Postgres and loaded no endpoints, queues or trunks from it. The
@@ -360,7 +379,7 @@ Platform consumes, and what it does about each:
   backslash or a space kept exactly as given. It also ships the realtime mappings, so `pjsip show endpoints` lists the
   endpoints stored in Postgres next to the chart's own load-test endpoint. Asterisk now refuses to start when one of
   the five settings is empty. `scripts/check-asterisk-realtime.py` now also checks the chart against the platform
-  chart's database settings. (#682)
+  chart's database settings. (#686, #682)
 - **Asterisk in the full stack and the demo stack loads its endpoints, queues and trunks again.** Asterisk read its
   configuration from a database the stack does not create (`platform` instead of `verbara` in
   `docker/docker-compose.full.yml`) and with a password the stack does not use (the demo stack's, and any stack started
@@ -384,14 +403,14 @@ Platform consumes, and what it does about each:
   secret's variable is now `PGPASSWORD` instead of `PG_PASSWORD`: a `ConnectionStrings__*` you added to the Api or
   realtime deployment that expands `$(PG_PASSWORD)` must drop its `Password=` when you upgrade, or it sends that text
   as the password. A new CI check, `scripts/check-compose-postgres-password.py`, fails when a stack, an env file
-  under `docker/` or a Helm chart puts the password in a connection string again. (#673)
+  under `docker/` or a Helm chart puts the password in a connection string again. (#678, #673)
 - **The demo stack's realtime service starts.** In `docker/demo/docker-compose.demo.yml` the realtime service had no
   Postgres connection string, so it stopped at startup with "ConnectionStrings:Cluster (or :Postgres fallback) is
   required for leader election" and restarted in a loop, whatever `POSTGRES_PASSWORD` was set to; the gateway, which
   waits for it, never started. It now gets the same database as the demo's Api, with the password
   as `PGPASSWORD`, and waits for Postgres to be healthy. `scripts/check-compose-postgres-password.py` now also fails
   when a stack under `docker/` runs the realtime image without `ConnectionStrings__Cluster` or
-  `ConnectionStrings__Postgres`, in its `environment:` or its `env_file:`. (#679)
+  `ConnectionStrings__Postgres`, in its `environment:` or its `env_file:`. (#685, #679)
 - **An ended Agent Assist session leaves the Monitor list sooner when the shared store blips.** With Redis, a failed
   removal of a session's Monitor record, when the session ends or its tenants come into conflict, is now retried up
   to four times in about 1.75 s instead of being left until the record expires (last update + 15 s). Until the
@@ -402,14 +421,14 @@ Platform consumes, and what it does about each:
   images to `v2.34.1`, twelve releases back, so a cluster installed from the chart as shipped ran a month-old Platform.
   Both images now default to `v2.41.3` by tag and manifest-list digest (the digests of the `v2.41.3` GitHub Release
   and the release ledger, which agree), `appVersion` is `2.41.3` and the chart version is `0.2.13`. The chart needs no
-  other setting for this release. (#468)
+  other setting for this release. (#720, #468)
 - **The guides that start the full stack set up its `docker/.env` first.** Since #689 compose does not start
   `docker/docker-compose.full.yml` until `docker/.env` holds `SERVICE_KEY`, and only `docs/getting-started.md` showed
   that step. `CONTRIBUTING.md`, `docker/README.md` and the operations guides that start or drive that stack
   (`first-deploy.md`, `first-realistic-demo.md`, `auth-horizontal-scaling.md`, `chaos-test-report-local.md`,
   `identity-redis.md`, `load-test-baseline.md`, `resilience-runbook.md`, `synthetic-monitoring-verification.md`) now
   say to copy `docker/.env.full.example` to `docker/.env` and fill in `SERVICE_KEY`, or link to that step. Every
-  compose command on that file reads it, `logs`, `exec` and `down` included. Documentation only. (#726)
+  compose command on that file reads it, `logs`, `exec` and `down` included. Documentation only. (#740, #726)
 
 ### Dependencies
 
@@ -440,7 +459,9 @@ Platform consumes, and what it does about each:
 - **Verbara.Sdk.Pro `2.34.0-pro` → `2.35.0-pro`**, the 21 `Verbara.Sdk.Pro.*` pins. It brings the voice survey
   hand-off Platform now performs (Pro decides whether and how to survey, the Api plays the question and records the
   key press), the caller's channel on the end-of-conversation signal, and one CSAT error count per failed survey
-  where Pro counted some twice.
+  where Pro counted some twice. (#764)
+- GitHub Actions: `github/codeql-action` 4.39.3 → 4.39.5 and `sigstore/cosign-installer` 4.1.3 → 4.1.4, in the
+  `github-actions` group. (#707, #755)
 
 ### Upgrading
 
@@ -452,17 +473,17 @@ Platform consumes, and what it does about each:
     default) before the upgrade: the Api pods do not start until it exists.
   - Full development stack (`docker/docker-compose.full.yml`): `CSAT_WEBCHAT_TOKEN_SECRET` in `docker/.env`; unset,
     it uses a fixed local value that is not for production.
-  - Elsewhere: `Csat__WebChatTokenSecret`. Until it is set, webchat visitors are not asked to rate.
+  - Elsewhere: `Csat__WebChatTokenSecret`. Until it is set, webchat visitors are not asked to rate. (#764)
 - **If you mount your own Asterisk configuration, take the new `[stasis-queue]` context.** Copy it from
   `docker/asterisk-config/extensions.conf` as it is, including the last line, a `Hangup()` with nothing inside the
   brackets: a call that ends there after an agent's connection failed keeps the failure as its end reason only in that
-  form. With the old context, calls run as before and no caller is asked to rate.
+  form. With the old context, calls run as before and no caller is asked to rate. (#764)
 - **If you build your own Asterisk image, ship the `csat/rate` question.** The shipped image creates it at build time
   with a speech synthesizer (`espeak-ng`, run by `docker/gen-csat-prompts.sh`) for `en`, `es` and `pt`, under
   `/var/lib/asterisk/sounds/<language>/csat/`; the voice is synthetic, so you may replace those files with your own
-  recordings under the same name. Without the file, a caller who would be asked to rate is let go at once.
+  recordings under the same name. Without the file, a caller who would be asked to rate is let go at once. (#764)
 - **Repeated webchat or voice ratings are reduced to the first** by the migration described in **Fixed**; export them
-  first if you need them.
+  first if you need them. (#764)
 
 ### Known limitations
 
@@ -472,20 +493,20 @@ Platform consumes, and what it does about each:
   - B talks with no voice capacity unit and can receive chats meanwhile;
   - B cannot transfer the call (`403` `not-owner`);
   - the callback rescue and the leg verdict are judged on A;
-  - and A's pending pause does not drain.
+  - and A's pending pause does not drain. (#748)
 - **A first agent who goes Offline past the grace period while B talks leaves the call `failoverStuck`**, shown as
-  escalated on the supervisor board, until the same follow-up.
+  escalated on the supervisor board, until the same follow-up. (#748)
 - **On a re-queued call the CDR names B, while the conversation, its wrap-up and its typification are A's**, until the
-  same follow-up.
+  same follow-up. (#748)
 - **Gate F.** No Platform release that carries this change is delivered outside the test lab with voice transfer
   enabled before `voice-conversation-follows-the-call` (queue, agent and external transfers) merges, unless the owner
   signs that release. The same gate holds the follow-ups that project the stored final state and the Asterisk instance
-  identity.
+  identity. (#748)
 - **Pro `2.34.0-pro`'s Known limitations that reach Platform.** Live statistics count Sdk `2.11.0` connections wrongly:
   Platform registers and reads the live aggregator, but nothing feeds it, so the limitation stays dormant here; its
   fix is owned by Pro's `analytics-aggregator-receives-live-events`. After a transfer, the first agent's Agent Assist
   session can keep transcribing and publishing to that agent while the second agent gets no assistance; its fix is
-  owned by Pro's `agent-assist-host-call-filter`.
+  owned by Pro's `agent-assist-host-call-filter`. (#748)
 - **Agent Assist produces no rule-based suggestions and no live compliance alerts yet.** The `2.40.0` notes say that
   suggestions and compliance alerts reach the agent. The path that delivers them works, but nothing produces them: the
   engine runs with Pro's default keyword provider over an empty list and no compliance monitor, and the keyword and
@@ -494,7 +515,8 @@ Platform consumes, and what it does about each:
   the live transcript, the caller's sentiment and, since `2.41.0`, a supervisor's text whisper as an
   `agentassist.suggestion`. Post-call QA compliance (`GET /api/v1/analytics/qa-availability`) is a separate feature and
   is not affected. Rules that each tenant writes and the engine reads are the follow-up `agent-assist-rules-per-tenant`.
-- **Voice and webchat CSAT limits of this release.**
+  (#752)
+- **Voice and webchat CSAT limits of this release.** (#764)
   - Transferred calls are not surveyed.
   - No voice CSAT on Helm: the Helm Asterisk chart does not run Platform's dialplan.
   - A webchat visitor connected to another Api replica than the one that closed the conversation sees the rating panel
