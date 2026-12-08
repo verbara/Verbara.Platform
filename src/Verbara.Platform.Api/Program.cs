@@ -1470,8 +1470,12 @@ if (app.Environment.IsProduction())
 {
     var configErrors = new List<string>();
 
-    if (string.IsNullOrEmpty(serviceKey) || serviceKey == "platform_internal_secret")
-        configErrors.Add("Services:ServiceKey must be configured (not default) in production");
+    // The empty test stays inline: scripts/check-env-example-startup-settings.py reads it from here. A shipped or
+    // short key is ServiceKeyPolicy's, whose lists the same script reads.
+    if (string.IsNullOrEmpty(serviceKey))
+        configErrors.Add("Services:ServiceKey must be configured in production");
+    else if (Verbara.Platform.Api.ServiceKeyPolicy.RefusalFor(serviceKey) is { } serviceKeyRefusal)
+        configErrors.Add(serviceKeyRefusal);
 
     if (corsOrigins.Contains("*"))
         configErrors.Add("CORS_ORIGINS must not contain '*' in production");
