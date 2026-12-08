@@ -91,12 +91,13 @@ public sealed class CsatEmailReplyTokenSecretTests
         var secret = new CsatEmailReplyTokenSecret(configuration, logger);
         using var barrier = new Barrier(callers);
 
-        var readers = Enumerable.Range(0, callers).Select(_ => Task.Run(() =>
+        // Dedicated threads: a starved thread pool would start the callers too late to meet on the barrier.
+        var readers = Enumerable.Range(0, callers).Select(_ => Task.Factory.StartNew(() =>
         {
             if (!barrier.SignalAndWait(bound))
                 throw new TimeoutException("the callers did not meet on the barrier within 5 s");
             return secret.IsUsable;
-        })).ToArray();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
         configuration.ReleaseAfterBarrier(barrier, bound);
 
         var usable = await Task.WhenAll(readers).WaitAsync(TimeSpan.FromSeconds(15));
