@@ -110,7 +110,8 @@ public sealed class ServiceKeyPolicyHostTests : IClassFixture<Routing.SkillCatal
     {
         const string helmFormerDefault = "r55-staging-service-key-change-in-prod";
         var connectionString = await _postgres.CreateDatabaseAsync();
-        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = baseFactory.WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
             builder.UseSetting("Services:ServiceKey", helmFormerDefault);

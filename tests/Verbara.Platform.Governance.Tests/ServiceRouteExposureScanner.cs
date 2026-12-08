@@ -38,6 +38,9 @@ internal static partial class ServiceRouteExposureScanner
     /// <summary>The version classes the Api routes, or a gateway could be asked for (empty = the unversioned alias).</summary>
     private static readonly string[] Versions = ["v1/", "V1/", "v1.0/", "v2/", ""];
 
+    /// <summary>The version classes the dot-segment probes use: versioned and the unversioned alias.</summary>
+    private static readonly string[] DotProbeVersions = ["v1/", ""];
+
     /// <summary>Paths with no dot segment that the dot-segment refusal must leave alone.</summary>
     internal static readonly string[] RefusalNegatives =
     [
@@ -88,15 +91,13 @@ internal static partial class ServiceRouteExposureScanner
     {
         var probes = new List<string>();
         string[] dotDot = ["..", "%2e%2e", "%2E.", ".%2e", "%2E%2E"];
-        foreach (var family in Families)
+        foreach (var rest in Families.Select(f => f.Replace("{id}", id, StringComparison.Ordinal)))
         {
-            var rest = family.Replace("{id}", id, StringComparison.Ordinal);
             var slash = rest.IndexOf('/', StringComparison.Ordinal);
             var head = rest[..slash];
             var tail = rest[(slash + 1)..];
-            foreach (var version in new[] { "v1/", "" })
+            foreach (var prefix in DotProbeVersions.Select(version => "/api/" + version + head))
             {
-                var prefix = "/api/" + version + head;
                 foreach (var dots in dotDot)
                 {
                     probes.Add($"{prefix}//{dots}/{tail}");
