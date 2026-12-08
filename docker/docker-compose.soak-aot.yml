@@ -12,8 +12,8 @@
 #     livequeue) don't exercise AMI/ARI, and asterisk:22-loadtest isn't required
 #     to validate the AOT HTTP hot path.
 #
-# Usage:
-#   IMAGE=ghcr.io/verbara/platform/api:v2.4.0 \
+# Usage (a generated service key: the image refuses a short or shipped one):
+#   IMAGE=ghcr.io/verbara/platform/api:v2.4.0 SERVICE_KEY="$(openssl rand -hex 32)" \
 #   docker compose -f docker/docker-compose.loadtest.yml \
 #                  -f docker/docker-compose.soak-aot.yml up -d postgres redis platform-api
 
@@ -38,7 +38,7 @@ services:
       ASPNETCORE_URLS: "http://+:8080"
       # Production config guards (the published image runs in Production and
       # validates these at boot). Soak-representative values:
-      Services__ServiceKey: "soak-aot-service-key-0x20260520"
+      Services__ServiceKey: ${SERVICE_KEY:?set SERVICE_KEY (openssl rand -hex 32)}
       CORS_ORIGINS: "http://localhost:8080"
       Asterisk__Ami__Username: "loadtest"
       Asterisk__Ami__Password: "loadtest"

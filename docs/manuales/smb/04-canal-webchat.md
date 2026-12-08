@@ -50,7 +50,7 @@ El canal WebChat permite que un visitante anónimo del sitio web del cliente ini
 >
 > ```nginx
 > location /ws/ {
->   proxy_pass http://<api>:5000;
+>   proxy_pass http://<host-de-verbara>:80;
 >   proxy_http_version 1.1;
 >   proxy_set_header Upgrade $http_upgrade;
 >   proxy_set_header Connection "upgrade";
@@ -59,6 +59,8 @@ El canal WebChat permite que un visitante anónimo del sitio web del cliente ini
 >   proxy_read_timeout 3600s;
 > }
 > ```
+>
+> Apuntá tu proxy al `nginx-gateway` de Verbara (el puerto `WEB_HTTP_PORT` del host, 80 por default), nunca directo al puerto 5000 del API: el gateway es la única puerta de entrada desde otra máquina, y el puerto 5000 sólo atiende en el propio host. Si tu proxy corre en el mismo host que Verbara, fuera de Docker, en un stack que publica el API en el loopback (`127.0.0.1:5000`), también sirve `proxy_pass http://127.0.0.1:5000;`.
 
 > 💡 El SDK (`verbara-webchat.js`) sólo pinta la burbuja y carga el iframe. Las llamadas al API las hace el **iframe** (`/webchat/embed/`), aislado del sitio del cliente. El operador no necesita saber esto para embeber, pero explica por qué sólo hay un `<script>` y ningún `<div>` que montar.
 

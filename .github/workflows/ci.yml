@@ -625,10 +625,14 @@ jobs:
           ASPNETCORE_ENVIRONMENT: Production
           ASPNETCORE_URLS: http://127.0.0.1:8099
           ConnectionStrings__Postgres: "Host=127.0.0.1;Port=5432;Database=platform_ci;Username=platform_ci;Password=platform_ci"
-          Services__ServiceKey: ci-graceful-stop-key
           CORS_ORIGINS: http://localhost
           Asterisk__Ami__Hostname: ""
-        run: bash "$GITHUB_WORKSPACE/scripts/check-graceful-stop.sh" ./Verbara.Platform.Api http://127.0.0.1:8099 60
+        # Production refuses a service key this repository has shipped or one shorter than 32 bytes, so the
+        # step generates one for each run.
+        run: |
+          Services__ServiceKey="$(openssl rand -hex 32)"
+          export Services__ServiceKey
+          bash "$GITHUB_WORKSPACE/scripts/check-graceful-stop.sh" ./Verbara.Platform.Api http://127.0.0.1:8099 60
 
   # Endpoint invariant gates (verbara-meta/ADR-0012 Ola 2 — gates #6 + #9). Two
   # deterministic checks with no model in the loop, both freeze-current/ratchet:
@@ -701,3 +705,8 @@ jobs:
       # (--ledger) runs locally whenever the pins move.
       - name: Helm chart image pins follow releases
         run: python3 scripts/check-helm-image-pins.py
+      # The platform Helm chart reads Services__ServiceKey for the Api and Realtime from a Secret the operator
+      # creates (secretKeyRef): no template sets it with `value:`, and no values*.yaml carries a serviceKey scalar,
+      # so the chart ships no key anyone can read. Offline; needs PyYAML.
+      - name: Helm chart reads the service key from a Secret
+        run: python3 scripts/check-helm-service-key.py
