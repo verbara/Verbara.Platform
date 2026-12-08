@@ -29,6 +29,9 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
     private const string CallerChannel = "PJSIP/t-7f3a-0000002a";
     private const string CallerNumber = "+5215550100";
 
+    /// <summary>The email reply secret (32+ bytes) an email-dispatching host needs; no other value stands in for it.</summary>
+    internal const string EmailReplySecret = "csat-email-reply-secret-0123456789abcdef";
+
     private readonly UnifiedPlatformApiFactory _factory;
 
     public CsatVoiceSignalToReleaseTests(UnifiedPlatformApiFactory factory) => _factory = factory;
@@ -136,7 +139,7 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
 
         public static async Task<Rig> CreateAsync(
             UnifiedPlatformApiFactory factory, string? preferredChannel, bool activeSurvey, string? email,
-            int samplingRatePercent = 100, bool platformSurvey = false)
+            int samplingRatePercent = 100, bool platformSurvey = false, string? emailReplySecret = EmailReplySecret)
         {
             var survey = new RecordingVoiceSurvey();
             var emails = new List<CsatEmailRequest>();
@@ -151,15 +154,20 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
             licenseGuard.CanExecuteAsync(Arg.Any<LicenseFeature>(), Arg.Any<CancellationToken>())
                 .Returns(new LicenseGuardResult(true, null));
 
-            var host = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            var host = factory.WithWebHostBuilder(builder =>
             {
-                Replace<ILicenseGuard>(services, licenseGuard);
-                Replace<ICsatEmailDispatcher>(services, dispatcher);
-                if (!platformSurvey)
-                    Replace<ICsatVoiceSurvey>(services, survey);
-                // The email body is not under test: a fixed template keeps the dispatch off the template store.
-                Replace<ICsatTemplateProvider>(services, new FixedTemplateProvider());
-            }));
+                if (emailReplySecret is not null)
+                    builder.UseSetting("Csat:Email:TokenSigningSecret", emailReplySecret);
+                builder.ConfigureServices(services =>
+                {
+                    Replace<ILicenseGuard>(services, licenseGuard);
+                    Replace<ICsatEmailDispatcher>(services, dispatcher);
+                    if (!platformSurvey)
+                        Replace<ICsatVoiceSurvey>(services, survey);
+                    // The email body is not under test: a fixed template keeps the dispatch off the template store.
+                    Replace<ICsatTemplateProvider>(services, new FixedTemplateProvider());
+                });
+            });
             var sp = host.Services;
 
             // Each derived host has its own in-memory stores; an active survey seeded by the host is removed first.
