@@ -1,14 +1,33 @@
 ARG ASTERISK_VERSION=22
 
-# Build stage: synthesize the voice CSAT prompt `csat/rate` for en, es and pt (csat-reaches-the-customer,
-# design D-prompt). Only the generated files reach the final image; the synthesizer stays here.
-FROM andrius/asterisk:${ASTERISK_VERSION} AS csat-prompts
+# Build stage: synthesize the voice CSAT prompt `csat/rate` for en, es and pt with Piper text-to-speech
+# (piper-tts, GPL-3.0-or-later). Only the generated audio reaches the final image; Piper, its wheels and the
+# voice models stay in this stage. Provenance of the voices: docs/operations/csat-runbook.md.
+# This stage is pinned to one base image digest (andrius/asterisk 22, Debian 13, Python 3.13) on purpose and
+# must not follow ${ASTERISK_VERSION}: csat-prompts.requirements.lock holds cp313 x86_64 wheels, so another
+# Python fails the hash-locked install. Only raw audio crosses stages, so the final stage can be any version.
+FROM andrius/asterisk:22@sha256:591baf17c6c047574d39c6e21565eac959e2330a4e5f02ea5399ea829038cf03 AS csat-prompts
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends espeak-ng sox \
+    && apt-get install -y --no-install-recommends python3-venv sox curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+COPY csat-prompts.requirements.lock /tmp/csat-prompts.requirements.lock
+RUN python3 -m venv /opt/piper \
+    && /opt/piper/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: --no-deps \
+        -r /tmp/csat-prompts.requirements.lock
+# Voice models from Hugging Face rhasspy/piper-voices at a pinned commit, checked by sha256 before synthesis.
+ARG PIPER_VOICES_REVISION=7e394cbe8861b97c4b4bccbae60f2ce57dcd916f
+COPY csat-prompts.voices.sha256 /opt/piper-voices/csat-prompts.voices.sha256
+RUN cd /opt/piper-voices \
+    && base="https://huggingface.co/rhasspy/piper-voices/resolve/${PIPER_VOICES_REVISION}" \
+    && for v in en/en_US/joe/medium/en_US-joe-medium es/es_ES/davefx/medium/es_ES-davefx-medium \
+                pt/pt_BR/cadu/medium/pt_BR-cadu-medium; do \
+           curl -fsSL "$base/$v.onnx" -o "${v##*/}.onnx" \
+           && curl -fsSL "$base/$v.onnx.json" -o "${v##*/}.onnx.json" || exit 1; \
+       done \
+    && sha256sum -c csat-prompts.voices.sha256
 COPY gen-csat-prompts.sh /usr/local/bin/gen-csat-prompts.sh
-RUN sh /usr/local/bin/gen-csat-prompts.sh /csat-sounds
+RUN PATH="/opt/piper/bin:$PATH" sh /usr/local/bin/gen-csat-prompts.sh /csat-sounds /opt/piper-voices
 
 FROM andrius/asterisk:${ASTERISK_VERSION}
 

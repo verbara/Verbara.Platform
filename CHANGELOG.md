@@ -43,6 +43,17 @@ and **Upgrading** first.
 - **The gateway and the balancer answer 404 to a path with a `.` or `..` segment**, literal or percent-encoded, before
   they choose a route. Browsers resolve such segments before they send a request, so no console request has one.
 - CI's Production boot step (graceful stop of the AOT binary) generates its service key for each run.
+- **The voice CSAT question sounds natural.** The Asterisk image now synthesizes the question `csat/rate` with Piper
+  text-to-speech instead of `espeak-ng`, one voice per language: `en_US-joe-medium`, `es_ES-davefx-medium` and
+  `pt_BR-cadu-medium`. The Spanish voice has a Spain accent. The texts, formats, level and file paths are unchanged.
+  Piper, its Python packages and the voice models are pinned by sha256 and run only in the image's discarded build
+  stage; the image ships only the generated audio. Building the Asterisk image now also reaches `pypi.org`,
+  `files.pythonhosted.org` and `huggingface.co`. To get the new voice, rebuild the Asterisk image and recreate its
+  container with `--renew-anon-volumes`: the base image keeps `/var/lib/asterisk/sounds` in a volume, so a plain
+  `up -d` keeps the old recordings. The operator guide (`docs/operations/csat-runbook.md`) now describes voice CSAT,
+  where the recordings come from, and how to replace them with your own by mounting a directory over
+  `/var/lib/asterisk/sounds/<language>/csat/`; it also states what `preview-voice` does (silence from the default
+  synthesizer, not the caller's recording).
 
 ### Added
 
