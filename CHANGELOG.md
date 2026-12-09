@@ -31,6 +31,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   their upgrade section lists what changes from v2.41.3: a newly generated service key, the Api port answering on the
   host only in the stacks that publish it, and the required email survey reply secret.
 
+- **The verified stack publishes the Api's own port on the host loopback only.** `docker/docker-compose.verified.yml`
+  publishes `platform-api` as `127.0.0.1:5000:5000`, the rule the full, demo and production stacks already follow.
+  Nothing in the stack used the published port: the console reaches the Api over the Compose network and the
+  healthcheck runs inside the container. Tools on the host keep working (`curl http://localhost:5000/...`); another
+  machine reaches the stack through the console on port 8080, or through the `ports: !override` recipe in
+  `docker/README.md`. A `docker-compose.verified.<version>.yml` that `verbara-quickstart.sh` generated earlier keeps the
+  old binding until it is generated again. `ComposeApiPortBindingTests` now also covers a stack whose front door is
+  the published Web image, not only one that mounts `nginx-gateway.conf`, so the verified stack is in scope.
+
 ### Added
 
 - **CI checks where Realtime and the mail service call the Api.** `scripts/check-service-caller-routing.py` (in the

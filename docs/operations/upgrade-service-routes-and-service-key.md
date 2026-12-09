@@ -77,12 +77,21 @@ or percent-encoded. Browsers resolve such segments before they send a request, s
 ## 4. Helm and the verified stack: the key is the protection
 
 On the Helm chart the service routes stay reachable through the api and console hostnames, and on
-`docker/docker-compose.verified.yml` through ports 5000 and 8080. There the service key is the only protection.
+`docker/docker-compose.verified.yml` through port 8080 and, in v2.44.0, port 5000. There the service key is the only protection.
 Generate a new key; do not copy the chart's former default into the Secret, because until step 2's pin lands the
 pinned image still accepts it. In v2.44.0 the verified stack sets no service key of its own: add one to its
 `platform-api` service. From the next release the stack reads `SERVICE_KEY` from `docker/.env` and will not start
 without it: copy `docker/.env.verified.example` to `docker/.env` and set `SERVICE_KEY` there instead of editing the
 service.
+
+From the next release the verified stack also publishes the Api's own port on the host loopback only
+(`127.0.0.1:5000:5000`), as the full, demo and production stacks do (section 3). Nothing in the stack uses the
+published port: the console reaches the Api over the Compose network, and the healthcheck runs inside the container.
+Tools on the host keep working (`curl http://localhost:5000/...`); another machine reaches the stack through the
+console on port 8080. To open port 5000 to other hosts anyway, write the `ports: !override` recipe of section 3 and
+accept that the service routes are then reachable from those hosts, protected only by the service key. A
+`docker-compose.verified.<version>.yml` that `verbara-quickstart.sh` generated earlier keeps the old binding until you
+generate it again from the new template.
 
 ## Rollback
 
