@@ -24,6 +24,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and manifest-list digest (the Release table and the authorized-digests ledger agree, and both signatures verify), and
   `Chart.yaml` moves to version 0.2.15 with `appVersion` 2.44.0. With the default images the Api now refuses every
   shipped service key at start. Before `helm upgrade`, create the Secrets that v2.44.0's **Upgrading** section names.
+- **The SMB reference stack runs API `v2.44.0` with Web `v3.33.0-web`.** The pair moves together, since
+  `v3.33.0-web` requires Platform v2.43.0 or later: `docker/.env.reference-smb.example` and the reference compose
+  defaults move from `v2.41.3` and `v3.32.1-web`, the production compose's Web default and the Helm chart's
+  `web.image.tag` follow the Web pin, and `Chart.yaml` moves to version 0.2.16. The SMB manuals name the new pair, and
+  their upgrade section lists what changes from v2.41.3: a newly generated service key, the Api port answering on the
+  host only in the stacks that publish it, and the required email survey reply secret.
 
 ### Added
 
