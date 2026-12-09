@@ -37,6 +37,23 @@ former `api.serviceKey` value is no longer read, and a render that still
 sets it fails. On Helm the service routes stay reachable through the api
 and console hostnames, and the service key is what protects them.
 
+## CSAT email reply secret
+
+The Api signs the reply address of each CSAT survey email with a secret it
+reads from a Secret the chart does not create. Create it before
+`helm install` or `helm upgrade`, in the chart's namespace, with the value of
+the mail service's `Imap__TokenSigningSecret` (32 bytes or more), or with a
+random one when no mail service runs:
+
+```sh
+kubectl -n <namespace> create secret generic csat-email-reply-token-secret \
+  --from-literal=key="$(openssl rand -base64 32)"
+```
+
+`api.csat.emailReplyTokenSecret.name` and `api.csat.emailReplyTokenSecret.key`
+name it. Without it the new Api pods do not start. A value shorter than 32
+bytes leaves the Api running with no survey emails.
+
 ## Local KVM dev cluster override
 
 The maintainer's k3s/Talos lab pushes images to a local registry on
