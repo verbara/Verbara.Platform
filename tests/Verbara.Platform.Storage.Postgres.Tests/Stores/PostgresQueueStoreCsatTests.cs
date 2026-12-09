@@ -30,7 +30,6 @@ public sealed class PostgresQueueStoreCsatTests : IClassFixture<MigrationsFixtur
             Csat = new CsatConfig(
                 Enabled: true,
                 PreferredChannel: "webchat",
-                PromptTemplateId: EntityId.From("tpl-1"),
                 SamplingRatePercent: 20),
         };
 
@@ -41,7 +40,6 @@ public sealed class PostgresQueueStoreCsatTests : IClassFixture<MigrationsFixtur
         loaded!.Csat.Should().NotBeNull();
         loaded.Csat!.Enabled.Should().BeTrue();
         loaded.Csat.PreferredChannel.Should().Be("webchat");
-        loaded.Csat.PromptTemplateId.Should().Be(EntityId.From("tpl-1"));
         loaded.Csat.SamplingRatePercent.Should().Be(20);
     }
 
@@ -75,11 +73,11 @@ public sealed class PostgresQueueStoreCsatTests : IClassFixture<MigrationsFixtur
             TenantId = tenant,
             Name = "Support",
             CreatedAt = DateTimeOffset.UtcNow,
-            Csat = new CsatConfig(true, "webchat", null, 20),
+            Csat = new CsatConfig(true, "webchat", 20),
         };
         await _store.SaveAsync(queue, CancellationToken.None);
 
-        queue.Csat = new CsatConfig(true, "sms", null, 50);
+        queue.Csat = new CsatConfig(true, "sms", 50);
         await _store.SaveAsync(queue, CancellationToken.None);
 
         var loaded = await _store.GetByIdAsync(tenant, queue.QueueId, CancellationToken.None);
@@ -97,7 +95,7 @@ public sealed class PostgresQueueStoreCsatTests : IClassFixture<MigrationsFixtur
             TenantId = tenant,
             Name = "Bad",
             CreatedAt = DateTimeOffset.UtcNow,
-            Csat = new CsatConfig(true, "webchat", null, 150),
+            Csat = new CsatConfig(true, "webchat", 150),
         };
 
         var act = () => _store.SaveAsync(queue, CancellationToken.None);

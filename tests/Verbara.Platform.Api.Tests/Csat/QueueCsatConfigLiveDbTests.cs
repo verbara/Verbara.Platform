@@ -13,8 +13,9 @@ namespace Verbara.Platform.Api.Tests.Csat;
 /// <summary>
 /// csat-reaches-the-customer task 1.3 (spec csat "Per-queue CSAT configuration", scenarios "Queue CSAT config
 /// round-trips" and "Sampling rate constraint enforced"): through the real host over a real PostgreSQL, a queue
-/// update's <c>csat</c> lands in the four <c>queue_configs</c> columns and reads back the same, and a sampling rate
-/// written outside 0..100 by SQL is refused by the CHECK constraint.
+/// update's <c>csat</c> lands in the three <c>queue_configs</c> columns and reads back the same, and a sampling rate
+/// written outside 0..100 by SQL is refused by the CHECK constraint. queue-csat-drops-template-choice: a
+/// <c>promptTemplateId</c> an older client still sends is neither stored in <c>csat_prompt_id</c> nor returned.
 /// </summary>
 public sealed class QueueCsatConfigLiveDbTests : IClassFixture<ConversationClockReconcileLiveDbTests.PostgresContainer>
 {
@@ -23,7 +24,7 @@ public sealed class QueueCsatConfigLiveDbTests : IClassFixture<ConversationClock
     public QueueCsatConfigLiveDbTests(ConversationClockReconcileLiveDbTests.PostgresContainer postgres) => _postgres = postgres;
 
     [Fact]
-    public async Task UpdateQueue_ShouldWriteTheFourCsatColumns_WhenAnAdminSetsTheCsatConfig()
+    public async Task UpdateQueue_ShouldWriteTheThreeCsatColumnsAndNoTemplate_WhenAnOlderClientStillSendsATemplateId()
     {
         await using var env = await Env.CreateAsync(_postgres);
         var queueId = await env.CreateQueueAsync("Support");
@@ -34,7 +35,7 @@ public sealed class QueueCsatConfigLiveDbTests : IClassFixture<ConversationClock
             {
                 ["csat"] = new Dictionary<string, object?>
                 {
-                    ["enabled"] = true, ["preferredChannel"] = "webchat", ["promptTemplateId"] = null, ["samplingRatePercent"] = 20,
+                    ["enabled"] = true, ["preferredChannel"] = "webchat", ["promptTemplateId"] = "tpl-old", ["samplingRatePercent"] = 20,
                 },
             }));
         var body = await response.Content.ReadAsStringAsync();
@@ -45,7 +46,7 @@ public sealed class QueueCsatConfigLiveDbTests : IClassFixture<ConversationClock
         response.StatusCode.Should().Be(HttpStatusCode.OK, body);
         csat["enabled"]!.GetValue<bool>().Should().BeTrue();
         csat["preferredChannel"]!.GetValue<string>().Should().Be("webchat");
-        csat["promptTemplateId"].Should().BeNull();
+        csat.AsObject().ContainsKey("promptTemplateId").Should().BeFalse();
         csat["samplingRatePercent"]!.GetValue<int>().Should().Be(20);
         (await env.RowAsync(queueId)).Should().Be("True|webchat||20");
     }
@@ -104,7 +105,7 @@ public sealed class QueueCsatConfigLiveDbTests : IClassFixture<ConversationClock
             return JsonNode.Parse(body)!["id"]!.GetValue<string>();
         }
 
-        /// <summary>The queue's four CSAT columns as <c>enabled|channel|prompt|rate</c>.</summary>
+        /// <summary>The queue's CSAT columns, the unused <c>csat_prompt_id</c> included, as <c>enabled|channel|prompt|rate</c>.</summary>
         public async Task<string> RowAsync(string queueId)
         {
             await using var cmd = _db.CreateCommand(

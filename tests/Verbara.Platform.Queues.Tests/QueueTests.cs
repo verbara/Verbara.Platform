@@ -70,14 +70,12 @@ public class QueueTests
             Csat = new CsatConfig(
                 Enabled: true,
                 PreferredChannel: "webchat",
-                PromptTemplateId: EntityId.From("tpl-1"),
                 SamplingRatePercent: 20),
         };
 
         queue.Csat.Should().NotBeNull();
         queue.Csat!.Enabled.Should().BeTrue();
         queue.Csat.PreferredChannel.Should().Be("webchat");
-        queue.Csat.PromptTemplateId.Should().Be(EntityId.From("tpl-1"));
         queue.Csat.SamplingRatePercent.Should().Be(20);
     }
 }

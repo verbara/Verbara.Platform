@@ -266,7 +266,7 @@ public sealed class CsatWebChatSolicitationTests
             queues.GetByIdAsync(tenant, queueId, Arg.Any<CancellationToken>()).Returns(Task.FromResult<Queue?>(new Queue
             {
                 QueueId = queueId, TenantId = tenant, Name = QueueName,
-                Csat = new CsatConfig(true, "webchat", null, 100), CreatedAt = DateTimeOffset.UtcNow,
+                Csat = new CsatConfig(true, "webchat", 100), CreatedAt = DateTimeOffset.UtcNow,
             }));
             var surveys = Substitute.For<ISurveyStore>();
             surveys.GetActiveAsync(tenant, Arg.Any<CancellationToken>()).Returns(Task.FromResult<IReadOnlyList<Survey>>(withSurvey

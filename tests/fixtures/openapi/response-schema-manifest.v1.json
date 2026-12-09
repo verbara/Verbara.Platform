@@ -346,7 +346,6 @@
         "QueueCsatConfigDto": [
           "enabled",
           "preferredChannel",
-          "promptTemplateId",
           "samplingRatePercent"
         ],
         "QuotaDto": [

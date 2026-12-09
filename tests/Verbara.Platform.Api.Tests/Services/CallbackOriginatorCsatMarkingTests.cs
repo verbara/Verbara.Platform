@@ -72,7 +72,7 @@ public sealed class CallbackOriginatorCsatMarkingTests
     [Fact]
     public async Task OriginateCallbackAsync_ShouldMarkTheCall_WhenTheOriginQueueHasCsatEnabled()
     {
-        var action = await OriginateAsync(new CsatConfig(true, null, null, 100));
+        var action = await OriginateAsync(new CsatConfig(true, null, 100));
 
         VarOf(action, "CSAT_OFFER").Should().Be("1");
         VarOf(action, "CSAT_QOPTS").Should().Be("c");
@@ -84,7 +84,7 @@ public sealed class CallbackOriginatorCsatMarkingTests
     [InlineData(null)]
     public async Task OriginateCallbackAsync_ShouldNotMarkTheCall_WhenTheOriginQueueHasNoCsat(bool? enabled)
     {
-        var action = await OriginateAsync(enabled is null ? null : new CsatConfig(enabled.Value, null, null, 100));
+        var action = await OriginateAsync(enabled is null ? null : new CsatConfig(enabled.Value, null, 100));
 
         VarOf(action, "CSAT_OFFER").Should().BeNull();
         VarOf(action, "CSAT_QOPTS").Should().BeNull();

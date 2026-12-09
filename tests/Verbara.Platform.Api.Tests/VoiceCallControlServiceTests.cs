@@ -146,7 +146,7 @@ public sealed class VoiceCallControlServiceTests : IDisposable
         _queues.GetByIdAsync(TenantId, queueId, Arg.Any<CancellationToken>()).Returns(new Queue
         {
             QueueId = queueId, TenantId = TenantId, Name = "Sales", CreatedAt = DateTimeOffset.UtcNow,
-            Csat = new CsatConfig(targetCsatEnabled, null, null, 100),
+            Csat = new CsatConfig(targetCsatEnabled, null, 100),
         });
         var sut = CreateService();
 

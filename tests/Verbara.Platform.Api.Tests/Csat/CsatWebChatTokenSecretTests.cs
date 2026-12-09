@@ -122,7 +122,7 @@ public sealed class CsatWebChatTokenSecretTests : IDisposable
         await services.GetRequiredService<IQueueStore>().SaveAsync(new Queue
         {
             QueueId = queueId, TenantId = tenant, Name = FixtureQueue,
-            Csat = new CsatConfig(true, "webchat", null, 100), CreatedAt = DateTimeOffset.UtcNow,
+            Csat = new CsatConfig(true, "webchat", 100), CreatedAt = DateTimeOffset.UtcNow,
         }, CancellationToken.None);
         await services.GetRequiredService<ISurveyStore>().SaveAsync(new Survey
         {

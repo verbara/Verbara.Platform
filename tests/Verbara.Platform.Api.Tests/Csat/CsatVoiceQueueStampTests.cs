@@ -194,7 +194,7 @@ public sealed class CsatVoiceQueueStampTests
                 QueueId = EntityId.New(),
                 TenantId = new TenantId(Tenant),
                 Name = "zz-csat",
-                Csat = new CsatConfig(true, null, null, 100),
+                Csat = new CsatConfig(true, null, 100),
                 CreatedAt = Now,
             };
             await Queues.SaveAsync(csat, CancellationToken.None);

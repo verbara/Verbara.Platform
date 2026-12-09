@@ -91,7 +91,7 @@ public sealed class CsatVoiceEntryTests : IDisposable
             QueueId = QueueId,
             TenantId = new TenantId(Tenant),
             Name = "support-tier1",
-            Csat = new CsatConfig(Enabled: true, PreferredChannel: null, PromptTemplateId: null, SamplingRatePercent: 100),
+            Csat = new CsatConfig(Enabled: true, PreferredChannel: null, SamplingRatePercent: 100),
             CreatedAt = T0,
         });
         _surveys.GetActiveAsync(new TenantId(Tenant), Arg.Any<CancellationToken>()).Returns(

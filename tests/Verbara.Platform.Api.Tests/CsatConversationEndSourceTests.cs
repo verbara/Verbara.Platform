@@ -98,7 +98,7 @@ public sealed class CsatConversationEndSourceTests
                 QueueId = QueueId,
                 TenantId = Tenant,
                 Name = "support",
-                Csat = new CsatConfig(Enabled: true, PreferredChannel: "webchat", PromptTemplateId: null, SamplingRatePercent: 100),
+                Csat = new CsatConfig(Enabled: true, PreferredChannel: "webchat", SamplingRatePercent: 100),
                 CreatedAt = DateTimeOffset.UtcNow,
             }));
 

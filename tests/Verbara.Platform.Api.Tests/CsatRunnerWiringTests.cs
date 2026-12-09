@@ -167,7 +167,7 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
             TenantId = tenant,
             Name = "wiring-e2e-queue",
             // Enabled + preferred webchat + 100% sampling so the orchestrator's gates all pass.
-            Csat = new CsatConfig(Enabled: true, PreferredChannel: "webchat", PromptTemplateId: null, SamplingRatePercent: 100),
+            Csat = new CsatConfig(Enabled: true, PreferredChannel: "webchat", SamplingRatePercent: 100),
             CreatedAt = DateTimeOffset.UtcNow,
         }, ct);
 
