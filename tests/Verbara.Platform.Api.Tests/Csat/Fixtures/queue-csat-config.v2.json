@@ -14,7 +14,7 @@
         "csat": {
           "enabled": true,
           "preferredChannel": "email",
-                "samplingRatePercent": 101
+          "samplingRatePercent": 101
         },
         "status": 400
       },
@@ -22,7 +22,7 @@
         "csat": {
           "enabled": true,
           "preferredChannel": "fax",
-                "samplingRatePercent": 30
+          "samplingRatePercent": 30
         },
         "status": 400
       }
