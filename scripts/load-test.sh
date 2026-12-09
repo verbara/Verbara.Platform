@@ -49,6 +49,13 @@ esac
 if [ "$PROFILE" = "fixture" ]; then
     COMPOSE_FILE="$ROOT/docker/docker-compose.loadtest.yml"
 
+    # The loadtest stack requires SERVICE_KEY (${SERVICE_KEY:?} in the compose file, read by every Compose call
+    # below, the cleanup's `down` included): the Api runs in Production and refuses to start without a key.
+    if [ -z "${SERVICE_KEY:-}" ]; then
+        SERVICE_KEY="$(openssl rand -hex 32)"
+    fi
+    export SERVICE_KEY
+
     cleanup() {
         if [ "${LOADTEST_KEEP:-0}" = "1" ]; then
             echo "[load-test] LOADTEST_KEEP=1 set; leaving stack up."

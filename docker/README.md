@@ -23,6 +23,7 @@ generate a digest-pinned compose file, pull, and bring the stack up.
 ```sh
 cd docker/
 ./verbara-quickstart.sh v2.0.1
+cp .env.verified.example .env   # then set SERVICE_KEY (openssl rand -hex 32) and the connection settings
 docker compose -f docker-compose.verified.v2.0.1.yml pull
 docker compose -f docker-compose.verified.v2.0.1.yml up -d
 ```
@@ -42,7 +43,11 @@ image without touching the registry:
 # 2. Edit docker-compose.verified.yml — replace
 #    sha256:REPLACE_WITH_MANIFEST_LIST_DIGEST with the digest from step 1.
 
-# 3. Bring up the stack
+# 3. Copy .env.verified.example to .env and fill it in. SERVICE_KEY is
+#    required (openssl rand -hex 32): compose refuses to start without it.
+cp .env.verified.example .env
+
+# 4. Bring up the stack
 docker compose -f docker-compose.verified.yml pull
 docker compose -f docker-compose.verified.yml up -d
 ```
@@ -79,7 +84,7 @@ with one of those licences an upgrade needs a current licence from Verbara.
 | `verbara-verify-image.sh` | Pre-flight cosign verify for a single image ref. |
 | `verbara-smoke-released.sh` | Post-release FUNCTIONAL smoke: composes the released (digest-pinned) images and runs one end-to-end journey (`/health/ready` binary polling + setup→login), then stops the API and requires its container to exit 0. `--local` builds the demo images instead — dev-only, does NOT verify the actually-released artifact. |
 | `verbara-quickstart.sh` | End-to-end wrapper: lookup -> verify -> generate -> pull -> up. |
-| `docker-compose.verified.yml` | Template — operators substitute their resolved digest. |
+| `docker-compose.verified.yml` | Template — operators substitute their resolved digest. It reads `.env`: copy `.env.verified.example` to `.env` and fill in `SERVICE_KEY` (`openssl rand -hex 32`); compose does not start it while `SERVICE_KEY` is empty. |
 | `docker-compose.full.yml` | Existing dev/demo full-stack compose (Asterisk + API + Web + storage). It reads `.env`: copy `.env.full.example` to `.env` and fill in `SERVICE_KEY` first ([Step 2 of getting-started.md](../docs/getting-started.md#step-2--start-the-full-stack)); compose does not start it while `SERVICE_KEY` is empty. |
 | `docker-compose.production.yml` | Existing production compose (no dev seeds, external storage assumed). Builds the Platform services from this tree and runs the published Web image at `PLATFORM_WEB_TAG` (the reference SMB stack's release). |
 

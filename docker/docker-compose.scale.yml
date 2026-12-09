@@ -125,7 +125,10 @@ services:
       platform-api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost/health"]
+      # 127.0.0.1, not localhost: in the container localhost resolves to ::1 first, busybox wget does not fall back
+      # to IPv4, and nginx-loadbalancer.conf listens on IPv4 only (a `listen [::]:80` would fail where the
+      # container has IPv6 turned off).
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
       interval: 10s
       timeout: 3s
       retries: 5

@@ -261,12 +261,48 @@ class CheckEnvExampleStartupSettingsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("mail reads Imap__Enabled", r.stdout)
 
-    def test_a_stack_without_env_file_is_left_to_its_defaults(self):
+    def test_a_stack_without_env_file_that_sets_the_service_key_inline_is_left_its_other_defaults(self):
+        # CORS_ORIGINS and the AMI pair are not set inline: the Api starts on its own defaults for them.
+        api = _service("platform-api", "Dockerfile", env_file=None,
+                       environment=["ASPNETCORE_ENVIRONMENT=Production", "Services__ServiceKey=${SERVICE_KEY:?set it}"])
+        self._stack(api + _MAIL_SVC, example=_COMPLETE)
+        self._write("docker/.env.production.example", _COMPLETE.replace("Services__ServiceKey=", "SERVICE_KEY="))
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_stack_without_env_file_that_never_sets_the_service_key_fails(self):
+        # docker/docker-compose.verified.yml before it set one: the Api, in Production, stops at start.
         api = _service("platform-api", "Dockerfile", env_file=None, environment=["ASPNETCORE_ENVIRONMENT=Production"])
+        self._stack(api + _MAIL_SVC, example=_COMPLETE)
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("docker/docker-compose.production.yml: platform-api refuses to start without "
+                      "Services__ServiceKey", r.stdout)
+        self.assertIn("does not set it", r.stdout)
+
+    def test_a_published_api_image_without_any_environment_fails_in_production(self):
+        self._write("docker/docker-compose.verified.yml",
+                    "services:\n  platform-api:\n    image: ghcr.io/verbara/platform/api@sha256:abc\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("docker/docker-compose.verified.yml: platform-api refuses to start without Services__ServiceKey",
+                      r.stdout)
+        self.assertIn(".env.<name>.example next to docker/docker-compose.verified.yml", r.stdout)
+
+    def test_a_stack_without_env_file_outside_production_is_left_to_its_defaults(self):
+        api = _service("platform-api", "Dockerfile", env_file=None, environment=["ASPNETCORE_ENVIRONMENT=Development"])
         self._stack(api + _MAIL_SVC, example=_COMPLETE)
         r = self._run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("production.yml:platform-api", r.stdout)
+
+    def test_a_service_key_in_appsettings_counts_for_a_stack_that_does_not_set_it(self):
+        self._write("src/Verbara.Platform.Api/appsettings.json",
+                    '{ "Services": { "ServiceKey": "from-appsettings" }, "Asterisk": { "Ami": { "Hostname": "" } } }\n')
+        api = _service("platform-api", "Dockerfile", env_file=None, environment=["ASPNETCORE_ENVIRONMENT=Production"])
+        self._stack(api + _MAIL_SVC, example=_COMPLETE)
+        r = self._run()
+        self.assertNotIn("refuses to start without Services__ServiceKey", r.stdout)
 
     def test_an_overlay_service_is_left_to_its_base(self):
         overlay = "  platform-api:\n    env_file: .env.production\n"
@@ -301,7 +337,7 @@ class CheckEnvExampleStartupSettingsTests(unittest.TestCase):
         self.assertIn("IsProduction", r.stderr)
 
     def test_exits_2_when_no_service_reads_an_env_file(self):
-        api = _service("platform-api", "Dockerfile", env_file=None)
+        api = _service("platform-api", "Dockerfile", env_file=None, environment=["ASPNETCORE_ENVIRONMENT=Development"])
         self._stack(api)
         r = self._run()
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
@@ -418,6 +454,9 @@ class CheckEnvExampleStartupSettingsTests(unittest.TestCase):
     # ${SERVICE_KEY:-<the default the Api refuses>}, and an operator copies docker/.env.full.example to run it.
     def _inline(self, environment, example=None, rel="docker/docker-compose.full.yml",
                 example_rel="docker/.env.full.example"):
+        if not any(e.startswith("Services__ServiceKey") for e in environment):
+            # Passed through from the shell that runs compose, so the case's own setting is the only one in question.
+            environment = environment + ["Services__ServiceKey"]
         api = _service("platform-api", "Dockerfile", env_file=None,
                        environment=["ASPNETCORE_ENVIRONMENT=Production"] + environment)
         self._write(rel, "services:\n" + api)
@@ -560,7 +599,9 @@ class CheckEnvExampleStartupSettingsTests(unittest.TestCase):
         self._inline(["Asterisk__Ami__Hostname=", "Asterisk__Ami__Password=${AMI_PASSWORD:-}"],
                      example="POSTGRES_PASSWORD=x\n")
         r = self._run()
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        # Only the service key (passed through from the shell) is checked: the AMI pair is not, with no hostname.
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("refuses to start without Asterisk__Ami__Password", r.stdout)
 
     # The service-key policy (service-routes-stay-inside): Program.cs keeps the empty test inline and asks
     # ServiceKeyPolicy for the rest, a key shorter than MinimumBytes of UTF-8 or one of ShippedKeys.
@@ -681,6 +722,10 @@ class CheckEnvExampleStartupSettingsTests(unittest.TestCase):
         self.assertIn("docker/docker-compose.production.yml:mail", r.stdout)
         # The full stack passes its settings inline, read with docker/.env.full.example (#689).
         self.assertIn("docker/docker-compose.full.yml:platform-api", r.stdout)
+        # The verified (digest-pinned) stack, the load-test stack and the root dev stack set the service key inline.
+        self.assertIn("docker/docker-compose.verified.yml:platform-api", r.stdout)
+        self.assertIn("docker/docker-compose.loadtest.yml:platform-api", r.stdout)
+        self.assertIn("docker-compose.yml:platform,", r.stdout)
         # The mail service's reply-mailbox check is read from the code, so the repository run covers it.
         self.assertIn("CsatCapture__ApiBaseAddress (while Imap__Enabled is true)", r.stdout)
         # The reply-token secret is required only with the reply mailbox on (#690).

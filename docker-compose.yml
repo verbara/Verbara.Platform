@@ -5,6 +5,9 @@ services:
       - "5000:5000"
     environment:
       - ConnectionStrings__Postgres=Host=postgres;Database=platform;Username=postgres;Password=postgres
+      # The Api runs in Production and refuses to start without a service key: copy .env.example to .env and set
+      # SERVICE_KEY (openssl rand -hex 32).
+      - Services__ServiceKey=${SERVICE_KEY:?SERVICE_KEY is required - copy .env.example to .env and set it (openssl rand -hex 32)}
     depends_on:
       postgres:
         condition: service_healthy
@@ -22,7 +25,7 @@ services:
       # PR #1259) — mount the PARENT dir so the image manages its version subdir.
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-READY", "pg_isready"]
+      test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 5s
       timeout: 3s
       retries: 5
