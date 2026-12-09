@@ -69,6 +69,10 @@ reply address only with the email survey reply secret. Read **Changed — BREAKI
   synthesizer, not the caller's recording).
 - `scripts/check-compose-csat-reply-secret.py` (Invariant Gates) counts only `Csat__Email__TokenSigningSecret` on
   the Api, and fails a stack whose own default for it is shorter than 32 bytes. Its message never prints the value.
+- **The CSAT operator guide covers the email survey reply secret.** `docs/operations/csat-runbook.md` says the
+  Api and the mail service need the same value, 32 bytes or more, adds a symptom row for survey emails that are not
+  sent, and says that the `In-Reply-To` match cannot succeed today, so a reply whose token does not verify is lost.
+  `docker/.env.production.example` and the production compose file describe the setting the same way.
 
 ### Added
 
