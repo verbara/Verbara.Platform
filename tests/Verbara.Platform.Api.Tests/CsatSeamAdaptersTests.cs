@@ -199,6 +199,7 @@ public sealed class CsatSeamAdaptersTests
         var source = new CsatConversationEndSource(
             new PlatformEventBus(),
             conversationStore, queueStore, surveyStore, contactStore,
+            Csat.CsatEmailReplySecrets.Usable(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<CsatConversationEndSource>.Instance);
 
         CsatConversationEndedSignal? pushed = null;
@@ -247,6 +248,7 @@ public sealed class CsatSeamAdaptersTests
             Substitute.For<IQueueStore>(),
             Substitute.For<ISurveyStore>(),
             Substitute.For<IContactStore>(),
+            Csat.CsatEmailReplySecrets.Usable(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<CsatConversationEndSource>.Instance);
 
         var pushed = false;
@@ -327,6 +329,7 @@ public sealed class CsatSeamAdaptersTests
         var source = new CsatConversationEndSource(
             new PlatformEventBus(),
             conversationStore, queueStore, surveyStore, contactStore,
+            Csat.CsatEmailReplySecrets.Usable(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<CsatConversationEndSource>.Instance);
 
         CsatConversationEndedSignal? pushed = null;
@@ -355,6 +358,7 @@ public sealed class CsatSeamAdaptersTests
         var source = new CsatConversationEndSource(
             new PlatformEventBus(),
             conversationStore, queueStore, surveyStore, contactStore,
+            Csat.CsatEmailReplySecrets.Usable(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<CsatConversationEndSource>.Instance);
 
         var pushed = false;
@@ -380,6 +384,7 @@ public sealed class CsatSeamAdaptersTests
         var source = new CsatConversationEndSource(
             new PlatformEventBus(),
             conversationStore, queueStore, surveyStore, contactStore,
+            Csat.CsatEmailReplySecrets.Usable(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<CsatConversationEndSource>.Instance);
 
         CsatConversationEndedSignal? pushed = null;
@@ -409,6 +414,7 @@ public sealed class CsatSeamAdaptersTests
         var source = new CsatConversationEndSource(
             new PlatformEventBus(),
             conversationStore, queueStore, surveyStore, contactStore,
+            Csat.CsatEmailReplySecrets.Usable(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<CsatConversationEndSource>.Instance);
 
         CsatConversationEndedSignal? pushed = null;

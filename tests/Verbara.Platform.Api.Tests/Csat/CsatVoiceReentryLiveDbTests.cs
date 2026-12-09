@@ -193,7 +193,7 @@ public sealed class CsatVoiceReentryLiveDbTests : IClassFixture<CsatVoiceReentry
             _sessions, _serverPool, _store, _identities, _contacts, _agents, _queues, _capacity, _bus, leader, _clock,
             NullLogger<VoiceConversationBridge>.Instance, TimeProvider.System);
         _endSource = new CsatConversationEndSource(
-            _bus, _store, _queues, _surveys, _contacts, NullLogger<CsatConversationEndSource>.Instance);
+            _bus, _store, _queues, _surveys, _contacts, CsatEmailReplySecrets.Usable(), NullLogger<CsatConversationEndSource>.Instance);
         _signalTap = _endSource.Ended.Subscribe(signal =>
         {
             lock (_signals)

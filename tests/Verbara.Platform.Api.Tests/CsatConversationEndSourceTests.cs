@@ -119,7 +119,7 @@ public sealed class CsatConversationEndSourceTests
 
         using var bus = new PlatformEventBus();
         var source = new CsatConversationEndSource(
-            bus, conversationStore, queueStore, surveyStore, contactStore, NullLogger<CsatConversationEndSource>.Instance);
+            bus, conversationStore, queueStore, surveyStore, contactStore, Csat.CsatEmailReplySecrets.Usable(), NullLogger<CsatConversationEndSource>.Instance);
 
         var pushed = new List<CsatConversationEndedSignal>();
         using var sub = source.Ended.Subscribe(pushed.Add);

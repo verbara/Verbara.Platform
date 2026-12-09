@@ -156,7 +156,7 @@ public sealed class CsatAgentAcceptedConversationLiveDbTests
 
             _endSource = new CsatConversationEndSource(
                 _bus, Conversations, _services.GetRequiredService<IQueueStore>(), _services.GetRequiredService<ISurveyStore>(),
-                _services.GetRequiredService<IContactStore>(), NullLogger<CsatConversationEndSource>.Instance);
+                _services.GetRequiredService<IContactStore>(), CsatEmailReplySecrets.Usable(), NullLogger<CsatConversationEndSource>.Instance);
             _signalTap = _endSource.Ended.Subscribe(s => { lock (_signals) _signals.Add(s); });
 
             var time = Substitute.For<TimeProvider>();

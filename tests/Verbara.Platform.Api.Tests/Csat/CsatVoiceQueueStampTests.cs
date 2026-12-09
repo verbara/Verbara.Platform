@@ -237,7 +237,7 @@ public sealed class CsatVoiceQueueStampTests
         {
             using var endSource = new CsatConversationEndSource(
                 _bus, Conversations, Queues, _services.GetRequiredService<ISurveyStore>(),
-                _services.GetRequiredService<IContactStore>(), NullLogger<CsatConversationEndSource>.Instance);
+                _services.GetRequiredService<IContactStore>(), CsatEmailReplySecrets.Usable(), NullLogger<CsatConversationEndSource>.Instance);
             var pushed = new List<CsatConversationEndedSignal>();
             using var tap = endSource.Ended.Subscribe(pushed.Add);
             // The survey step of the call pushes its signal (csat-reaches-the-customer task 2.3), with the caller leg

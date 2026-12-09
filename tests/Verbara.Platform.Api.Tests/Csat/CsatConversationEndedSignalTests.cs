@@ -112,6 +112,55 @@ public sealed class CsatConversationEndedSignalTests
         env.FallbackLogs().Should().ContainSingle();
     }
 
+    // csat-email-reply-secret-is-required task 3.1 (spec "Survey recipient follows the effective channel"): without a
+    // usable Csat:Email:TokenSigningSecret, email does not qualify.
+
+    [Fact]
+    public async Task HandleClosedAsync_ShouldEqualWebchatPreferredEmailFallback_WhenTheEmailReplySecretIsNotUsable()
+    {
+        using var env = await Env.CreateAsync(emailReplySecret: null);
+        await env.SeedQueueAsync("web-support", preferredChannel: "email");
+        await env.SeedWebchatAsync(email: "customer@example.com");
+
+        var signal = await env.EndAsync("conv-5d10b3a7", ConversationState.Closed);
+
+        using var scope = new AssertionScope();
+        AssertEqualsFixture(signal, "webchatPreferredEmailFallback");
+        env.FallbackLogs().Should().ContainSingle().Which.Message.Should().Contain("conv-5d10b3a7").And.Contain("email").And.Contain("webchat");
+        env.SecretWarnings().Should().ContainSingle().Which.Message.Should().Contain("is not set");
+    }
+
+    [Fact]
+    public async Task HandleClosedAsync_ShouldEqualTheVoiceFixture_WhenACallPreferredToEmailHasNoUsableReplySecret()
+    {
+        using var env = await Env.CreateAsync(emailReplySecret: null);
+        await env.SeedQueueAsync("support-tier1", preferredChannel: "email");
+        await env.SeedVoiceCallAsync(email: "customer@example.com");
+
+        var signal = await env.EndAsync("conv-8f2a1c4e", ConversationState.WrapUp);
+
+        AssertEqualsFixture(signal, "voice");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("csat-email-reply-secret-0123456")] // 31 bytes
+    public async Task HandleClosedAsync_ShouldPushNoSignal_WhenAnEmailConversationHasNoUsableReplySecret(string? secret)
+    {
+        using var env = await Env.CreateAsync(emailReplySecret: secret);
+        await env.SeedQueueAsync("CSAT lab", preferredChannel: null);
+        await env.SeedEmailAsync("conv-1b77d0e2", "customer@example.com");
+        await env.SeedEmailAsync("conv-2c88e1f3", "other@example.com");
+
+        await env.CloseAsync("conv-1b77d0e2");
+        await env.CloseAsync("conv-2c88e1f3");
+
+        using var scope = new AssertionScope();
+        env.Signals.Should().BeEmpty("the close handlers returned and pushed nothing");
+        env.SecretWarnings().Should().ContainSingle("two closes log one warning");
+    }
+
     private static void AssertEqualsFixture(CsatConversationEndedSignal signal, string example)
     {
         var expected = Fixture[example]!.AsObject().DeepClone().AsObject();
@@ -154,7 +203,7 @@ public sealed class CsatConversationEndedSignalTests
         private readonly ILoggerFactory _loggerFactory;
         private EntityId _queueId;
 
-        private Env()
+        private Env(string? emailReplySecret)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -163,6 +212,7 @@ public sealed class CsatConversationEndedSignalTests
             _loggerFactory = LoggerFactory.Create(b => b.AddProvider(_logs));
             _endSource = new CsatConversationEndSource(
                 _bus, Conversations, Queues, _services.GetRequiredService<ISurveyStore>(), Contacts,
+                CsatEmailReplySecrets.With(emailReplySecret, _loggerFactory.CreateLogger<CsatEmailReplyTokenSecret>()),
                 _loggerFactory.CreateLogger<CsatConversationEndSource>());
             _tap = _endSource.Ended.Subscribe(s => _signals.Add(s));
         }
@@ -173,9 +223,9 @@ public sealed class CsatConversationEndedSignalTests
 
         private IContactStore Contacts => _services.GetRequiredService<IContactStore>();
 
-        public static async Task<Env> CreateAsync()
+        public static async Task<Env> CreateAsync(string? emailReplySecret = CsatEmailReplySecrets.UsableValue)
         {
-            var env = new Env();
+            var env = new Env(emailReplySecret);
             await env._services.GetRequiredService<ISurveyStore>().SaveAsync(new Survey
             {
                 SurveyId = EntityId.From(SurveyId),
@@ -282,6 +332,21 @@ public sealed class CsatConversationEndedSignalTests
 
             return _signals.Should().ContainSingle().Subject;
         }
+
+        /// <summary>
+        /// Drives the close of a digital conversation and returns once the close handler has returned, the point at
+        /// which its signal, if any, has been pushed (csat-email-reply-secret-is-required task 3.1).
+        /// </summary>
+        public Task CloseAsync(string conversationId) => _endSource.HandleClosedAsync(
+            new ConversationStateChangedEvent(Tenant, conversationId, nameof(ConversationState.WrapUp), nameof(ConversationState.Closed)),
+            CancellationToken.None);
+
+        public IReadOnlyList<CsatConversationEndedSignal> Signals => _signals;
+
+        /// <summary>Every warning naming the email reply secret's setting.</summary>
+        public IReadOnlyList<CapturedLogRecord> SecretWarnings() =>
+            [.. _logs.Records.Where(r => r.Level == LogLevel.Warning
+                && r.Message.Contains(CsatEmailReplyTokenSecret.SettingName, StringComparison.Ordinal))];
 
         /// <summary>Every record of the end source's fallback line.</summary>
         public IReadOnlyList<CapturedLogRecord> FallbackLogs() =>

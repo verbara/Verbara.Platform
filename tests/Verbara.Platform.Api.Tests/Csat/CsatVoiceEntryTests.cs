@@ -135,7 +135,7 @@ public sealed class CsatVoiceEntryTests : IDisposable
             _queues, _capacity, _bus, leader, _clock, _loggerFactory.CreateLogger<VoiceConversationBridge>(),
             _time, meterFactory);
         _endSource = new CsatConversationEndSource(
-            _bus, _conversations, _queues, _surveys, _contacts, NullLogger<CsatConversationEndSource>.Instance);
+            _bus, _conversations, _queues, _surveys, _contacts, CsatEmailReplySecrets.Usable(), NullLogger<CsatConversationEndSource>.Instance);
         _tap = _endSource.Ended.Subscribe(signal =>
         {
             lock (_signals)
