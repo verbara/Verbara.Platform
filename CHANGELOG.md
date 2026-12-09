@@ -16,6 +16,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Chart.yaml` moves to version 0.2.15 with `appVersion` 2.44.0. With the default images the Api now refuses every
   shipped service key at start. Before `helm upgrade`, create the Secrets that v2.44.0's **Upgrading** section names.
 
+### Added
+
+- **CI checks where Realtime and the mail service call the Api.** `scripts/check-service-caller-routing.py` (in the
+  Invariant Gates job) fails when Realtime's `Services__PlatformApi__BaseUrl` or the mail service's
+  `CsatCapture__ApiBaseAddress` names anything but `http://platform-api:5000` in a compose file or a tracked `.env*`
+  file (commented lines included), or anything but the chart's `platform-api` Service in a Helm render, and when
+  Realtime's own fallback address changes. A caller pointed at a front door would get 404 from the service routes.
+
 ### Fixed
 
 - **The verified, load-test and root Docker stacks set the service key.** `docker/docker-compose.verified.yml`,

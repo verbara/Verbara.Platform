@@ -710,3 +710,10 @@ jobs:
       # so the chart ships no key anyone can read. Offline; needs PyYAML.
       - name: Helm chart reads the service key from a Secret
         run: python3 scripts/check-helm-service-key.py
+      # Realtime's service client (Services__PlatformApi__BaseUrl) and the mail service's CSAT reply forwarder
+      # (CsatCapture__ApiBaseAddress) call the Api's service routes, which answer only on the internal network: in
+      # every compose file, tracked .env* file (commented lines included) and Helm render (`helm template`, with each
+      # values*.yaml), they name http://platform-api:5000 or the chart's platform-api Service, never a front door or
+      # a public address. Realtime's fallback in its Program.cs too. Found by scanning, not by a list.
+      - name: Service callers use the inside address
+        run: python3 scripts/check-service-caller-routing.py
