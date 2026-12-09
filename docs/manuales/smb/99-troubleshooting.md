@@ -414,13 +414,19 @@ El script ya existe en `scripts/backup-pg.sh` con rotación a 30 días.
 4. **Si venís de una versión anterior a v2.27.0 — zona del día de medición.** Elegí `LICENSE_DAY_ZONE` (zona IANA, ej. `America/Bogota`; default `UTC`) **antes** del primer arranque: ese arranque la fija en la base y cambiarla después detiene el cierre diario de agentes licenciados hasta que se restaure.
 5. **Si venís de una versión anterior a v2.28.0 — sin vuelta atrás.** El primer arranque de v2.28.0 o posterior cifra los secretos de los canales en la base. Es de un solo sentido: una versión anterior ya no los puede leer. Desde ahí, volver atrás = restaurar el backup del paso 1.
 6. **Si venís de una versión anterior a v2.38.0 — conversaciones inactivas.** El primer arranque de v2.38.0 o posterior cierra, sin encuesta CSAT, toda conversación digital (no de voz: WhatsApp, WebChat, correo y los demás canales) abierta sin mensajes hace más de 72 horas. Corré antes los conteos de sólo lectura de `docs/operations/upgrade-2.38.0.md`; para no cerrarlas, poné `INACTIVITY_CLOSE_ENABLED=false` en el `.env` antes de arrancar.
-7. **Si venís de una versión anterior a v2.41.3 — leé los cambios que rompen compatibilidad.** Las secciones **Changed — BREAKING** y **Upgrading** de `CHANGELOG.md` de cada versión entre la tuya y v2.41.3 (desde v2.34.0: v2.36.0, v2.37.0, v2.38.0, v2.39.0, v2.40.0 y v2.41.0) dicen qué cambia para integraciones y scripts (el rango de `wrapUp.defaultWrapUpSeconds` en las colas, las respuestas de las sesiones, permisos, rutas de retención, el susurro del supervisor). La consola `v3.32.1-web` necesita Platform v2.41.0 o posterior: actualizá Api y Web juntos, nunca sólo uno.
+7. **Si venís de una versión anterior a v2.44.0 — leé los cambios que rompen compatibilidad.** Las secciones **Changed — BREAKING** y **Upgrading** de `CHANGELOG.md` de cada versión entre la tuya y v2.44.0 (desde v2.34.0: v2.36.0, v2.37.0, v2.38.0, v2.39.0, v2.40.0, v2.41.0, v2.43.0 y v2.44.0) dicen qué cambia para integraciones y scripts (el rango de `wrapUp.defaultWrapUpSeconds` en las colas, las respuestas de las sesiones, permisos, rutas de retención, el susurro del supervisor, las encuestas CSAT, las rutas de servicio). La consola `v3.33.0-web` necesita Platform v2.43.0 o posterior: actualizá Api y Web juntos, nunca sólo uno.
+8. **Si venís de v2.41.3 (o anterior) a v2.44.0 — tres cambios en el `.env` y en el acceso al Api:**
+   - **Clave de servicio generada.** `SERVICE_KEY` tiene que ser una clave tuya, nueva, de 32 bytes o más: `openssl rand -base64 32`. El `.env.reference-smb.example` ya no trae un valor (`SERVICE_KEY=` vacío, así que `docker compose` no arranca sin ella), y en Production el Api se niega a arrancar con una clave más corta o con cualquier clave publicada en el repositorio, incluido el placeholder `CHANGE_ME_32_CHARS_OF_BASE64_RANDOM` del ejemplo anterior. Si tu `.env` todavía tiene ese placeholder, generá una clave antes de arrancar; el Api, Realtime, Renderer y Mail leen la misma variable, así que no hay nada más que cambiar.
+   - **El puerto 5000 del Api, sólo en el host.** En este stack el Api no publica su puerto (sólo `expose: 5000` en la red de Compose) y todo entra por `nginx-gateway` en `WEB_HTTP_PORT`: no cambia nada. En los stacks que sí lo publican (production, full, demo) desde v2.44.0 queda en `127.0.0.1:5000`: un proxy, un balanceador o un Prometheus en otra máquina que apuntaba a `host:5000` pasa al gateway (puerto 80) o a la red de Compose (`platform-api:5000`). El gateway responde 404 a las rutas de servicio (`/api/<versión>/internal/...` y `/api/<versión>/csat/responses/{email,sms}`); Realtime y Mail las llaman por `http://platform-api:5000`. Detalle: `docs/operations/upgrade-service-routes-and-service-key.md`.
+   - **Secreto de respuesta de las encuestas por email, obligatorio.** El Api firma la dirección de respuesta de cada encuesta CSAT por email sólo con `CSAT_REPLY_TOKEN_SECRET` (el compose lo pasa al Api como `Csat__Email__TokenSigningSecret` y a Mail como `Imap__TokenSigningSecret`), de 32 bytes o más. Ya no hay respaldo: con un valor más corto el Api arranca, deja un aviso y no manda encuestas por email. Si tu valor tiene 32 bytes o más, no hay nada que hacer; si es más corto o es el placeholder del ejemplo, reemplazalo por `openssl rand -base64 32` y leé en el **Upgrading** de v2.44.0 cómo elegir entre esperar las respuestas pendientes o rotarlo ya.
+
+   Además, la pregunta CSAT de voz ahora suena con voces Piper: después de `dc build asterisk` (§9.4) recreá Asterisk con `dc up -d --renew-anon-volumes asterisk`; un `up -d` simple sigue reproduciendo las grabaciones viejas.
 
 ### 9.2 Cambios del `.env` (comparalo con el `.env.reference-smb.example` del tag nuevo)
 
 ```bash
 $ git fetch --tags
-$ git checkout v2.41.3
+$ git checkout v2.44.0
 $ diff <(command grep -oE '^[A-Z_]+=' docker/.env.reference-smb.example | sort) \
        <(command grep -oE '^[A-Z_]+=' docker/.env.reference-smb | sort)
 ```
@@ -436,13 +442,13 @@ $ diff <(command grep -oE '^[A-Z_]+=' docker/.env.reference-smb.example | sort) 
 Actualizá los tags:
 ```bash
 $ ${EDITOR:-nano} docker/.env.reference-smb
-# PLATFORM_API_TAG=v2.41.3         (aplica a api+realtime+renderer+mail; comparten tag)
-# PLATFORM_WEB_TAG=v3.32.1-web     (web tiene su propio tren de release)
+# PLATFORM_API_TAG=v2.44.0         (aplica a api+realtime+renderer+mail; comparten tag)
+# PLATFORM_WEB_TAG=v3.33.0-web     (web tiene su propio tren de release)
 ```
 
 ### 9.3 Instalaciones con licencia Pro
 
-Cada release del api tiene un digest nuevo; poné el de `ghcr.io/verbara/platform/api:v2.41.3` en `IMAGE_DIGEST` (está en las notas de la release). Las licencias emitidas desde el 2026-10-03 no llevan digests de imagen (verbara-meta/PDR-0003), así que actualizar no exige licencia nueva. Si tu `.lic` es anterior y lista digests (Pro/ADR-0011), pedí a Verbara una licencia actual **antes** de arrancar; si no, el api responde `License '…' is not authorised for the running container image.` (ver §1).
+Cada release del api tiene un digest nuevo; poné el de `ghcr.io/verbara/platform/api:v2.44.0` en `IMAGE_DIGEST` (está en las notas de la release). Las licencias emitidas desde el 2026-10-03 no llevan digests de imagen (verbara-meta/PDR-0003), así que actualizar no exige licencia nueva. Si tu `.lic` es anterior y lista digests (Pro/ADR-0011), pedí a Verbara una licencia actual **antes** de arrancar; si no, el api responde `License '…' is not authorised for the running container image.` (ver §1).
 
 ### 9.4 Verificar, construir y arrancar
 
@@ -450,10 +456,10 @@ Cada release del api tiene un digest nuevo; poné el de `ghcr.io/verbara/platfor
 # Firmas (5 imágenes, ADR-0023) — cosign v3+ con --insecure-ignore-tlog
 $ for img in api realtime renderer mail; do
     cosign verify --key docker/cosign.pub --insecure-ignore-tlog \
-        ghcr.io/verbara/platform/$img:v2.41.3
+        ghcr.io/verbara/platform/$img:v2.44.0
   done
 $ cosign verify --key docker/cosign.pub --insecure-ignore-tlog \
-    ghcr.io/verbara/platform/web:v3.32.1-web
+    ghcr.io/verbara/platform/web:v3.33.0-web
 
 # Asterisk se construye localmente: reconstruirlo con el Dockerfile del tag nuevo
 $ dc build asterisk
