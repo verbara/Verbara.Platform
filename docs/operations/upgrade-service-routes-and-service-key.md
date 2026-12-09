@@ -79,7 +79,9 @@ or percent-encoded. Browsers resolve such segments before they send a request, s
 On the Helm chart the service routes stay reachable through the api and console hostnames, and on
 `docker/docker-compose.verified.yml` through ports 5000 and 8080. There the service key is the only protection.
 Generate a new key; do not copy the chart's former default into the Secret, because until step 2's pin lands the
-pinned image still accepts it. The verified stack sets no service key of its own: add one to its `platform-api`
+pinned image still accepts it. In v2.44.0 the verified stack sets no service key of its own: add one to its
+`platform-api` service. From the next release the stack reads `SERVICE_KEY` from `docker/.env` and will not start
+without it: copy `docker/.env.verified.example` to `docker/.env` and set `SERVICE_KEY` there instead of editing the
 service.
 
 ## Rollback
