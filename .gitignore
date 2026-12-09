@@ -20,6 +20,7 @@ docs/superpowers/
 local-nuget-feed/
 docker/asterisk-config/keys/
 docker/.env
+/.env
 docker/.staging-admin-token
 .codex
 # R5.5 transient run artifacts — verbose logs + raw snapshots (the small

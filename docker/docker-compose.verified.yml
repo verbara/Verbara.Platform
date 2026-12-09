@@ -16,7 +16,13 @@
 #   3. Edit the lines below to substitute the resolved digest (the
 #        REPLACE_WITH_MANIFEST_LIST_DIGEST sentinel marks the line to edit).
 #
-#   4. Bring up the stack:
+#   4. Give the stack its settings: copy .env.verified.example to .env next to
+#      this file and fill it in. SERVICE_KEY is required — generate it with
+#        openssl rand -hex 32
+#      Compose refuses to start the stack without it, and the Api refuses a key
+#      shorter than 32 bytes or one this repository has shipped.
+#
+#   5. Bring up the stack:
 #        docker compose -f docker-compose.verified.yml up -d
 #
 # Why digest-pinned (not tag-pinned):
@@ -72,6 +78,9 @@ services:
       # Password-reset links and the OIDC redirect_uri are built from it, never from a
       # request's Host header.
       Platform__PublicBaseUrl: ${PUBLIC_BASE_URL}
+      # Service-to-service key the Api checks on its internal routes. Generated per
+      # deploy (openssl rand -hex 32), never a value copied from this repository.
+      Services__ServiceKey: ${SERVICE_KEY:?SERVICE_KEY is required - copy docker/.env.verified.example to docker/.env and set it (openssl rand -hex 32)}
     ports:
       - "5000:5000"
     volumes:

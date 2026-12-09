@@ -49,6 +49,9 @@ services:
       ConnectionStrings__Postgres: "Host=postgres;Database=verbara_loadtest;Username=loadtest;Password=loadtest"
       ConnectionStrings__Redis: "redis:6379"
       Loadtest__SeedTenant: "true"
+      # The Api runs in Production and refuses to start without a service key. scripts/load-test.sh generates one
+      # when SERVICE_KEY is unset; to run the stack by hand, set it (openssl rand -hex 32).
+      Services__ServiceKey: ${SERVICE_KEY:?SERVICE_KEY is required - run scripts/load-test.sh or set it (openssl rand -hex 32)}
     ports:
       - "8080:8080"
     depends_on:

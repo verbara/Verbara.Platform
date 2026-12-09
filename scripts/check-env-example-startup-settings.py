@@ -44,8 +44,9 @@ has no line for its variable; or when the value is empty, the check refuses an e
 (`string.IsNullOrEmpty(x)` in the production block, not as a condition) and only `${VAR:?...}` makes compose refuse
 it first (`${VAR}`, `${VAR:-}` and `${VAR?...}` start the service empty when the example leaves VAR empty). Otherwise
 a variable the example lists, set, empty or commented out, is the operator's to fill, as an empty `Key=` in an
-env_file is. A required key the service does not set inline, and the switch settings, are
-left to the service's own defaults. A service with neither `build:` nor `image:` is an overlay and is left to the file
+env_file is. A key the check refuses empty whatever else is set (the service key) that the service does not set
+inline, with no value in the Api's appsettings.json, fails: the service would stop at start. Any other required key the
+service does not set inline, and the switch settings, are left to the service's own defaults. A service with neither `build:` nor `image:` is an overlay and is left to the file
 it is layered on.
 Each failure line names the file, the service, the setting, where the code requires it and what to add.
 
@@ -385,9 +386,20 @@ def check_inline(rel, name, kind, service, root, requirements, example):
     checked = False
     failures = []
     for req in requirements.get(kind, []):
-        if req.switch is not None or req.env_name.lower() not in env:
+        if req.switch is not None:
             continue
         if req.production and environment not in ("", "Production"):
+            continue
+        if req.env_name.lower() not in env:
+            # Not set inline and no env_file: the service starts without it unless appsettings gives it a value. A
+            # key the check refuses empty, needed whatever else is set, then stops the service at start.
+            if (req.refuses_empty and req.when is None
+                    and not (kind == "api" and _appsettings_value(root, req.key))):
+                checked = True
+                example_name = shown or f"the stack's .env example (.env.<name>.example next to {rel})"
+                failures.append(f"{rel}: {name} refuses to start without {req.env_name} ({req.where}), and {rel} "
+                                f"does not set it; set it inline from a variable compose refuses to start without "
+                                f"(${{VAR:?...}}) and list that variable in {example_name}")
             continue
         if req.when is not None:
             when = env.get(req.when.replace(":", "__").lower())

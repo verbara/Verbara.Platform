@@ -16,6 +16,20 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Chart.yaml` moves to version 0.2.15 with `appVersion` 2.44.0. With the default images the Api now refuses every
   shipped service key at start. Before `helm upgrade`, create the Secrets that v2.44.0's **Upgrading** section names.
 
+### Fixed
+
+- **The verified, load-test and root Docker stacks set the service key.** `docker/docker-compose.verified.yml`,
+  `docker/docker-compose.loadtest.yml` and the root `docker-compose.yml` run the Api in Production, which refuses to
+  start without a service key, and none of them set one. Each now reads `SERVICE_KEY` and Compose refuses to start
+  the stack without it, with a message that says how to generate one (`openssl rand -hex 32`); the new
+  `docker/.env.verified.example`, `docker/.env.loadtest.example` and `.env.example` list it, and the root `.env` is
+  ignored by git. `scripts/load-test.sh` generates the key when it is unset, as `demo-reset.sh` does. The root stack's
+  Postgres healthcheck now uses a valid `CMD` form, so `docker compose config` accepts the file.
+- **CI sees a stack that never sets the service key.** `scripts/check-env-example-startup-settings.py` now fails
+  when an Api service that passes its settings inline runs in Production and does not set `Services__ServiceKey` at
+  all (and the Api's `appsettings.json` gives it none): before, such a stack was left to the Api's defaults and only
+  failed at start.
+
 ## [2.44.0] - 2026-12-09
 
 Service routes stay on the internal network, and the service key is one you generate (#770). CSAT survey emails sign

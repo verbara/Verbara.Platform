@@ -2,7 +2,8 @@
 
 The demo compose file requires `${SERVICE_KEY:?...}`, and Compose interpolates the whole file on every command, so
 each script that starts it exports a generated key before its first Compose call: `docker/demo/demo-reset.sh` and
-the post-release smoke `docker/verbara-smoke-released.sh` (gating in release.yml). Each script runs bounded and
+the post-release smoke `docker/verbara-smoke-released.sh` (gating in release.yml); `scripts/load-test.sh` does the
+same for `docker/docker-compose.loadtest.yml`. Each script runs bounded and
 isolated: a copy in a temp directory, a stub `docker` first on PATH that records every call and fails the first
 `up` (so the script ends before any health poll or HTTP call), and a stub `curl` that fails the test if it is ever
 called. `scripts/quickstart-smb.sh`, which an operator runs on their own host, is read, never run: it must refuse an
@@ -106,6 +107,31 @@ class ServiceKeyEntryPointsTest(unittest.TestCase):
     def test_smoke_local_generates_the_key_when_the_env_file_leaves_it_empty(self):
         result, calls = self._run("verbara-smoke-released.sh", ["--local"], "POSTGRES_PASSWORD=x\nSERVICE_KEY=\n")
         self._assert_one_generated_key(result, calls)
+
+    def test_load_test_fixture_generates_the_key_when_it_is_absent(self):
+        # scripts/load-test.sh starts docker/docker-compose.loadtest.yml, which requires SERVICE_KEY as well.
+        root, bin_dir, _tree = self._sandbox()
+        os.makedirs(os.path.join(root, "scripts"))
+        shutil.copy2(os.path.join(_REPO, "scripts", "load-test.sh"), os.path.join(root, "scripts", "load-test.sh"))
+        shutil.copy2(os.path.join(_REPO, "docker", "docker-compose.loadtest.yml"),
+                     os.path.join(root, "docker", "docker-compose.loadtest.yml"))
+        log = os.path.join(root, "docker.log")
+        marker = os.path.join(root, "curl.log")
+        for empty in (False, True):
+            with self.subTest(empty=empty):
+                if os.path.exists(log):
+                    os.remove(log)
+                env = {k: v for k, v in os.environ.items() if k not in ("SERVICE_KEY", "LOADTEST_PROFILE")}
+                if empty:
+                    env["SERVICE_KEY"] = ""
+                env.update(PATH=bin_dir + os.pathsep + env.get("PATH", ""), STUB_LOG=log, CURL_MARKER=marker)
+                result = subprocess.run(["bash", os.path.join(root, "scripts", "load-test.sh")], env=env,
+                                        capture_output=True, text=True, timeout=30, cwd=root)
+                with open(log, encoding="utf-8") as fh:
+                    calls = [json.loads(line) for line in fh if line.strip()]
+                self.assertFalse(os.path.exists(marker), "the script must end before it makes any HTTP call")
+                self._assert_one_generated_key(result, calls)
+                self.assertIn("down", calls[-1]["argv"], "the EXIT trap tears the stack down, with the same key")
 
     @unittest.skipUnless(shutil.which("docker") and subprocess.run(
         ["docker", "compose", "version"], capture_output=True, check=False).returncode == 0,
