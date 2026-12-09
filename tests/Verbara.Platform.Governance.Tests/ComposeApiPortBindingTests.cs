@@ -4,9 +4,11 @@ using System.Text.RegularExpressions;
 namespace Verbara.Platform.Governance.Tests;
 
 /// <summary>
-/// A tracked compose stack that runs <c>nginx-gateway</c>, and every overlay layered on one, publishes the Api's
-/// own port and any load balancer in front of it (a service that mounts <c>nginx-loadbalancer.conf</c>) on the
-/// host loopback only, so the gateway is the only way in from another host. The compose files are discovered
+/// A tracked compose stack with a front door, and every overlay layered on one, publishes the Api's own port and
+/// any load balancer in front of it (a service that mounts <c>nginx-loadbalancer.conf</c>) on the host loopback
+/// only, so the front door is the only way in from another host. A front door is a service that mounts
+/// <c>nginx-gateway.conf</c> or runs the published Web image (<c>ghcr.io/verbara/platform/web</c>), whose nginx
+/// serves the console and forwards <c>/api/</c>; the verified stack has only the latter. The compose files are discovered
 /// with <c>git ls-files</c>, never listed by hand, and each must be classified in <see cref="Classification"/> as a
 /// base stack or as an overlay on a named base; an unclassified file fails, so a new overlay is covered the
 /// day it is added. Includes liveness self-tests on fixture stacks.
@@ -15,6 +17,7 @@ public sealed partial class ComposeApiPortBindingTests
 {
     private const string GatewayConf = "nginx-gateway.conf";
     private const string LoadBalancerConf = "nginx-loadbalancer.conf";
+    private const string WebImage = "ghcr.io/verbara/platform/web";
 
     /// <summary>Each tracked compose file: <c>null</c> for a base stack, otherwise the base file it is layered on.</summary>
     private static readonly Dictionary<string, string?> Classification = new(StringComparer.Ordinal)
@@ -35,15 +38,19 @@ public sealed partial class ComposeApiPortBindingTests
     };
 
     [Fact]
-    public void ShippedStacks_ShouldPublishTheApiOnlyOnLoopback_WhenAGatewayFrontsThem()
+    public void ShippedStacks_ShouldPublishTheApiOnlyOnLoopback_WhenAFrontDoorFrontsThem()
     {
         var files = TrackedComposeFiles().ToDictionary(f => f, f => File.ReadAllText(RepoPath(f)), StringComparer.Ordinal);
 
-        files.Should().ContainKeys(["docker/docker-compose.full.yml", "docker/docker-compose.scale.yml"],
+        files.Should().ContainKeys(
+            ["docker/docker-compose.full.yml", "docker/docker-compose.scale.yml", "docker/docker-compose.verified.yml"],
             "the discovery must reach the tracked compose files; finding fewer means it broke");
+        IsFronted("docker/docker-compose.verified.yml", files.ToDictionary(
+                f => f.Key, f => ForwardedHeadersTopologyTests.ServiceBlocks(f.Value), StringComparer.Ordinal), Classification)
+            .Should().BeTrue("the verified stack is fronted by the Web image, so the loopback rule must reach it");
 
         string.Join(Environment.NewLine, Check(files, Classification)).Should().BeEmpty(
-            "another host must reach the Api only through the gateway, which answers 404 for the service routes; " +
+            "another host must reach the Api only through the front door, which answers 404 for the service routes; " +
             "an operator who needs the port elsewhere writes a 'ports: !override' and accepts the exposure");
     }
 
@@ -62,6 +69,40 @@ public sealed partial class ComposeApiPortBindingTests
     {
         Check(Fixture(api: "      - \"5000:5000\"\n"), FixtureClassification).Should().ContainSingle()
             .Which.Should().Contain("base.yml: service 'platform-api' publishes '5000:5000'");
+    }
+
+    [Fact]
+    public void Check_ShouldFlag_WhenAWebImageFrontedBasePublishesTheApiOnEveryInterface()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["base.yml"] = WebFrontedBase("      - \"5000:5000\"\n"),
+        };
+
+        Check(files, FixtureClassification).Should().ContainSingle()
+            .Which.Should().Contain("base.yml: service 'platform-api' publishes '5000:5000'");
+    }
+
+    [Fact]
+    public void Check_ShouldAccept_WhenAWebImageFrontedBasePublishesTheApiOnLoopback()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["base.yml"] = WebFrontedBase("      - \"127.0.0.1:5000:5000\"\n"),
+        };
+
+        Check(files, FixtureClassification).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Check_ShouldAccept_WhenNoFrontDoorRunsInTheStack()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["base.yml"] = "services:\n  platform-api:\n    image: api\n    ports:\n      - \"5000:5000\"\n",
+        };
+
+        Check(files, FixtureClassification).Should().BeEmpty();
     }
 
     [Fact]
@@ -133,6 +174,16 @@ public sealed partial class ComposeApiPortBindingTests
         ["overlay.yml"] = "base.yml",
     };
 
+    private static string WebFrontedBase(string api) =>
+        "services:\n" +
+        "  platform-api:\n" +
+        "    image: api\n" +
+        "    ports:\n" + api +
+        "  platform-web:\n" +
+        "    image: ghcr.io/verbara/platform/web@sha256:REPLACE_WITH_WEB_MANIFEST_LIST_DIGEST\n" +
+        "    ports:\n" +
+        "      - \"8080:80\"\n";
+
     private static Dictionary<string, string> Fixture(string api, string? overlay = null)
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -152,7 +203,7 @@ public sealed partial class ComposeApiPortBindingTests
         return files;
     }
 
-    /// <summary>Every way the stacks let another host reach the Api around the gateway; empty when none.</summary>
+    /// <summary>Every way the stacks let another host reach the Api around the front door; empty when none.</summary>
     internal static List<string> Check(IReadOnlyDictionary<string, string> files, IReadOnlyDictionary<string, string?> classification)
     {
         var violations = new List<string>();
@@ -174,7 +225,7 @@ public sealed partial class ComposeApiPortBindingTests
                 continue;
             }
 
-            if (!ReachesGateway(file, services, classification))
+            if (!IsFronted(file, services, classification))
                 continue;
 
             foreach (var (service, block) in services[file])
@@ -185,7 +236,7 @@ public sealed partial class ComposeApiPortBindingTests
                 {
                     violations.Add(
                         $"{file}: service '{service}' publishes '{entry}' on every host interface; publish it as " +
-                        "'127.0.0.1:<host>:<container>' so other hosts reach the Api only through the gateway.");
+                        "'127.0.0.1:<host>:<container>' so other hosts reach the Api only through the front door.");
                 }
             }
         }
@@ -193,7 +244,8 @@ public sealed partial class ComposeApiPortBindingTests
         return violations;
     }
 
-    private static bool ReachesGateway(
+    /// <summary>Whether the file, or a base it is layered on, runs a front door: the gateway or the Web image.</summary>
+    private static bool IsFronted(
         string file, Dictionary<string, Dictionary<string, string>> services, IReadOnlyDictionary<string, string?> classification)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -201,7 +253,7 @@ public sealed partial class ComposeApiPortBindingTests
         while (current is not null && seen.Add(current))
         {
             if (services.TryGetValue(current, out var blocks)
-                && blocks.Values.Any(b => b.Contains(GatewayConf, StringComparison.Ordinal)))
+                && blocks.Values.Any(b => b.Contains(GatewayConf, StringComparison.Ordinal) || RunsWebImage(b)))
             {
                 return true;
             }
@@ -248,6 +300,11 @@ public sealed partial class ComposeApiPortBindingTests
         return entries;
     }
 
+    private static bool RunsWebImage(string serviceBlock) =>
+        ImageLine().Matches(serviceBlock).Any(m => m.Groups["ref"].Value.StartsWith(WebImage, StringComparison.Ordinal)
+            && m.Groups["ref"].Value.Length > WebImage.Length
+            && m.Groups["ref"].Value[WebImage.Length] is ':' or '@');
+
     internal static bool IsLoopback(string entry) =>
         entry.StartsWith("127.0.0.1:", StringComparison.Ordinal) || entry.StartsWith("[::1]:", StringComparison.Ordinal);
 
@@ -278,6 +335,9 @@ public sealed partial class ComposeApiPortBindingTests
 
     [GeneratedRegex(@"^\s*(image|build):", RegexOptions.Multiline)]
     private static partial Regex ImageOrBuild();
+
+    [GeneratedRegex("""^\s+image:\s*["']?(?<ref>[^"'\s#]+)""", RegexOptions.Multiline)]
+    private static partial Regex ImageLine();
 
     [GeneratedRegex(@"^\s+ports:(?<rest>.*)$")]
     private static partial Regex PortsHeader();

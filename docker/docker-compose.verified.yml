@@ -81,8 +81,14 @@ services:
       # Service-to-service key the Api checks on its internal routes. Generated per
       # deploy (openssl rand -hex 32), never a value copied from this repository.
       Services__ServiceKey: ${SERVICE_KEY:?SERVICE_KEY is required - copy docker/.env.verified.example to docker/.env and set it (openssl rand -hex 32)}
+    # The Api's own port answers on the host loopback only, as in the full, production and demo stacks: the
+    # console (platform-web on :8080) reaches the Api over the Compose network, and the healthcheck runs inside
+    # the container. Other hosts use :8080. To open the port to other hosts, write a Compose override with
+    # `ports: !override` (docker/README.md, "Service routes and the Api's own port") and accept that the service
+    # routes are then reachable from those hosts, protected only by the service key (guarded by
+    # tests/Verbara.Platform.Governance.Tests/ComposeApiPortBindingTests.cs).
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     volumes:
       - ./license.lic:/etc/verbara/license.lic:ro
     healthcheck:

@@ -84,7 +84,7 @@ with one of those licences an upgrade needs a current licence from Verbara.
 | `verbara-verify-image.sh` | Pre-flight cosign verify for a single image ref. |
 | `verbara-smoke-released.sh` | Post-release FUNCTIONAL smoke: composes the released (digest-pinned) images and runs one end-to-end journey (`/health/ready` binary polling + setup→login), then stops the API and requires its container to exit 0. `--local` builds the demo images instead — dev-only, does NOT verify the actually-released artifact. |
 | `verbara-quickstart.sh` | End-to-end wrapper: lookup -> verify -> generate -> pull -> up. |
-| `docker-compose.verified.yml` | Template — operators substitute their resolved digest. It reads `.env`: copy `.env.verified.example` to `.env` and fill in `SERVICE_KEY` (`openssl rand -hex 32`); compose does not start it while `SERVICE_KEY` is empty. |
+| `docker-compose.verified.yml` | Template — operators substitute their resolved digest. It reads `.env`: copy `.env.verified.example` to `.env` and fill in `SERVICE_KEY` (`openssl rand -hex 32`); compose does not start it while `SERVICE_KEY` is empty. The Api answers on the host's loopback only (`127.0.0.1:5000`); other hosts reach the console on `:8080`. |
 | `docker-compose.full.yml` | Existing dev/demo full-stack compose (Asterisk + API + Web + storage). It reads `.env`: copy `.env.full.example` to `.env` and fill in `SERVICE_KEY` first ([Step 2 of getting-started.md](../docs/getting-started.md#step-2--start-the-full-stack)); compose does not start it while `SERVICE_KEY` is empty. |
 | `docker-compose.production.yml` | Existing production compose (no dev seeds, external storage assumed). Builds the Platform services from this tree and runs the published Web image at `PLATFORM_WEB_TAG` (the reference SMB stack's release). |
 
@@ -161,11 +161,14 @@ through a front door. So:
 - **They also answer 404 to a path with a `.` or `..` segment**, literal or
   percent-encoded (`/a/../b`, `/a/%2e%2e/b`), before any location is chosen. Browsers
   resolve such segments before they send a request, so the console never sends one.
-- **The Api's own port is published on the host loopback only** in the full, demo and
-  production stacks (`127.0.0.1:5000:5000`), and so is the scaling overlay's balancer
-  (`127.0.0.1:5000:80`). Tools on the host itself (`curl http://localhost:5000/...`, the
-  Web dev server's proxy, Playwright) keep working; another machine reaches the stack
-  through the gateway on port 80. The gateway does not forward `/metrics`: scrape it from
+- **The Api's own port is published on the host loopback only** in the full, demo,
+  production and verified stacks (`127.0.0.1:5000:5000`), and so is the scaling overlay's
+  balancer (`127.0.0.1:5000:80`). Tools on the host itself (`curl http://localhost:5000/...`,
+  the Web dev server's proxy, Playwright) keep working; another machine reaches the stack
+  through the gateway on port 80, or, in the verified stack, through the console on port
+  8080. The verified stack does so from the release after v2.44.0; a
+  `docker-compose.verified.<version>.yml` generated before then keeps the old binding until
+  you generate it again. The gateway does not forward `/metrics`: scrape it from
   the host or from inside the Compose network (`platform-api:5000`).
 - **To open the port to other hosts anyway**, write a Compose override and accept that the
   service routes and `/metrics` are then reachable from those hosts, protected only by the
