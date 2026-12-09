@@ -47,9 +47,9 @@ is down until the Secret exists.
 Remove `api.serviceKey` from your values. A render that still sets it fails with a message that names the Secret
 settings.
 
-Until the chart pins a release that contains the new start-up check, the image it runs refuses only an empty key or
-the development key. To get the refusal of the other shipped keys before then, override the Api and Realtime image
-digests with that release's (`--set api.image.tag=... --set api.image.digest=...`, and the same for `realtime`).
+From chart version 0.2.15 the chart pins `v2.44.0`, the first release whose Api refuses every shipped key at start.
+With an older chart, override the Api and Realtime images with `v2.44.0`'s tag and digest (`--set api.image.tag=...
+--set api.image.digest=...`, and the same for `realtime`).
 
 ## 3. Docker stacks: port 5000 answers on the host only
 
