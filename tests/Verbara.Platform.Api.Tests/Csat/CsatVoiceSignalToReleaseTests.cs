@@ -196,7 +196,7 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
                 QueueId = queueId,
                 TenantId = tenant,
                 Name = "support-tier1-" + queueId.Value[..8],
-                Csat = new CsatConfig(Enabled: true, PreferredChannel: preferredChannel, PromptTemplateId: null, SamplingRatePercent: samplingRatePercent),
+                Csat = new CsatConfig(Enabled: true, PreferredChannel: preferredChannel, SamplingRatePercent: samplingRatePercent),
                 CreatedAt = DateTimeOffset.UtcNow,
             }, ct);
             var surveys = sp.GetRequiredService<ISurveyStore>();

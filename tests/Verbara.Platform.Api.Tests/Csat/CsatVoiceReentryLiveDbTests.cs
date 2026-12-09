@@ -150,7 +150,7 @@ public sealed class CsatVoiceReentryLiveDbTests : IClassFixture<CsatVoiceReentry
             QueueId = _queueId,
             TenantId = new TenantId(_tenant),
             Name = "support",
-            Csat = new CsatConfig(Enabled: true, PreferredChannel: null, PromptTemplateId: null, SamplingRatePercent: 100),
+            Csat = new CsatConfig(Enabled: true, PreferredChannel: null, SamplingRatePercent: 100),
             CreatedAt = T0,
         };
         _queues.GetByIdAsync(new TenantId(_tenant), _queueId, Arg.Any<CancellationToken>()).Returns(queue);

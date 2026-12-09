@@ -418,7 +418,6 @@ internal static partial class AdminEndpoints
             ? new QueueCsatConfigDto(
                 csat.Enabled,
                 csat.PreferredChannel,
-                csat.PromptTemplateId is { } templateId ? templateId.Value : null,
                 csat.SamplingRatePercent)
             : null);
 
@@ -427,12 +426,12 @@ internal static partial class AdminEndpoints
 
     /// <summary>
     /// Validates a present <c>csat</c> member of a queue body (csat-reaches-the-customer, design D-settings-api): the
-    /// sampling rate is 0..100, the preferred channel is null or one of <see cref="CsatChannels"/>, and the template id
-    /// is null or names a CSAT template of the caller's tenant. Returns the config to store, or the 400 to answer.
-    /// An absent or null <c>csat</c> is not validated: it keeps the stored config.
+    /// sampling rate is 0..100 and the preferred channel is null or one of <see cref="CsatChannels"/>. Returns the
+    /// config to store, or the 400 to answer. An absent or null <c>csat</c> is not validated: it keeps the stored
+    /// config. There is no template member (queue-csat-drops-template-choice); one an older client still sends is
+    /// skipped by the JSON reader and never reaches here.
     /// </summary>
-    private static async Task<(CsatConfig? Config, BadRequest<ErrorResponse>? Refused)> ValidateCsatAsync(
-        QueueCsatConfigDto? csat, TenantId tenantId, ICsatTemplateStore templates, CancellationToken ct)
+    private static (CsatConfig? Config, BadRequest<ErrorResponse>? Refused) ValidateCsat(QueueCsatConfigDto? csat)
     {
         if (csat is null)
             return (null, null);
@@ -441,23 +440,13 @@ internal static partial class AdminEndpoints
         if (csat.PreferredChannel is { } channel && !CsatChannels.Contains(channel, StringComparer.Ordinal))
             return (null, TypedResults.BadRequest(new ErrorResponse("csat.preferredChannel must be null, voice, webchat, email or sms")));
 
-        EntityId? templateId = null;
-        if (csat.PromptTemplateId is { } rawTemplateId)
-        {
-            if (!EntityId.IsValid(rawTemplateId)
-                || await templates.GetByIdAsync(tenantId, EntityId.From(rawTemplateId), ct) is null)
-                return (null, TypedResults.BadRequest(new ErrorResponse("csat.promptTemplateId must name a CSAT template of this tenant")));
-            templateId = EntityId.From(rawTemplateId);
-        }
-
-        return (new CsatConfig(csat.Enabled, csat.PreferredChannel, templateId, csat.SamplingRatePercent), null);
+        return (new CsatConfig(csat.Enabled, csat.PreferredChannel, csat.SamplingRatePercent), null);
     }
 
     private static async Task<IResult> CreateQueue(
         HttpContext context,
         [FromBody] CreateQueueRequest body,
         [FromServices] IQueueStore store,
-        [FromServices] ICsatTemplateStore templates,
         IClock clock,
         CancellationToken ct)
     {
@@ -465,7 +454,7 @@ internal static partial class AdminEndpoints
             return refused;
 
         var tenantId = GetTenantId(context);
-        var (csat, csatRefused) = await ValidateCsatAsync(body.Csat, tenantId, templates, ct);
+        var (csat, csatRefused) = ValidateCsat(body.Csat);
         if (csatRefused is not null)
             return csatRefused;
         var queue = new Queue
@@ -525,7 +514,6 @@ internal static partial class AdminEndpoints
         HttpContext context,
         [FromBody] UpdateQueueRequest body,
         [FromServices] IQueueStore store,
-        [FromServices] ICsatTemplateStore templates,
         IClock clock,
         CancellationToken ct)
     {
@@ -539,7 +527,7 @@ internal static partial class AdminEndpoints
 
         // A present csat replaces the stored config whole; an absent or null one keeps it (enabled: false is the off
         // switch, a stored config cannot be cleared to null). Validated before anything on the queue changes.
-        var (csat, csatRefused) = await ValidateCsatAsync(body.Csat, tenantId, templates, ct);
+        var (csat, csatRefused) = ValidateCsat(body.Csat);
         if (csatRefused is not null)
             return csatRefused;
 

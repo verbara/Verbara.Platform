@@ -171,7 +171,7 @@ public sealed class CsatSeamAdaptersTests
                 QueueId = queueId,
                 TenantId = tenant,
                 Name = "support-tier1",
-                Csat = new CsatConfig(Enabled: true, PreferredChannel: "webchat", PromptTemplateId: null, SamplingRatePercent: 20),
+                Csat = new CsatConfig(Enabled: true, PreferredChannel: "webchat", SamplingRatePercent: 20),
                 CreatedAt = DateTimeOffset.UtcNow,
             }));
 
@@ -287,7 +287,7 @@ public sealed class CsatSeamAdaptersTests
                 QueueId = queueId,
                 TenantId = tenant,
                 Name = "support-tier1",
-                Csat = new CsatConfig(Enabled: csatEnabled, PreferredChannel: "voice", PromptTemplateId: null, SamplingRatePercent: 100),
+                Csat = new CsatConfig(Enabled: csatEnabled, PreferredChannel: "voice", SamplingRatePercent: 100),
                 CreatedAt = DateTimeOffset.UtcNow,
             }));
 

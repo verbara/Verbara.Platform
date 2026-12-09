@@ -303,7 +303,7 @@ public sealed class CsatWebChatSolicitationLiveDbTests
             await env.HostA.Services.GetRequiredService<IQueueStore>().SaveAsync(new Queue
             {
                 QueueId = env.QueueId, TenantId = Tenant, Name = QueueName,
-                Csat = new CsatConfig(true, "webchat", null, 100), CreatedAt = DateTimeOffset.UtcNow,
+                Csat = new CsatConfig(true, "webchat", 100), CreatedAt = DateTimeOffset.UtcNow,
             }, CancellationToken.None);
             await env.HostA.Services.GetRequiredService<ISurveyStore>().SaveAsync(new Survey
             {

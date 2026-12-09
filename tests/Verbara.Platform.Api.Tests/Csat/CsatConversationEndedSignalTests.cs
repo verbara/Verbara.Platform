@@ -251,7 +251,7 @@ public sealed class CsatConversationEndedSignalTests
                 QueueId = _queueId,
                 TenantId = new TenantId(Tenant),
                 Name = name,
-                Csat = new CsatConfig(true, preferredChannel, null, 100),
+                Csat = new CsatConfig(true, preferredChannel, 100),
                 CreatedAt = Now,
             }, CancellationToken.None);
         }

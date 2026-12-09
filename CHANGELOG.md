@@ -9,6 +9,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- **A queue's CSAT settings no longer have a template choice.** The `csat` object of the admin queue API (create,
+  update and every queue read) has three members: `enabled`, `preferredChannel` and `samplingRatePercent`.
+  `promptTemplateId` is no longer returned. A client that still sends it is not refused: the member is ignored, not
+  checked and not stored. The template a survey uses was never taken from the queue; it is still picked by tenant,
+  channel and locale. Migration 038 clears the template ids stored on queues and keeps the `csat_prompt_id` column, so
+  an earlier release still runs against the database after a rollback.
+
 ### Changed
 
 - **The Helm chart runs `v2.44.0` by default.** `values.yaml` pins the `api` and `realtime` images to `v2.44.0` by tag

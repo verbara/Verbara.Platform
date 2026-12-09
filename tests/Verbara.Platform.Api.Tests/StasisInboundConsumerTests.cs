@@ -200,8 +200,8 @@ public sealed class StasisInboundConsumerTests
         CreatedAt = DateTimeOffset.UtcNow,
     };
 
-    private static readonly CsatConfig CsatOn = new(Enabled: true, PreferredChannel: null, PromptTemplateId: null, SamplingRatePercent: 100);
-    private static readonly CsatConfig CsatOff = new(Enabled: false, PreferredChannel: null, PromptTemplateId: null, SamplingRatePercent: 100);
+    private static readonly CsatConfig CsatOn = new(Enabled: true, PreferredChannel: null, SamplingRatePercent: 100);
+    private static readonly CsatConfig CsatOff = new(Enabled: false, PreferredChannel: null, SamplingRatePercent: 100);
 
     /// <summary>The ARI channel calls of <paramref name="channels"/>, in order, as "Method:arg1" strings.</summary>
     private static List<string> ChannelCalls(IAriChannelsResource channels) =>

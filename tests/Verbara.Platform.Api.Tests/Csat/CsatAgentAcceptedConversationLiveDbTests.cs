@@ -231,7 +231,7 @@ public sealed class CsatAgentAcceptedConversationLiveDbTests
                 QueueId = EntityId.New(),
                 TenantId = new TenantId(Tenant),
                 Name = name,
-                Csat = new CsatConfig(true, null, null, 100),
+                Csat = new CsatConfig(true, null, 100),
                 CreatedAt = Now,
             };
             await _services.GetRequiredService<IQueueStore>().SaveAsync(queue, CancellationToken.None);

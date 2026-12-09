@@ -398,7 +398,7 @@ public sealed class CsatSurveyRecipientLiveDbTests
                 QueueId = EntityId.New(),
                 TenantId = new TenantId(Tenant),
                 Name = name,
-                Csat = new CsatConfig(enabled, preferredChannel, null, 100),
+                Csat = new CsatConfig(enabled, preferredChannel, 100),
                 CreatedAt = Now,
             };
             await _services.GetRequiredService<IQueueStore>().SaveAsync(queue, CancellationToken.None);

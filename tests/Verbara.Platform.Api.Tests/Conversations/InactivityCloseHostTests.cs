@@ -191,7 +191,7 @@ public sealed class InactivityCloseHostTests : IDisposable
             TenantId = Tenant,
             Name = "Inactivity CSAT queue",
             IsActive = true,
-            Csat = new CsatConfig(Enabled: true, PreferredChannel: "webchat", PromptTemplateId: null, SamplingRatePercent: 100),
+            Csat = new CsatConfig(Enabled: true, PreferredChannel: "webchat", SamplingRatePercent: 100),
             CreatedAt = DateTimeOffset.UtcNow,
         };
         await services.GetRequiredService<IQueueStore>().SaveAsync(queue, CancellationToken.None);

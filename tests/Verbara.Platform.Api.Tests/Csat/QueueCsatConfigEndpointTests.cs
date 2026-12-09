@@ -4,9 +4,7 @@ using System.Text.Json.Nodes;
 using FluentAssertions.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Verbara.Platform.Core;
-using Verbara.Platform.Queues;
 using Verbara.Platform.Surveys;
-using Verbara.Sdk.Pro.CsatRunner.Contracts;
 
 namespace Verbara.Platform.Api.Tests.Csat;
 
@@ -14,8 +12,8 @@ namespace Verbara.Platform.Api.Tests.Csat;
 /// csat-reaches-the-customer task 1.3 (design D-settings-api; spec csat "Per-queue CSAT configuration"): an
 /// <c>AdminOnly</c> caller writes a queue's CSAT settings through the optional <c>csat</c> member of the queue create
 /// and update bodies and reads them as <c>QueueDto.csat</c>. Absent keeps, present replaces whole, <c>null</c> keeps;
-/// a rate outside 0..100, a channel outside the set and a template of another tenant are refused with 400 and change
-/// nothing. The stored template id is not read at dispatch.
+/// a rate outside 0..100 and a channel outside the set are refused with 400 and change nothing. queue-csat-drops-template-choice
+/// (owner ruling 2026-12-09): the config has no template member; one an older client still sends is ignored.
 /// </summary>
 public sealed class QueueCsatConfigEndpointTests : IClassFixture<AuthenticatedPlatformApiFactory>
 {
@@ -30,14 +28,21 @@ public sealed class QueueCsatConfigEndpointTests : IClassFixture<AuthenticatedPl
         _client = factory.CreateAuthenticatedClient();
     }
 
-    private static Dictionary<string, object?> Csat(bool enabled, string? channel, string? templateId, int rate) =>
+    private static Dictionary<string, object?> Csat(bool enabled, string? channel, int rate) =>
         new Dictionary<string, object?>
         {
             ["enabled"] = enabled,
             ["preferredChannel"] = channel,
-            ["promptTemplateId"] = templateId,
             ["samplingRatePercent"] = rate,
         };
+
+    /// <summary>The body an older client still sends: the three members plus the removed <c>promptTemplateId</c>.</summary>
+    private static Dictionary<string, object?> CsatWithTemplate(bool enabled, string? channel, string templateId, int rate)
+    {
+        var csat = Csat(enabled, channel, rate);
+        csat["promptTemplateId"] = templateId;
+        return csat;
+    }
 
     private async Task<JsonObject> CreateQueueAsync(Dictionary<string, object?>? csat = null)
     {
@@ -68,23 +73,23 @@ public sealed class QueueCsatConfigEndpointTests : IClassFixture<AuthenticatedPl
 
     private static JsonNode? CsatOf(JsonObject queue) => queue["csat"];
 
-    private static JsonNode Expected(bool enabled, string? channel, string? templateId, int rate) =>
+    private static JsonNode Expected(bool enabled, string? channel, int rate) =>
         JsonNode.Parse(
             $$"""
-            {"enabled":{{(enabled ? "true" : "false")}},"preferredChannel":{{(channel is null ? "null" : $"\"{channel}\"")}},"promptTemplateId":{{(templateId is null ? "null" : $"\"{templateId}\"")}},"samplingRatePercent":{{rate}}}
+            {"enabled":{{(enabled ? "true" : "false")}},"preferredChannel":{{(channel is null ? "null" : $"\"{channel}\"")}},"samplingRatePercent":{{rate}}}
             """)!;
 
-    private async Task<string> SeedTemplateAsync(string tenant, string channel = "email", bool isDefault = false, string subject = "Subject")
+    private async Task<string> SeedTemplateAsync(string tenant)
     {
         var entry = new CsatTemplateEntry
         {
             TemplateId = EntityId.New(),
             TenantId = new TenantId(tenant),
-            Channel = channel,
+            Channel = "email",
             Locale = "en-US",
-            Subject = subject,
-            Body = $"{subject} body",
-            IsDefault = isDefault,
+            Subject = "Subject",
+            Body = "Subject body",
+            IsDefault = false,
             CreatedAt = DateTimeOffset.UtcNow,
         };
         await _factory.Services.GetRequiredService<ICsatTemplateStore>().SaveAsync(entry, CancellationToken.None);
@@ -110,24 +115,24 @@ public sealed class QueueCsatConfigEndpointTests : IClassFixture<AuthenticatedPl
     {
         var queueId = IdOf(await CreateQueueAsync());
 
-        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, "webchat", null, 20) });
+        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, "webchat", 20) });
         var read = await ReadAsync(queueId);
 
         using var scope = new AssertionScope();
         status.Should().Be(HttpStatusCode.OK, body);
-        JsonNode.DeepEquals(CsatOf(read), Expected(true, "webchat", null, 20)).Should().BeTrue(read.ToJsonString());
+        JsonNode.DeepEquals(CsatOf(read), Expected(true, "webchat", 20)).Should().BeTrue(read.ToJsonString());
     }
 
     [Fact]
     public async Task CreateQueue_ShouldStoreTheCsatConfig_WhenTheBodyCarriesIt()
     {
-        var created = await CreateQueueAsync(Csat(true, null, null, 100));
+        var created = await CreateQueueAsync(Csat(true, null, 100));
 
         var read = await ReadAsync(IdOf(created));
 
         using var scope = new AssertionScope();
-        JsonNode.DeepEquals(CsatOf(created), Expected(true, null, null, 100)).Should().BeTrue(created.ToJsonString());
-        JsonNode.DeepEquals(CsatOf(read), Expected(true, null, null, 100)).Should().BeTrue(read.ToJsonString());
+        JsonNode.DeepEquals(CsatOf(created), Expected(true, null, 100)).Should().BeTrue(created.ToJsonString());
+        JsonNode.DeepEquals(CsatOf(read), Expected(true, null, 100)).Should().BeTrue(read.ToJsonString());
     }
 
     [Theory]
@@ -135,20 +140,20 @@ public sealed class QueueCsatConfigEndpointTests : IClassFixture<AuthenticatedPl
     [InlineData(-1)]
     public async Task UpdateQueue_ShouldAnswer400AndKeepTheConfig_WhenTheSamplingRateIsOutside0To100(int rate)
     {
-        var queueId = IdOf(await CreateQueueAsync(Csat(true, "email", null, 50)));
+        var queueId = IdOf(await CreateQueueAsync(Csat(true, "email", 50)));
 
-        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, "email", null, rate) });
+        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, "email", rate) });
         var read = await ReadAsync(queueId);
 
         using var scope = new AssertionScope();
         status.Should().Be(HttpStatusCode.BadRequest, body);
-        JsonNode.DeepEquals(CsatOf(read), Expected(true, "email", null, 50)).Should().BeTrue(read.ToJsonString());
+        JsonNode.DeepEquals(CsatOf(read), Expected(true, "email", 50)).Should().BeTrue(read.ToJsonString());
     }
 
     [Fact]
     public async Task CreateQueue_ShouldAnswer400_WhenTheSamplingRateIs101()
     {
-        var body = new Dictionary<string, object?> { ["name"] = $"csat-{Guid.NewGuid():N}", ["csat"] = Csat(true, "email", null, 101) };
+        var body = new Dictionary<string, object?> { ["name"] = $"csat-{Guid.NewGuid():N}", ["csat"] = Csat(true, "email", 101) };
 
         using var response = await _client.PostAsync("/api/admin/queues", JsonContent.Create(body));
 
@@ -158,14 +163,14 @@ public sealed class QueueCsatConfigEndpointTests : IClassFixture<AuthenticatedPl
     [Fact]
     public async Task UpdateQueue_ShouldAnswer400AndKeepTheConfig_WhenThePreferredChannelIsOutsideTheSet()
     {
-        var queueId = IdOf(await CreateQueueAsync(Csat(true, "email", null, 50)));
+        var queueId = IdOf(await CreateQueueAsync(Csat(true, "email", 50)));
 
-        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, "fax", null, 30) });
+        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, "fax", 30) });
         var read = await ReadAsync(queueId);
 
         using var scope = new AssertionScope();
         status.Should().Be(HttpStatusCode.BadRequest, body);
-        JsonNode.DeepEquals(CsatOf(read), Expected(true, "email", null, 50)).Should().BeTrue(read.ToJsonString());
+        JsonNode.DeepEquals(CsatOf(read), Expected(true, "email", 50)).Should().BeTrue(read.ToJsonString());
     }
 
     [Theory]
@@ -177,7 +182,7 @@ public sealed class QueueCsatConfigEndpointTests : IClassFixture<AuthenticatedPl
     {
         var queueId = IdOf(await CreateQueueAsync());
 
-        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, channel, null, 30) });
+        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, channel, 30) });
 
         status.Should().Be(HttpStatusCode.OK, body);
         CsatOf(await ReadAsync(queueId))!["preferredChannel"]!.GetValue<string>().Should().Be(channel);
@@ -186,33 +191,33 @@ public sealed class QueueCsatConfigEndpointTests : IClassFixture<AuthenticatedPl
     [Fact]
     public async Task UpdateQueue_ShouldReplaceTheStoredConfigWhole_WhenTheBodyCarriesCsat()
     {
-        var queueId = IdOf(await CreateQueueAsync(Csat(true, "email", null, 50)));
+        var queueId = IdOf(await CreateQueueAsync(Csat(true, "email", 50)));
 
-        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(false, null, null, 50) });
+        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(false, null, 50) });
         var read = await ReadAsync(queueId);
 
         using var scope = new AssertionScope();
         status.Should().Be(HttpStatusCode.OK, body);
-        JsonNode.DeepEquals(CsatOf(read), Expected(false, null, null, 50)).Should().BeTrue(read.ToJsonString());
+        JsonNode.DeepEquals(CsatOf(read), Expected(false, null, 50)).Should().BeTrue(read.ToJsonString());
     }
 
     [Fact]
     public async Task UpdateQueue_ShouldKeepTheStoredConfig_WhenTheBodySendsCsatNull()
     {
-        var queueId = IdOf(await CreateQueueAsync(Csat(true, "sms", null, 40)));
+        var queueId = IdOf(await CreateQueueAsync(Csat(true, "sms", 40)));
 
         var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = null });
         var read = await ReadAsync(queueId);
 
         using var scope = new AssertionScope();
         status.Should().Be(HttpStatusCode.OK, body);
-        JsonNode.DeepEquals(CsatOf(read), Expected(true, "sms", null, 40)).Should().BeTrue("null means unchanged");
+        JsonNode.DeepEquals(CsatOf(read), Expected(true, "sms", 40)).Should().BeTrue("null means unchanged");
     }
 
     [Fact]
     public async Task UpdateQueue_ShouldKeepTheStoredConfig_WhenOnlyTheNameChanges()
     {
-        var queueId = IdOf(await CreateQueueAsync(Csat(true, null, null, 50)));
+        var queueId = IdOf(await CreateQueueAsync(Csat(true, null, 50)));
 
         var (status, body) = await UpdateAsync(queueId, new() { ["name"] = $"renamed-{Guid.NewGuid():N}" });
         var read = await ReadAsync(queueId);
@@ -224,51 +229,29 @@ public sealed class QueueCsatConfigEndpointTests : IClassFixture<AuthenticatedPl
     }
 
     [Fact]
-    public async Task UpdateQueue_ShouldAnswer400AndKeepTheConfig_WhenTheTemplateBelongsToAnotherTenant()
+    public async Task UpdateQueue_ShouldIgnoreThePromptTemplateId_WhenAnOlderClientStillSendsIt()
     {
         var foreignTemplate = await SeedTemplateAsync(OtherTenant);
-        var queueId = IdOf(await CreateQueueAsync(Csat(true, "email", null, 50)));
+        var queueId = IdOf(await CreateQueueAsync(Csat(true, "email", 50)));
 
-        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, "email", foreignTemplate, 50) });
+        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = CsatWithTemplate(true, "sms", foreignTemplate, 40) });
         var read = await ReadAsync(queueId);
 
         using var scope = new AssertionScope();
-        status.Should().Be(HttpStatusCode.BadRequest, body);
-        JsonNode.DeepEquals(CsatOf(read), Expected(true, "email", null, 50)).Should().BeTrue(read.ToJsonString());
-    }
-
-    [Fact]
-    public async Task UpdateQueue_ShouldStoreTheTemplateId_WhenTheTemplateBelongsToTheCallersTenant()
-    {
-        var ownTemplate = await SeedTemplateAsync(AuthenticatedPlatformApiFactory.TestTenantId);
-        var queueId = IdOf(await CreateQueueAsync());
-
-        var (status, body) = await UpdateAsync(queueId, new() { ["csat"] = Csat(true, "email", ownTemplate, 50) });
-
         status.Should().Be(HttpStatusCode.OK, body);
-        CsatOf(await ReadAsync(queueId))!["promptTemplateId"]!.GetValue<string>().Should().Be(ownTemplate);
+        JsonNode.DeepEquals(CsatOf(read), Expected(true, "sms", 40)).Should().BeTrue(read.ToJsonString());
+        CsatOf(read)!.AsObject().ContainsKey("promptTemplateId").Should().BeFalse("the member was removed from the wire");
     }
 
     [Fact]
-    public async Task GetTemplateAsync_ShouldReturnTheChainsTemplate_WhenTheQueueStoresAnotherTemplateId()
+    public async Task CreateQueue_ShouldIgnoreThePromptTemplateId_WhenTheIdNamesNoTemplate()
     {
-        var tenant = $"tenant-csat-13-{Guid.NewGuid():N}";
-        await SeedTemplateAsync(tenant, isDefault: true, subject: "Chain default");
-        var stored = await SeedTemplateAsync(tenant, isDefault: false, subject: "Stored on the queue");
-        await _factory.Services.GetRequiredService<IQueueStore>().SaveAsync(new Queue
-        {
-            QueueId = EntityId.New(),
-            TenantId = new TenantId(tenant),
-            Name = "Billing",
-            Csat = new CsatConfig(true, "email", EntityId.From(stored), 100),
-            CreatedAt = DateTimeOffset.UtcNow,
-        }, CancellationToken.None);
-        var provider = _factory.Services.GetRequiredService<ICsatTemplateProvider>();
+        var created = await CreateQueueAsync(CsatWithTemplate(true, null, "no-such-template", 100));
 
-        var resolved = await provider.GetTemplateAsync(tenant, "email", "en-US", CancellationToken.None);
+        var read = await ReadAsync(IdOf(created));
 
         using var scope = new AssertionScope();
-        resolved!.Subject.Should().Be("Chain default", "the provider resolves by tenant, channel and locale only");
-        resolved.Body.Should().Be("Chain default body");
+        JsonNode.DeepEquals(CsatOf(created), Expected(true, null, 100)).Should().BeTrue(created.ToJsonString());
+        JsonNode.DeepEquals(CsatOf(read), Expected(true, null, 100)).Should().BeTrue(read.ToJsonString());
     }
 }

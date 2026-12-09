@@ -36,13 +36,12 @@ Analytics: `GET /api/v1/analytics/csat/queues/{queueId}` (`SupervisorPlus`). Rea
 ## 1. Enable CSAT per queue
 
 CSAT is **off by default** — a queue whose `csat_enabled` is `false` is never solicited. Enabling
-is a per-queue config change on `queue_configs` (4 CSAT columns added by migration 016):
+is a per-queue config change on three CSAT columns of `queue_configs` (added by migration 016):
 
 | Column | `CsatConfig` property | Meaning |
 |--|--|--|
 | `csat_enabled` | `Enabled` | Master switch for the queue (default `false`). |
 | `csat_channel` | `PreferredChannel` | Preferred capture channel — `voice` / `webchat` / `email` / `sms`; **leave null** to let the engine pick by conversation channel. `email` and `sms` apply when the contact has an address on that channel; `voice` and `webchat` only to a conversation of that channel. Otherwise the conversation is surveyed on its own channel. |
-| `csat_prompt_id` | `PromptTemplateId` | Optional `csat_templates.template_id` for the prompt; null falls through the provider chain. |
 | `csat_sampling_rate` | `SamplingRatePercent` | Percentage `0..100` of eligible conversations to solicit (CHECK-constrained). Null / 100 = every eligible conversation. |
 
 Set these through the queue admin surface (the queue editor persists `CsatConfig`), or directly:
@@ -51,7 +50,6 @@ Set these through the queue admin surface (the queue editor persists `CsatConfig
 UPDATE queue_configs
 SET csat_enabled       = true,
     csat_channel       = NULL,   -- engine picks by conversation channel (recommended)
-    csat_prompt_id     = NULL,   -- fall through the template provider chain
     csat_sampling_rate = 25      -- solicit 25% of eligible conversations
 WHERE tenant_id = :tenant
   AND queue_id  = :queue;
@@ -92,7 +90,7 @@ Notes:
 - `channel` must be one of `voice` / `email` / `sms` (CHECK-constrained). **Webchat uses i18n
   strings, not a per-tenant template** — there is no `webchat` template row.
 - `subject` is nullable (SMS has no subject); `body` is required.
-- Point a queue at a specific template with `queue_configs.csat_prompt_id = <template_id>`.
+- A survey uses the tenant's template for its channel and locale; a queue cannot pick its own template.
 - Voice templates are not used for the call's audio: a caller hears the recording `csat/rate` of the
   Asterisk image (next section).
 
