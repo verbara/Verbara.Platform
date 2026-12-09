@@ -64,6 +64,7 @@ class CheckComposeCsatReplySecretTests(unittest.TestCase):
         r = self._run(self._stack(_api(secret=None), _mail()))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("platform-api sets no Csat__Email__TokenSigningSecret", r.stdout)
+        self.assertIn("docker/docker-compose.lab.yml", r.stdout)
 
     def test_different_default_fails(self):
         r = self._run(self._stack(_api(secret="${CSAT_REPLY_TOKEN_SECRET:-another_default_value_of_32_chars}"),
@@ -77,8 +78,26 @@ class CheckComposeCsatReplySecretTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("set in .env", r.stdout)
 
-    def test_webchat_fallback_counts_as_the_api_secret(self):
+    def test_webchat_secret_does_not_count_as_the_api_secret(self):
+        # The Api signs survey reply addresses only with Csat__Email__TokenSigningSecret; the webchat key no longer
+        # stands in for it.
         r = self._run(self._stack(_api(key="Csat__WebChatTokenSecret"), _mail()))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api sets no Csat__Email__TokenSigningSecret", r.stdout)
+
+    def test_short_default_fails_without_printing_it(self):
+        short = "${CSAT_REPLY_TOKEN_SECRET:-short_default}"
+        r = self._run(self._stack(_api(secret=short), _mail(secret=short)))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api", r.stdout)
+        self.assertIn("Csat__Email__TokenSigningSecret", r.stdout)
+        self.assertIn("32 bytes", r.stdout)
+        self.assertIn("docker/docker-compose.lab.yml", r.stdout)
+        self.assertNotIn("short_default", r.stdout + r.stderr)
+
+    def test_default_of_32_bytes_passes(self):
+        exact = "${CSAT_REPLY_TOKEN_SECRET:-" + "x" * 32 + "}"
+        r = self._run(self._stack(_api(secret=exact), _mail(secret=exact)))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_required_variable_on_both_passes(self):

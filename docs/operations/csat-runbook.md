@@ -236,7 +236,7 @@ endpoint. Config binds the `Imap` section (`ImapPollerOptions`):
   "Enabled": true,                 // false ⇒ poller is a no-op
   "PollInterval": "00:00:30",
   "TokenTtl": "7.00:00:00",        // reply-token TTL, must match Pro's dispatcher
-  "TokenSigningSecret": "…",       // HMAC-SHA256 secret SHARED with Pro's dispatcher; read only while Enabled
+  "TokenSigningSecret": "…",       // the Api's Csat:Email:TokenSigningSecret value (32+ bytes); read only while Enabled
   "AutoReplyEnabled": false,
   "Mailboxes": [
     { "TenantId": "…", "Host": "imap.example.com", "Port": 993, "UseTls": true,
@@ -245,19 +245,32 @@ endpoint. Config binds the `Imap` section (`ImapPollerOptions`):
 }
 ```
 
+**The reply secret on the Api.** The Api signs the reply address of each survey email with
+`Csat:Email:TokenSigningSecret` (`Csat__Email__TokenSigningSecret`), and the mail service checks each reply
+with `Imap:TokenSigningSecret`. The two must hold the **same** value, at least 32 bytes of UTF-8
+(`openssl rand -base64 32`). The Api reads the setting the first time a conversation would be surveyed by
+email, not when it starts. While it is unset, empty or shorter than 32 bytes, the Api still starts, logs one
+warning naming `Csat:Email:TokenSigningSecret`, and sends no survey email: a conversation that would be
+surveyed by email is surveyed on its own channel instead (webchat, SMS, voice), and an email conversation with
+no other channel gets no survey. No other setting stands in for it: not `Csat:WebChatTokenSecret`, not a
+value derived from the licence path. Replacing the mail service's value stops every reply signed with the old
+one from verifying, for up to `TokenTtl` (7 days).
+
 Symptom → cause → fix:
 
 | Symptom | Likely cause | Fix |
 |--|--|--|
+| No survey emails sent, and one warning naming `Csat:Email:TokenSigningSecret` | The Api's secret is unset, empty or shorter than 32 bytes | Set `Csat__Email__TokenSigningSecret` to the mail service's `Imap__TokenSigningSecret` value (32 bytes or more) and restart the Api. |
 | No email captures at all | `Imap.Enabled = false`, or no `Mailboxes` configured | Enable + add a per-tenant mailbox. |
-| Poller connects but nothing forwards | `TokenSigningSecret` mismatch with Pro's dispatcher (token verify fails) | Set the **same** secret on both sides; check `TokenTtl` = 7 days. |
+| Poller connects but nothing forwards (`TokenInvalid`) | The Api's `Csat:Email:TokenSigningSecret` and the mail service's `Imap:TokenSigningSecret` differ (token verify fails) | Set the **same** secret on both sides; check `TokenTtl` = 7 days. The `In-Reply-To` fallback does not rescue these replies today (#741). |
 | Replies past 7 days ignored | Token expired (7-day TTL) | Expected — late replies are not captured. |
-| Rating not found in a reply | Digit not in subject or first 200 chars of body (parser scans subject then first 200 body chars for `[1-5]`) | Ask customers to lead with the digit; or rely on the `In-Reply-To` → `csat_pending_dispatches` fallback. |
+| Rating not found in a reply | Digit not in subject or first 200 chars of body (parser scans subject then first 200 body chars for `[1-5]`) | Ask customers to lead with the digit. |
 | Duplicate captures after a restart | Last-UID tracking reset | UID dedup is per-mailbox in-memory; a cold start re-scans above the persisted dispatch window — the `csat_pending_dispatches` consume-once + rating idempotency bound the blast radius. |
 | TLS handshake failures | `UseTls`/`Port` mismatch (993 = IMAPS) | `UseTls: true` + `Port: 993` for production; MailHog test brokers use `UseTls: false`. |
 
-The correlation fallback (when the digit alone is ambiguous) matches the message's `In-Reply-To`
-header against an open `csat_pending_dispatches` row for the tenant.
+The mail service also tries to match a reply's `In-Reply-To` header against an open
+`csat_pending_dispatches` row for the tenant, but that match cannot succeed today: the row's id is never the
+sent message's `Message-Id` (#741). A reply whose token does not verify is lost.
 
 ---
 

@@ -27,10 +27,11 @@
 #     read the password from PGPASSWORD, so the connection string carries no
 #     Password=
 #   - the settings the services refuse to start without: Services__ServiceKey,
-#     Asterisk__Ami__Username and Asterisk__Ami__Password, CORS_ORIGINS,
-#     and Csat__Email__TokenSigningSecret (the Api refuses it present but
-#     empty); and, with the CSAT reply mailbox on (Imap__Enabled=true),
-#     Imap__TokenSigningSecret with the same value, the mailbox and
+#     Asterisk__Ami__Username and Asterisk__Ami__Password, CORS_ORIGINS;
+#     Csat__Email__TokenSigningSecret (32 bytes or more; empty or short, the
+#     Api starts but sends no CSAT survey email); and, with the CSAT reply
+#     mailbox on (Imap__Enabled=true), Imap__TokenSigningSecret with the same
+#     value as Csat__Email__TokenSigningSecret, the mailbox and
 #     CsatCapture__ApiBaseAddress settings the example lists next to it
 #     (scripts/check-env-example-startup-settings.py checks in CI that the
 #     example lists them)

@@ -52,6 +52,8 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
 {
     private const string DefaultLocale = "en-US";
 
+    private const string EmailChannel = "email";
+
     /// <summary>The conversation metadata key under which the voice bridge persists the caller leg at connect.</summary>
     private const string CustomerChannelMetadataKey = "customerChannel";
 
@@ -60,6 +62,7 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
     private readonly IQueueStore _queueStore;
     private readonly ISurveyStore _surveyStore;
     private readonly IContactStore _contactStore;
+    private readonly CsatEmailReplyTokenSecret _emailReplySecret;
     private readonly ILogger<CsatConversationEndSource> _logger;
 
     private readonly Subject<CsatConversationEndedSignal> _ended = new();
@@ -71,6 +74,7 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
         IQueueStore queueStore,
         ISurveyStore surveyStore,
         IContactStore contactStore,
+        CsatEmailReplyTokenSecret emailReplySecret,
         ILogger<CsatConversationEndSource> logger)
     {
         ArgumentNullException.ThrowIfNull(eventBus);
@@ -78,12 +82,14 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
         ArgumentNullException.ThrowIfNull(queueStore);
         ArgumentNullException.ThrowIfNull(surveyStore);
         ArgumentNullException.ThrowIfNull(contactStore);
+        ArgumentNullException.ThrowIfNull(emailReplySecret);
         ArgumentNullException.ThrowIfNull(logger);
         _eventBus = eventBus;
         _conversationStore = conversationStore;
         _queueStore = queueStore;
         _surveyStore = surveyStore;
         _contactStore = contactStore;
+        _emailReplySecret = emailReplySecret;
         _logger = logger;
     }
 
@@ -270,6 +276,18 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
         // The effective channel and its recipient (design D-recipient): the queue's preferred channel when the
         // conversation can be surveyed there, else its own channel. On a fallback the signal carries no override.
         var (effectiveChannel, recipientAddress) = ResolveRecipient(conversation.Channel, preferredChannel, contact);
+
+        // No usable email reply secret (spec csat "CSAT email reply token secret", design D-gate): email is not offered.
+        // ResolveRecipient already lets a preferred email fall back; a conversation whose effective channel is still
+        // email, on a queue with CSAT on, gets no signal at all (no email, no Pro counter). A queue with CSAT off keeps
+        // its signal, so Pro's queue-disabled skip still counts it. The secret is read here, at first use.
+        if (csatEnabled
+            && string.Equals(effectiveChannel, EmailChannel, StringComparison.Ordinal)
+            && !_emailReplySecret.IsUsable)
+        {
+            return null;
+        }
+
         if (preferredChannel is not null && effectiveChannel != preferredChannel)
         {
             LogPreferredChannelFallback(conversation.ConversationId.Value, preferredChannel, nativeChannel);
@@ -297,12 +315,13 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
 
     /// <summary>
     /// The effective channel and the contact's address on it (design D-recipient). <c>email</c> and <c>sms</c>
-    /// qualify when the contact has an address on that channel; <c>voice</c> and <c>webchat</c> only as the
-    /// conversation's own channel (the caller parked in Stasis, the visitor's session). Anything else falls back to the
-    /// conversation's own channel. The address is the email or SMS address, the voice address for a call
-    /// (informational), and null for webchat (the socket path). No contact counts as no address.
+    /// qualify when the contact has an address on that channel, and <c>email</c> only while the email reply secret is
+    /// usable (design D-gate); <c>voice</c> and <c>webchat</c> only as the conversation's own channel (the caller parked
+    /// in Stasis, the visitor's session). Anything else falls back to the conversation's own channel. The address is
+    /// the email or SMS address, the voice address for a call (informational), and null for webchat (the socket path).
+    /// No contact counts as no address.
     /// </summary>
-    private static (string Channel, string? Address) ResolveRecipient(
+    private (string Channel, string? Address) ResolveRecipient(
         ChannelType native, string? preferred, Contact? contact)
     {
         var nativeName = MapChannel(native)!;
@@ -314,7 +333,8 @@ internal sealed partial class CsatConversationEndSource : BackgroundService, ICs
                 "sms" => ChannelType.Sms,
                 _ => null,
             };
-            if (preferredType is { } addressed && contact?.FindAddress(addressed)?.Address is { } preferredAddress)
+            if (preferredType is { } addressed && contact?.FindAddress(addressed)?.Address is { } preferredAddress
+                && (addressed is not ChannelType.Email || _emailReplySecret.IsUsable))
                 return (preferred, preferredAddress);
             if (string.Equals(preferred, nativeName, StringComparison.Ordinal) && native is ChannelType.Voice or ChannelType.WebChat)
                 return (preferred, AddressOn(native, contact));

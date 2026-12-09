@@ -547,7 +547,8 @@ builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatConversa
 
 // 5b.2 — email: bridges to IEmailService.SendAsync; Reply-To rides EmailMessage.ReplyToAddress. Also writes the
 // csat_pending_dispatches row the mail service resolves a reply's token through (#724); NpgsqlDataSource is optional
-// as for SMS. The token signer and TTL are the ones AddProCsatRunner (below) registers from WithEmail.
+// as for SMS. The token signer is Platform's deferred one (registered below, before AddProCsatRunner); the TTL is
+// Pro's CsatEmailOptions default.
 builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Contracts.ICsatEmailDispatcher>(sp =>
     new Verbara.Platform.Api.Services.CsatEmailDispatcherAdapter(
         sp.GetRequiredService<Verbara.Platform.Core.Email.IEmailService>(),
@@ -611,8 +612,17 @@ builder.Services.TryAddSingleton<Verbara.Sdk.IAmiConnection>(sp =>
 builder.Services.TryAddSingleton<Verbara.Sdk.VoiceAi.SpeechSynthesizer,
     Verbara.Platform.Api.Services.SilenceSpeechSynthesizer>();
 
-// 5b.5 — host Pro's CSAT engine. WithEmail configures the tokenized Reply-To (domain + HMAC
-// signing secret shared with the Phase-C inbound reply parser); WithWebChat pins the
+// The CSAT email reply-token signer (csat-email-reply-secret-is-required, design D-signer): Pro's HMAC signer over
+// Csat:Email:TokenSigningSecret (32+ bytes, the mail service's Imap:TokenSigningSecret), built at first use, never at
+// host start. Registered BEFORE AddProCsatRunner, whose TryAddSingleton keeps it. No other value stands in for the
+// secret: while it is unset, empty or short, the Api starts, warns once and offers no email survey
+// (CsatConversationEndSource).
+builder.Services.AddSingleton<Verbara.Platform.Api.Services.CsatEmailReplyTokenSecret>();
+builder.Services.AddSingleton<Verbara.Sdk.Pro.CsatRunner.Tokens.ICsatReplyTokenSigner,
+    Verbara.Platform.Api.Services.DeferredCsatEmailReplyTokenSigner>();
+
+// 5b.5 — host Pro's CSAT engine. WithEmail configures the tokenized Reply-To domain (the signer is registered
+// above); WithWebChat pins the
 // csat_requested system-message type. No WithVoice: Pro reads none of CsatVoiceOptions since 2.35.0-pro, because
 // the voice adapter surveys the caller through Platform's ICsatVoiceSurvey (registered above). The
 // orchestrator + 4 channel adapters + hosted service register here.
@@ -622,9 +632,6 @@ Verbara.Sdk.Pro.CsatRunner.DependencyInjection.CsatRunnerServiceCollectionExtens
         .WithEmail(email =>
         {
             email.ReplyToDomain = builder.Configuration["Csat:Email:ReplyToDomain"] ?? "csat.verbara.local";
-            email.TokenSigningSecret = builder.Configuration["Csat:Email:TokenSigningSecret"]
-                ?? builder.Configuration["Csat:WebChatTokenSecret"]
-                ?? "verbara.csat.email.reply-token." + (licensePath ?? "default");
         })
         .WithWebChat(web => web.SystemMessageType = "csat_requested"));
 // Pro still registers its [Obsolete] DtmfCollector, whose IDtmfSource Platform no longer supplies (task 2.4): nothing

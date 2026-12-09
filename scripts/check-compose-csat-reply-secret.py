@@ -5,25 +5,27 @@ Usage:
   check-compose-csat-reply-secret.py [--root DIR]
 
 A CSAT email goes out with the reply address csat+<token>@<domain>, where the Api signs the token with
-Csat:Email:TokenSigningSecret (Program.cs: falling back to Csat:WebChatTokenSecret, then to a value derived from
-the licence path). With the reply mailbox on, the mail service checks each reply's token with
-Imap:TokenSigningSecret. When the two differ, the mail service rejects the token of every reply; only a reply whose
-mail client kept the In-Reply-To header still reaches its survey.
+Csat:Email:TokenSigningSecret alone, of at least 32 bytes; without it the Api sends no survey email, and no other
+setting stands in for it. With the reply mailbox on, the mail service checks each reply's token with
+Imap:TokenSigningSecret. When the two differ, the mail service rejects the token of every reply. The In-Reply-To
+fallback cannot match today (#741), so those replies are lost.
 
 The script finds every compose file under docker/ and at the repository root (so a new stack or overlay is checked
 without being listed here). In each file that runs the mail service (built from Dockerfile.mail, or an image named
 `.../mail:<tag>` or `...-mail:<tag>`) with Imap__TokenSigningSecret set, every Api service (built from the
 repository's Dockerfile, or an image named `.../api:<tag>` or `...-api:<tag>`) must set
-Csat__Email__TokenSigningSecret (or Csat__WebChatTokenSecret, the Api's fallback) to the same value: with no variables set, and with each variable the
-two settings name set to a probe value (an operator's own .env). A value comes from `environment:`, else from an
-`env_file:` (the file, or its `.example` copy when the operator's own file is not in the tree); a `${VAR:?}` compose
-refuses to start without is left to the operator in that case. A file with a mail service and no Api service is an
+Csat__Email__TokenSigningSecret to the same value: with no variables set, and with each variable the two settings
+name set to a probe value (an operator's own .env). Csat__WebChatTokenSecret does not count. With no variables set,
+a value the stack itself supplies in `environment:` (a literal, or a `${VAR:-default}`) must be at least 32 bytes.
+A value comes from `environment:`, else from an `env_file:` (the file, or its `.example` copy when the operator's own
+file is not in the tree); a `${VAR:?}` compose refuses to start without is left to the operator in that case. A file with a mail service and no Api service is an
 overlay and is left to the stack it is layered on. A failure names each value by a short sha256, never by the value,
 since it may come from an operator's own env file.
 
 Exit codes:
   0  pass
-  1  an Api service sets no CSAT reply secret, or one that differs from the mail service's
+  1  an Api service sets no Csat__Email__TokenSigningSecret, one that differs from the mail service's, or a
+     shipped default shorter than 32 bytes
   2  usage error, a file that cannot be read, or no stack with both services found to check
 """
 import argparse
@@ -51,8 +53,10 @@ _EXIT_FAIL = 1
 _EXIT_INPUT = 2
 
 _MAIL_KEY = "Imap__TokenSigningSecret"
-# Program.cs: Csat:Email:TokenSigningSecret ?? Csat:WebChatTokenSecret ?? a value derived from the licence path.
-_API_KEYS = ("Csat__Email__TokenSigningSecret", "Csat__WebChatTokenSecret")
+# The Api signs reply tokens only with Csat:Email:TokenSigningSecret (CsatEmailReplyTokenSecret); nothing stands in.
+_API_KEYS = ("Csat__Email__TokenSigningSecret",)
+# CsatEmailReplyTokenSecret.MinimumBytes: a shorter value turns email surveys off.
+_MIN_BYTES = 32
 _PROBE = "probe-csat-reply-secret-0123456789abcdef"
 
 _MAIL_IMAGE = re.compile(r"(?:^|[/-])mail(?:[:@]|$)")
@@ -172,9 +176,9 @@ def check_file(rel, services, compose_dir, root):
             if found is None:
                 failures.append(
                     f"{rel}: {mail_name} checks CSAT replies with {_MAIL_KEY} ({mail_where}), and "
-                    f"{api_name} sets no Csat__Email__TokenSigningSecret, so the Api signs the reply addresses with "
-                    f"a value of its own and the mail service rejects every reply's token; set "
-                    f"Csat__Email__TokenSigningSecret on {api_name} from the same variable")
+                    f"{api_name} sets no Csat__Email__TokenSigningSecret, so the Api sends no CSAT survey email "
+                    f"(Csat__WebChatTokenSecret does not stand in for it); set Csat__Email__TokenSigningSecret on "
+                    f"{api_name} from the same variable")
                 continue
             api_key, api_raw, api_where, api_from_file = found
             for env_name, env in _environments(mail_raw, api_raw):
@@ -183,6 +187,12 @@ def check_file(rel, services, compose_dir, root):
                     got = _value(api_raw, api_from_file, env)
                 except Refused:
                     continue  # compose will not start without it, so the operator has to supply one
+                if not env and not api_from_file and len(got.encode("utf-8")) < _MIN_BYTES:
+                    failures.append(
+                        f"{rel} ({env_name}): {api_name} {api_key} ({api_where}) defaults to a value shorter than "
+                        f"{_MIN_BYTES} bytes ({_digest(got)}), so the Api sends no CSAT survey email; ship a default "
+                        f"of at least {_MIN_BYTES} bytes or require the variable")
+                    break
                 if got != want:
                     failures.append(
                         f"{rel} ({env_name}): {api_name} {api_key} ({api_where}) is {_digest(got)} and "

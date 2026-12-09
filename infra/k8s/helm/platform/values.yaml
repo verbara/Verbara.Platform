@@ -77,6 +77,15 @@ api:
     webChatTokenSecret:
       name: csat-webchat-token-secret
       key: key
+    # Signs the reply address of each CSAT survey email (Csat__Email__TokenSigningSecret, 32+ bytes). The mail
+    # service's Imap__TokenSigningSecret must hold the same value, or every reply is rejected; the chart does not run
+    # the mail service. Operator pre-creates the Secret in the chart's namespace, with the mail service's value, or a
+    # random one when no mail service runs:
+    #   kubectl -n r55-platform create secret generic csat-email-reply-token-secret --from-literal=key="$(openssl rand -base64 32)"
+    # Without it the new Api pods do not start. While the value is shorter than 32 bytes the Api sends no survey email.
+    emailReplyTokenSecret:
+      name: csat-email-reply-token-secret
+      key: key
   # The key Realtime and the mail service send to the Api's service routes (Services__ServiceKey, 32 bytes or more,
   # the same on the Api and Realtime). The chart carries no value: the operator creates the Secret before
   # installing or upgrading, with a newly generated key:

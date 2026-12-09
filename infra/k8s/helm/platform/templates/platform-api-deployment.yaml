@@ -160,6 +160,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.api.csat.webChatTokenSecret.name }}
                   key: {{ .Values.api.csat.webChatTokenSecret.key }}
+            # CSAT survey email reply secret; the mail service's Imap__TokenSigningSecret holds the same value.
+            - name: Csat__Email__TokenSigningSecret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.csat.emailReplyTokenSecret.name }}
+                  key: {{ .Values.api.csat.emailReplyTokenSecret.key }}
             # The service key comes from a Secret the operator creates (api.serviceKeySecret).
             - name: Services__ServiceKey
               valueFrom:

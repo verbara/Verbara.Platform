@@ -29,6 +29,9 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
     private const string CallerChannel = "PJSIP/t-7f3a-0000002a";
     private const string CallerNumber = "+5215550100";
 
+    /// <summary>The email reply secret (32+ bytes) an email-dispatching host needs; no other value stands in for it.</summary>
+    internal const string EmailReplySecret = "csat-email-reply-secret-0123456789abcdef";
+
     private readonly UnifiedPlatformApiFactory _factory;
 
     public CsatVoiceSignalToReleaseTests(UnifiedPlatformApiFactory factory) => _factory = factory;
@@ -104,6 +107,22 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
         Assert.Empty(rig.Emails);
     }
 
+    // csat-email-reply-secret-is-required task 3.1: without a usable email reply secret, email does not qualify, so a
+    // call preferred to email is surveyed by voice and its caller is not released to another channel.
+    [Fact]
+    public async Task PushVoiceSignalAsync_ShouldRunTheVoiceSurvey_WhenTheCallIsPreferredToEmailWithoutAUsableReplySecret()
+    {
+        using var rig = await Rig.CreateAsync(
+            _factory, preferredChannel: "email", activeSurvey: true, email: "customer@example.com", emailReplySecret: null);
+
+        (await rig.PushAsync()).Should().BeTrue("the call is still surveyed, by voice");
+
+        var run = await rig.SingleRunAsync();
+        Assert.Equal(CallerChannel, run.CustomerChannel);
+        Assert.Empty(rig.Releases);
+        Assert.Empty(rig.Emails);
+    }
+
     /// <summary>The composed host with a recording voice survey and email dispatcher, the license allowed, and one seeded call.</summary>
     private sealed class Rig : IDisposable
     {
@@ -136,7 +155,7 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
 
         public static async Task<Rig> CreateAsync(
             UnifiedPlatformApiFactory factory, string? preferredChannel, bool activeSurvey, string? email,
-            int samplingRatePercent = 100, bool platformSurvey = false)
+            int samplingRatePercent = 100, bool platformSurvey = false, string? emailReplySecret = EmailReplySecret)
         {
             var survey = new RecordingVoiceSurvey();
             var emails = new List<CsatEmailRequest>();
@@ -151,15 +170,20 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
             licenseGuard.CanExecuteAsync(Arg.Any<LicenseFeature>(), Arg.Any<CancellationToken>())
                 .Returns(new LicenseGuardResult(true, null));
 
-            var host = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            var host = factory.WithWebHostBuilder(builder =>
             {
-                Replace<ILicenseGuard>(services, licenseGuard);
-                Replace<ICsatEmailDispatcher>(services, dispatcher);
-                if (!platformSurvey)
-                    Replace<ICsatVoiceSurvey>(services, survey);
-                // The email body is not under test: a fixed template keeps the dispatch off the template store.
-                Replace<ICsatTemplateProvider>(services, new FixedTemplateProvider());
-            }));
+                if (emailReplySecret is not null)
+                    builder.UseSetting("Csat:Email:TokenSigningSecret", emailReplySecret);
+                builder.ConfigureServices(services =>
+                {
+                    Replace<ILicenseGuard>(services, licenseGuard);
+                    Replace<ICsatEmailDispatcher>(services, dispatcher);
+                    if (!platformSurvey)
+                        Replace<ICsatVoiceSurvey>(services, survey);
+                    // The email body is not under test: a fixed template keeps the dispatch off the template store.
+                    Replace<ICsatTemplateProvider>(services, new FixedTemplateProvider());
+                });
+            });
             var sp = host.Services;
 
             // Each derived host has its own in-memory stores; an active survey seeded by the host is removed first.
@@ -212,8 +236,23 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
 
             var rig = new Rig(sp, conversation, survey, emails);
             await rig._orchestrator.StartAsync(ct);
-            await Task.Delay(100, ct); // fence-allow: SETTLE — let the orchestrator's ExecuteAsync subscribe to endSource.Ended before the first push
+            await rig.WaitForOrchestratorSubscriptionAsync();
             return rig;
+        }
+
+        // The orchestrator subscribes to the end source after StartAsync returns (its ExecuteAsync runs on the pool), so
+        // a push before that is lost. Bounded: a subscription that never comes fails here with its own message.
+        private async Task WaitForOrchestratorSubscriptionAsync()
+        {
+            var subject = (System.Reactive.Subjects.Subject<CsatConversationEndedSignal>)
+                _sp.GetRequiredService<CsatConversationEndSource>().Ended;
+            var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+            while (!subject.HasObservers)
+            {
+                if (DateTimeOffset.UtcNow > deadline)
+                    throw new TimeoutException("The orchestrator did not subscribe to the end source within 10 s.");
+                await Task.Delay(10); // fence-allow: LOOP-DRIVER — bounded poll (10 s) on the orchestrator's pool-thread subscription
+            }
         }
 
         private static void Replace<T>(IServiceCollection services, T instance)
@@ -249,8 +288,12 @@ public sealed class CsatVoiceSignalToReleaseTests : IClassFixture<UnifiedPlatfor
         private static async Task WaitUntilAsync(Func<bool> predicate)
         {
             var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
-            while (!predicate() && DateTimeOffset.UtcNow < deadline)
+            while (!predicate())
+            {
+                if (DateTimeOffset.UtcNow > deadline)
+                    throw new TimeoutException("The orchestrator's routing produced no outcome within 10 s.");
                 await Task.Delay(25); // fence-allow: LOOP-DRIVER — poll pacing for the orchestrator's fire-and-forget routing
+            }
         }
 
         public void Dispose() => _orchestrator.StopAsync(CancellationToken.None).GetAwaiter().GetResult();

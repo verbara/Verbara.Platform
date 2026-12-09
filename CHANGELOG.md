@@ -9,8 +9,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Service routes stay on the internal network, and the service key is one you generate. Read **Changed — BREAKING**
-and **Upgrading** first.
+Service routes stay on the internal network, and the service key is one you generate. CSAT survey emails sign their
+reply address only with the email survey reply secret. Read **Changed — BREAKING** and **Upgrading** first.
 
 ### Changed — BREAKING
 
@@ -31,6 +31,19 @@ and **Upgrading** first.
   written key. `docker/demo/demo-reset.sh` and the post-release smoke (`docker/verbara-smoke-released.sh`) generate
   one for each run when it is unset or empty; the new `docker/demo/.env.demo.example` and
   `docker/.env.soak-aot.example` list it. The reference SMB example ships `SERVICE_KEY=` empty, so Compose asks for it.
+- **The email survey reply secret is required, and nothing stands in for it.** The Api signs the reply address of
+  each CSAT survey email only with `Csat__Email__TokenSigningSecret`, at least 32 bytes of UTF-8, which must hold the
+  value the mail service checks replies with (`Imap__TokenSigningSecret`). It no longer falls back to
+  `Csat__WebChatTokenSecret` or to a value derived from the licence path. While the setting is unset, empty or
+  shorter than 32 bytes, the Api starts, logs one warning naming it, and sends no survey email: a conversation that
+  would be surveyed by email is surveyed on its own channel instead (webchat, SMS or voice), and an email
+  conversation with no other channel is not surveyed. The Api reads the setting the first time a conversation would
+  be surveyed by email, not at start. Before, an unset value made the Api sign with a fallback key the mail service
+  does not check replies with, so those replies were lost; a present but empty value stopped the Api at start.
+- **The Helm chart reads the email survey reply secret from a Secret.** The Api reads
+  `Csat__Email__TokenSigningSecret` through `secretKeyRef` from the Secret named by
+  `api.csat.emailReplyTokenSecret` (`csat-email-reply-token-secret`, key `key`), which the operator creates. The
+  reference is not optional: see **Upgrading**.
 
 ### Changed
 
@@ -54,6 +67,12 @@ and **Upgrading** first.
   where the recordings come from, and how to replace them with your own by mounting a directory over
   `/var/lib/asterisk/sounds/<language>/csat/`; it also states what `preview-voice` does (silence from the default
   synthesizer, not the caller's recording).
+- `scripts/check-compose-csat-reply-secret.py` (Invariant Gates) counts only `Csat__Email__TokenSigningSecret` on
+  the Api, and fails a stack whose own default for it is shorter than 32 bytes. Its message never prints the value.
+- **The CSAT operator guide covers the email survey reply secret.** `docs/operations/csat-runbook.md` says the
+  Api and the mail service need the same value, 32 bytes or more, adds a symptom row for survey emails that are not
+  sent, and says that the `In-Reply-To` match cannot succeed today, so a reply whose token does not verify is lost.
+  `docker/.env.production.example` and the production compose file describe the setting the same way.
 
 ### Added
 
@@ -71,17 +90,40 @@ and **Upgrading** first.
 - **Generate a service key and set the same value on every service** (`openssl rand -hex 32`): `SERVICE_KEY` in the
   reference SMB and full stacks' `.env`, `Services__ServiceKey` in `docker/.env.production`. A key copied from a
   shipped file now stops the Api in Production.
-- **Helm: create the Secret before `helm upgrade`**, with a newly generated key, and remove `api.serviceKey` from
-  your values:
-  `kubectl -n <namespace> create secret generic platform-service-key --from-literal=key="$(openssl rand -hex 32)"`.
-  Without it the new Api and Realtime pods do not start. Until the chart pins a release with the new start-up check,
-  override the Api and Realtime image digests to get it. On Helm, and on the verified stack, the service routes stay
-  reachable through their front doors and the service key is what protects them.
+- **Helm: create both Secrets before `helm upgrade`**, in the chart's namespace (`r55-platform` by default), and
+  remove `api.serviceKey` from your values:
+  - `kubectl -n <namespace> create secret generic platform-service-key --from-literal=key="$(openssl rand -hex 32)"`,
+    a newly generated key.
+  - `kubectl -n <namespace> create secret generic csat-email-reply-token-secret --from-literal=key=<value>`, where
+    `<value>` is the mail service's `Imap__TokenSigningSecret`, the one key it checks replies with. Do not copy
+    `csat-webchat-token-secret` unless the mail service already holds that same value. A deployment that runs no mail
+    service creates it anyway, with `--from-literal=key="$(openssl rand -base64 32)"`. A mail service value shorter
+    than 32 bytes: see the last step.
+
+  Without them the new Api pods (and, for the service key, the Realtime pods) do not start, and the pod names the
+  missing Secret. The chart replaces Api pods one at a time without adding one first: at the default
+  `api.replicas: 2` one old pod keeps serving and the rollout stalls; at `api.replicas=1` the only Api pod is removed
+  first and the Api is down until the Secret exists (measured on this chart with an Api Secret missing). Until the
+  chart pins a release with the new start-up check, override the Api and Realtime image digests to get it. On Helm,
+  and on the verified stack, the service routes stay reachable through their front doors and the service key is what
+  protects them.
 - **Docker stacks: port 5000 now answers on the host only.** Four uses of `host:5000` from another place move:
   (1) a proxy or load balancer on another host, and (2) a proxy container that targets the host's bridge address or
   `host.docker.internal:5000`, move to the gateway on port 80; (3) a Prometheus on another host scraping `/metrics`
   moves onto the host or into the Compose network (`platform-api:5000`); (4) a developer opening `/scalar/v1` from
   another machine uses an SSH tunnel. Details: `docs/operations/upgrade-service-routes-and-service-key.md`.
+- **Docker stacks: give the Api the mail service's email survey reply secret.** In `docker/.env.production`, set
+  `Csat__Email__TokenSigningSecret` to the value of `Imap__TokenSigningSecret`, 32 bytes or more; left empty, the Api
+  now starts without email surveys instead of not starting. The full and reference SMB stacks set both from
+  `CSAT_REPLY_TOKEN_SECRET`: nothing to do when its value is 32 bytes or more.
+- **A shared email survey reply secret shorter than 32 bytes (any stack).** The Api now treats it as unset, so the
+  value must be replaced on the Api and the mail service by one of 32 bytes or more, and changing the mail service's
+  value stops every reply signed with the old one from verifying. Pick one:
+  - *Drain first:* upgrade the Api and leave both values as they are. The Api sends no survey email (one warning)
+    while the mail service keeps checking the replies already sent. After `Imap__TokenTtl` (7 days by default), set
+    the new value on the mail service and the Api together. Cost: no email survey is sent during the drain.
+  - *Rotate now:* set the new value on both at the upgrade. Cost: replies to surveys sent in the last
+    `Imap__TokenTtl` are lost (the mail service logs them as `TokenInvalid`).
 
 ## [2.43.0] - 2026-12-07
 

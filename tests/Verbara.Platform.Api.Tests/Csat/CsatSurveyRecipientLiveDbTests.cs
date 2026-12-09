@@ -22,6 +22,9 @@ using Verbara.Sdk.Pro.CsatRunner.Options;
 using Verbara.Sdk.Pro.CsatRunner.Tokens;
 using Verbara.Sdk.Pro.Licensing;
 
+// CA2012: NSubstitute records ValueTask-returning calls for `.Returns(...)` matching (mock setup, not a real bug).
+#pragma warning disable CA2012
+
 namespace Verbara.Platform.Api.Tests.Csat;
 
 /// <summary>
@@ -43,6 +46,7 @@ public sealed class CsatSurveyRecipientLiveDbTests
     private const string Tenant = "ten-42";
     private const string SessionAddress = "webchat-0f1e2d3c4b5a69788796a5b4c3d2e1f0";
     private const string WebChatTokenSecret = "csat-webchat-secret-0123456789abcdef";
+    private const string EmailReplySecret = "csat-recipient-test-reply-secret-44-bytes-ab";
     private static readonly DateTimeOffset Now = new(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
 
     private readonly Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer _postgres;
@@ -129,6 +133,93 @@ public sealed class CsatSurveyRecipientLiveDbTests
         env.Skipped.Should().Be(0, "an email conversation is not routed to the voice adapter");
     }
 
+    // csat-email-reply-secret-is-required task 3.1: with no usable Csat:Email:TokenSigningSecret, email does not
+    // qualify as the effective channel. Every negative below is read after a positive boundary.
+
+    [Fact]
+    public async Task AgentClose_ShouldFallBackToWebchatWithNoCsatError_WhenTheEmailReplySecretIsNotUsable()
+    {
+        await using var env = await Env.CreateAsync(_postgres, emailReplySecret: null);
+        var queueId = await env.SeedQueueAsync("web-support", preferredChannel: "email");
+        var conversationId = await env.SeedClosedConversationAsync(ChannelType.WebChat, queueId, email: "customer@example.com");
+
+        await env.EndAsync(conversationId);
+        await env.SettledAsync();
+
+        using var scope = new AssertionScope();
+        env.WebchatSolicitations.Should().Equal([$"{Tenant}|{conversationId}|csat_requested"], "email does not qualify without the secret");
+        env.Outbox.Should().BeEmpty("no survey email is sent without the secret");
+        env.Errors.Should().Be(0);
+        env.Signals.Should().ContainSingle().Which.PreferredChannel.Should().BeNull();
+        env.Logs.Records
+            .Where(r => r.Category.EndsWith(nameof(CsatConversationEndSource), StringComparison.Ordinal)
+                && r.Level == LogLevel.Information)
+            .Should().ContainSingle().Which.Message.Should().Contain(conversationId).And.Contain("email").And.Contain("webchat");
+        env.Logs.Records
+            .Where(r => r.Level == LogLevel.Warning && r.Message.Contains(CsatEmailReplyTokenSecret.SettingName, StringComparison.Ordinal))
+            .Should().ContainSingle("one warning per process names the setting");
+    }
+
+    [Fact]
+    public async Task Close_ShouldPushNoSignalAndCountNothing_WhenAnEmailConversationHasNoUsableReplySecret()
+    {
+        await using var env = await Env.CreateAsync(_postgres, emailReplySecret: null);
+        var queueId = await env.SeedQueueAsync("email-support", preferredChannel: null);
+        var first = await env.SeedClosedConversationAsync(ChannelType.Email, queueId, email: "customer@example.com");
+        var second = await env.SeedClosedConversationAsync(ChannelType.Email, queueId, email: "other@example.com");
+
+        // The boundary is the end source itself: once the close handler has returned, a signal would have been pushed.
+        await env.EndAsync(first);
+        await env.EndAsync(second);
+
+        using var scope = new AssertionScope();
+        env.Signals.Should().BeEmpty("an email conversation gets no end signal without a usable reply secret");
+        env.Outbox.Should().BeEmpty();
+        env.Errors.Should().Be(0);
+        env.Dispatched.Should().Be(0);
+        (await env.DispatchesAsync()).Should().BeEmpty();
+        env.Logs.Records
+            .Where(r => r.Level == LogLevel.Warning && r.Message.Contains(CsatEmailReplyTokenSecret.SettingName, StringComparison.Ordinal))
+            .Should().ContainSingle("two closes log one warning");
+    }
+
+    [Fact]
+    public async Task Close_ShouldSurveyBySms_WhenAnEmailConversationPrefersSmsWithoutAUsableReplySecret()
+    {
+        await using var env = await Env.CreateAsync(_postgres, emailReplySecret: null);
+        var queueId = await env.SeedQueueAsync("email-support", preferredChannel: "sms");
+        var conversationId = await env.SeedClosedConversationAsync(
+            ChannelType.Email, queueId, email: "customer@example.com", sms: "+5215550100");
+
+        await env.EndAsync(conversationId);
+        await env.SettledAsync();
+
+        using var scope = new AssertionScope();
+        env.SmsRecipients.Should().Equal(["+5215550100"], "a qualifying preferred channel other than email is still used");
+        var signal = env.Signals.Should().ContainSingle().Subject;
+        signal.PreferredChannel.Should().Be("sms");
+        signal.RecipientAddress.Should().Be("+5215550100");
+        env.Outbox.Should().BeEmpty();
+        env.Errors.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Close_ShouldPushWithCsatDisabledAndCountDisabled_WhenTheQueueHasCsatOffAndNoUsableReplySecret()
+    {
+        await using var env = await Env.CreateAsync(_postgres, emailReplySecret: null);
+        var queueId = await env.SeedQueueAsync("email-support", preferredChannel: null, enabled: false);
+        var conversationId = await env.SeedClosedConversationAsync(ChannelType.Email, queueId, email: "customer@example.com");
+
+        await env.EndAsync(conversationId);
+        await env.SettledAsync();
+
+        using var scope = new AssertionScope();
+        env.Signals.Should().ContainSingle().Which.CsatEnabled.Should().BeFalse();
+        env.SkippedReasons.Should().Equal(["disabled"]);
+        env.Outbox.Should().BeEmpty();
+        env.Errors.Should().Be(0);
+    }
+
     /// <summary>The Postgres stores, the end source and Pro's CSAT engine as <c>AddProCsatRunner</c> registers it.</summary>
     private sealed class Env : IAsyncDisposable
     {
@@ -138,12 +229,23 @@ public sealed class CsatSurveyRecipientLiveDbTests
         private readonly CsatRunnerOrchestrator _orchestrator;
         private readonly MeterListener _meters = new();
         private readonly RecordingConversationSignal _webchat = new();
+        private readonly IDisposable _tap;
+        private readonly List<CsatConversationEndedSignal> _signals = [];
+        private readonly List<string> _sms = [];
+        private readonly List<string> _skippedReasons = [];
         private long _errors;
         private long _skipped;
+        private long _dispatched;
 
-        private Env(string connectionString, bool realWebchatAdapter)
+        private Env(string connectionString, bool realWebchatAdapter, string? emailReplySecret)
         {
             var services = new ServiceCollection();
+            var settings = new Dictionary<string, string?>();
+            if (emailReplySecret is not null)
+                settings[CsatEmailReplyTokenSecret.SettingName] = emailReplySecret;
+            if (realWebchatAdapter)
+                settings[CsatWebChatTokenSecret.SettingName] = WebChatTokenSecret;
+            services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
             services.AddLogging(b => b.AddProvider(Logs));
             services.AddMetrics();
             services.AddDataProtection().SetApplicationName("Verbara.Platform.Api.Tests");
@@ -156,19 +258,24 @@ public sealed class CsatSurveyRecipientLiveDbTests
             else
                 services.AddSingleton<ICsatConversationSignal>(_webchat);
             services.AddSingleton<ICsatTemplateProvider, FixedTemplateProvider>();
-            services.AddSingleton(Substitute.For<ICsatSmsDispatcher>());
+            var sms = Substitute.For<ICsatSmsDispatcher>();
+            sms.SendAsync(Arg.Any<CsatSmsRequest>(), Arg.Any<CancellationToken>()).Returns(ci =>
+            {
+                lock (_sms) _sms.Add(ci.Arg<CsatSmsRequest>().RecipientPhone);
+                return ValueTask.CompletedTask;
+            });
+            services.AddSingleton(sms);
             services.AddSingleton(Substitute.For<ICsatVoiceCaptureSink>());
             services.AddSingleton<ICsatEmailDispatcher>(sp => new CsatEmailDispatcherAdapter(
                 new OutboxEmailService(Outbox), sp.GetRequiredService<ICsatReplyTokenSigner>(),
                 sp.GetRequiredService<IConversationStore>(), sp.GetRequiredService<IQueueStore>(),
                 sp.GetRequiredService<ISurveyStore>(), sp.GetRequiredService<CsatRunnerOptions>().Email.TokenTtl,
                 sp.GetRequiredService<NpgsqlDataSource>()));
+            // As Program.cs: Platform's deferred signer over Csat:Email:TokenSigningSecret, registered first.
+            services.AddSingleton<CsatEmailReplyTokenSecret>();
+            services.AddSingleton<ICsatReplyTokenSigner, DeferredCsatEmailReplyTokenSigner>();
             services.AddProCsatRunner(csat => csat
-                .WithEmail(email =>
-                {
-                    email.ReplyToDomain = "csat.lab.test";
-                    email.TokenSigningSecret = "csat-recipient-test-reply-secret";
-                })
+                .WithEmail(email => email.ReplyToDomain = "csat.lab.test")
                 .WithWebChat(web => web.SystemMessageType = "csat_requested"));
 
             // The license decision is not under test (Pro's own tests and LicenseGateTests cover it).
@@ -182,20 +289,30 @@ public sealed class CsatSurveyRecipientLiveDbTests
             _services = services.BuildServiceProvider();
             _endSource = _services.GetRequiredService<CsatConversationEndSource>();
             _orchestrator = _services.GetRequiredService<CsatRunnerOrchestrator>();
+            _tap = _endSource.Ended.Subscribe(s => { lock (_signals) _signals.Add(s); });
 
             var meterFactory = _services.GetRequiredService<IMeterFactory>();
             _meters.InstrumentPublished = (instrument, listener) =>
             {
                 if (ReferenceEquals(instrument.Meter.Scope, meterFactory)
-                    && instrument.Name is "csat.error" or "csat.skipped")
+                    && instrument.Name is "csat.error" or "csat.skipped" or "csat.dispatched")
                     listener.EnableMeasurementEvents(instrument);
             };
-            _meters.SetMeasurementEventCallback<long>((instrument, value, _, _) =>
+            _meters.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
             {
                 if (instrument.Name == "csat.error")
                     Interlocked.Add(ref _errors, value);
+                else if (instrument.Name == "csat.dispatched")
+                    Interlocked.Add(ref _dispatched, value);
                 else
+                {
                     Interlocked.Add(ref _skipped, value);
+                    foreach (var tag in tags)
+                    {
+                        if (tag.Key == "reason")
+                            lock (_skippedReasons) _skippedReasons.Add(tag.Value?.ToString() ?? string.Empty);
+                    }
+                }
             });
             _meters.Start();
         }
@@ -210,10 +327,30 @@ public sealed class CsatSurveyRecipientLiveDbTests
 
         public long Skipped => Interlocked.Read(ref _skipped);
 
+        public long Dispatched => Interlocked.Read(ref _dispatched);
+
+        public IReadOnlyList<string> SkippedReasons
+        {
+            get { lock (_skippedReasons) return [.. _skippedReasons]; }
+        }
+
+        /// <summary>The end signals the end source pushed, in order.</summary>
+        public IReadOnlyList<CsatConversationEndedSignal> Signals
+        {
+            get { lock (_signals) return [.. _signals]; }
+        }
+
+        /// <summary>The recipient of each SMS survey Pro's SMS adapter dispatched.</summary>
+        public IReadOnlyList<string> SmsRecipients
+        {
+            get { lock (_sms) return [.. _sms]; }
+        }
+
         private IConversationStore Conversations => _services.GetRequiredService<IConversationStore>();
 
         public static async Task<Env> CreateAsync(
-            Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer postgres, bool realWebchatAdapter = false)
+            Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer postgres, bool realWebchatAdapter = false,
+            string? emailReplySecret = EmailReplySecret)
         {
             var name = $"csatrcpt_{Guid.NewGuid():N}";
             await using (var admin = NpgsqlDataSource.Create(postgres.ConnectionStringFor("postgres")))
@@ -221,7 +358,7 @@ public sealed class CsatSurveyRecipientLiveDbTests
                 await cmd.ExecuteNonQueryAsync();
             var connectionString = postgres.ConnectionStringFor(name);
             DatabaseMigrationService.ApplyMigrations(connectionString);
-            var env = new Env(connectionString, realWebchatAdapter);
+            var env = new Env(connectionString, realWebchatAdapter, emailReplySecret);
             await env._services.GetRequiredService<ISurveyStore>().SaveAsync(new Survey
             {
                 SurveyId = EntityId.New(),
@@ -254,14 +391,14 @@ public sealed class CsatSurveyRecipientLiveDbTests
             }
         }
 
-        public async Task<EntityId> SeedQueueAsync(string name, string preferredChannel)
+        public async Task<EntityId> SeedQueueAsync(string name, string? preferredChannel, bool enabled = true)
         {
             var queue = new Queue
             {
                 QueueId = EntityId.New(),
                 TenantId = new TenantId(Tenant),
                 Name = name,
-                Csat = new CsatConfig(true, preferredChannel, null, 100),
+                Csat = new CsatConfig(enabled, preferredChannel, null, 100),
                 CreatedAt = Now,
             };
             await _services.GetRequiredService<IQueueStore>().SaveAsync(queue, CancellationToken.None);
@@ -269,7 +406,7 @@ public sealed class CsatSurveyRecipientLiveDbTests
         }
 
         /// <summary>A Closed conversation owned by its queue, for a contact with or without an email address.</summary>
-        public async Task<string> SeedClosedConversationAsync(ChannelType channel, EntityId queueId, string? email)
+        public async Task<string> SeedClosedConversationAsync(ChannelType channel, EntityId queueId, string? email, string? sms = null)
         {
             var contact = new Contact
             {
@@ -277,6 +414,8 @@ public sealed class CsatSurveyRecipientLiveDbTests
             };
             if (email is not null)
                 contact.AddAddress(new ChannelAddress(ChannelType.Email, email));
+            if (sms is not null)
+                contact.AddAddress(new ChannelAddress(ChannelType.Sms, sms));
             await _services.GetRequiredService<IContactStore>().SaveAsync(contact, CancellationToken.None);
 
             var conversation = new Conversation
@@ -309,10 +448,12 @@ public sealed class CsatSurveyRecipientLiveDbTests
             {
                 int outcomes;
                 lock (Outbox) outcomes = Outbox.Count;
-                if (outcomes + WebchatSolicitations.Count + Errors + Skipped + await WebchatRowCountAsync() > 0)
+                if (outcomes + WebchatSolicitations.Count + SmsRecipients.Count + Errors + Skipped + await WebchatRowCountAsync() > 0)
                     return;
                 await Task.Delay(20); // fence-allow: LOOP-DRIVER — bounded poll (10 s) on the fire-and-forget orchestrator's outcome
             }
+
+            throw new TimeoutException("The CSAT engine produced no outcome within 10 s.");
         }
 
         /// <summary>
@@ -357,10 +498,6 @@ public sealed class CsatSurveyRecipientLiveDbTests
         /// </summary>
         private static void AddRealWebchatAdapter(IServiceCollection services)
         {
-            services.AddSingleton<IConfiguration>(
-                new ConfigurationBuilder()
-                    .AddInMemoryCollection(new Dictionary<string, string?> { [CsatWebChatTokenSecret.SettingName] = WebChatTokenSecret })
-                    .Build());
             services.AddSingleton<IClock, SystemClock>();
             services.AddSingleton(Substitute.For<Verbara.Platform.Channels.Core.IChannelRegistry>());
             services.AddSingleton(Substitute.For<Verbara.Platform.Conversations.Services.IConversationLifecycleService>());
@@ -377,6 +514,7 @@ public sealed class CsatSurveyRecipientLiveDbTests
         public async ValueTask DisposeAsync()
         {
             await _orchestrator.StopAsync(CancellationToken.None);
+            _tap.Dispose();
             _meters.Dispose();
             _bus.Dispose();
             await _services.DisposeAsync();
