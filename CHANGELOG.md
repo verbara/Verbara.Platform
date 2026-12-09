@@ -9,6 +9,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The Helm chart runs `v2.44.0` by default.** `values.yaml` pins the `api` and `realtime` images to `v2.44.0` by tag
+  and manifest-list digest (the Release table and the authorized-digests ledger agree, and both signatures verify), and
+  `Chart.yaml` moves to version 0.2.15 with `appVersion` 2.44.0. With the default images the Api now refuses every
+  shipped service key at start. Before `helm upgrade`, create the Secrets that v2.44.0's **Upgrading** section names.
+
 ## [2.44.0] - 2026-12-09
 
 Service routes stay on the internal network, and the service key is one you generate (#770). CSAT survey emails sign
