@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Helm chart service key guard: the chart reads Services__ServiceKey from a Secret and carries no key value.
+"""Helm chart secret guard: the chart reads the service key and the CSAT email reply secret from Secrets, never values.
 
 Usage:
   check-helm-service-key.py [--chart DIR]
 
-The chart (default `infra/k8s/helm/platform`) is what a cluster runs when deployed as shipped. A key written in the
-chart is a key every reader of this repository knows, so the Api and Realtime read it from a Secret
-(`valueFrom.secretKeyRef`), and the operator creates that Secret. Offline and deterministic (run by CI); needs PyYAML.
-`check-helm-image-pins.py` sets the shape this script follows.
+The chart (default `infra/k8s/helm/platform`) is what a cluster runs when deployed as shipped. A secret written in the
+chart is a secret every reader of this repository knows, so the Api and Realtime read the service key
+(`Services__ServiceKey`), and the Api the CSAT email reply secret that signs each survey email's reply address
+(`Csat__Email__TokenSigningSecret`), from Secrets (`valueFrom.secretKeyRef`) the operator creates. Offline and
+deterministic (run by CI); needs PyYAML. `check-helm-image-pins.py` sets the shape this script follows.
 
 Rules:
-  1. In every file under `templates/`, an env entry named `Services__ServiceKey` sets no `value:`; it reads the
-     key through `valueFrom:`. A failure names the template and the line of the `value:`.
-  2. No `values*.yaml` in the chart directory carries a `serviceKey:` key whose value is a scalar (the former
-     `api.serviceKey`). A failure names the file and the key path, never the value.
+  1. In every file under `templates/`, an env entry named `Services__ServiceKey` or `Csat__Email__TokenSigningSecret`
+     sets no `value:`; it reads the secret through `valueFrom:`. A failure names the template and the line of the
+     `value:`.
+  2. No `values*.yaml` in the chart directory carries a `serviceKey:`, `emailReplyTokenSecret:` or
+     `tokenSigningSecret:` key whose value is a scalar (the former `api.serviceKey`; a secret pasted where the chart
+     expects a Secret's name and key). A failure names the file and the key path, never the value.
+  3. The template that renders the `platform-api` Deployment has an env entry for each of the two settings that reads
+     it through `valueFrom.secretKeyRef`, so removing the entry or switching it to a ConfigMap fails too.
 
 Exit codes:
   0  pass
@@ -28,7 +33,15 @@ import sys
 _ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
 _DEFAULT_CHART = os.path.join(_ROOT, "infra", "k8s", "helm", "platform")
 
-_ENV_NAME_RE = re.compile(r"""^(?P<indent>\s*)-\s*name:\s*["']?Services__ServiceKey["']?\s*(#.*)?$""")
+# Each setting the chart reads from a Secret, with the values entry that names the Secret.
+SECRET_ENVS = {
+    "Services__ServiceKey": "api.serviceKeySecret",
+    "Csat__Email__TokenSigningSecret": "api.csat.emailReplyTokenSecret",
+}
+_SCALAR_KEYS = ("serviceKey", "emailReplyTokenSecret", "tokenSigningSecret")
+_ENV_NAME_RE = re.compile(r"""^(?P<indent>\s*)-\s*name:\s*["']?(?P<name>Services__ServiceKey|Csat__Email__TokenSigningSecret)["']?\s*(#.*)?$""")
+_API_DEPLOYMENT_RE = re.compile(r"^kind:\s*Deployment\s*$.*?^metadata:\s*$\s*^\s+name:\s*platform-api\s*$",
+                                re.MULTILINE | re.DOTALL)
 _KEY_RE = re.compile(r"^(?P<indent>\s*)(?P<key>[A-Za-z_][A-Za-z0-9_]*):")
 _VALUES_RE = re.compile(r"^values.*\.ya?ml$")
 
@@ -48,16 +61,15 @@ def _read(p):
         raise InputError(f"cannot read {p}: {e}") from e
 
 
-def template_violations(path, rel):
-    """Each `value:` set on a Services__ServiceKey env entry, as '<rel>:<line>: ...'."""
-    errors = []
-    lines = _read(path).splitlines()
+def _entries(lines):
+    """(env name, [(line index, key, indent)]) for each env entry of a secret setting."""
     for i, line in enumerate(lines):
         m = _ENV_NAME_RE.match(line)
         if not m:
             continue
         # The entry's other keys sit deeper than its `-`; the entry ends at the next line that is not deeper.
         item_indent = len(m.group("indent"))
+        keys = []
         for j in range(i + 1, len(lines)):
             nxt = lines[j]
             if not nxt.strip() or nxt.lstrip().startswith("#"):
@@ -65,9 +77,51 @@ def template_violations(path, rel):
             if len(nxt) - len(nxt.lstrip()) <= item_indent:
                 break
             k = _KEY_RE.match(nxt)
-            if k and k.group("key") == "value":
-                errors.append(f"{rel}:{j + 1}: Services__ServiceKey is set with `value:`; read it from a Secret "
-                              "with `valueFrom.secretKeyRef` (api.serviceKeySecret)")
+            if k:
+                keys.append((j, k.group("key"), len(k.group("indent"))))
+        yield m.group("name"), keys
+
+
+def template_violations(path, rel):
+    """Each `value:` set on a secret setting's env entry, as '<rel>:<line>: ...'."""
+    errors = []
+    for name, keys in _entries(_read(path).splitlines()):
+        for j, key, _indent in keys:
+            if key == "value":
+                errors.append(f"{rel}:{j + 1}: {name} is set with `value:`; read it from a Secret with "
+                              f"`valueFrom.secretKeyRef` ({SECRET_ENVS[name]})")
+    return errors
+
+
+def api_deployment_violations(templates, chart):
+    """Rule 3: the platform-api Deployment template reads each secret setting through valueFrom.secretKeyRef."""
+    found = []
+    for dirpath, _dirs, files in os.walk(templates):
+        for fname in sorted(files):
+            path = os.path.join(dirpath, fname)
+            text = _read(path)
+            if _API_DEPLOYMENT_RE.search(text):
+                found.append((os.path.relpath(path, chart), text))
+    if not found:
+        return ["templates/: no template renders the platform-api Deployment (kind: Deployment, name: platform-api)"]
+    errors = []
+    for rel, text in found:
+        read = {}
+        for name, keys in _entries(text.splitlines()):
+            names = [k for _j, k, _i in keys]
+            # valueFrom: followed, deeper, by secretKeyRef:
+            ok = False
+            for idx, (_j, key, indent) in enumerate(keys):
+                if key == "valueFrom":
+                    ok = any(k2 == "secretKeyRef" and i2 > indent for _j2, k2, i2 in keys[idx + 1:])
+            read[name] = read.get(name, False) or (ok and "value" not in names)
+        for name, values_entry in SECRET_ENVS.items():
+            if name not in read:
+                errors.append(f"{rel}: the platform-api Deployment sets no {name}; read it with "
+                              f"`valueFrom.secretKeyRef` from the Secret named by {values_entry}")
+            elif not read[name]:
+                errors.append(f"{rel}: the platform-api Deployment reads {name} other than through "
+                              f"`valueFrom.secretKeyRef`; read it from the Secret named by {values_entry}")
     return errors
 
 
@@ -75,7 +129,7 @@ def _scalar_service_keys(node, path=""):
     if isinstance(node, dict):
         for key, value in node.items():
             here = f"{path}.{key}" if path else str(key)
-            if key == "serviceKey" and not isinstance(value, dict):
+            if key in _SCALAR_KEYS and not isinstance(value, dict):
                 yield here
             yield from _scalar_service_keys(value, here)
     elif isinstance(node, list):
@@ -92,8 +146,8 @@ def values_violations(path, rel):
         docs = list(yaml.safe_load_all(_read(path)))
     except yaml.YAMLError as e:
         raise InputError(f"cannot parse {path}: {e}") from e
-    return [f"{rel}: `{key}` carries a service key in the chart; remove it and create the Secret named by "
-            "api.serviceKeySecret instead"
+    return [f"{rel}: `{key}` carries a secret in the chart; remove it and create the Secret the chart names "
+            "(api.serviceKeySecret, api.csat.emailReplyTokenSecret) instead"
             for doc in docs for key in _scalar_service_keys(doc)]
 
 
@@ -106,6 +160,7 @@ def check(chart):
         for name in sorted(files):
             path = os.path.join(dirpath, name)
             errors.extend(template_violations(path, os.path.relpath(path, chart)))
+    errors.extend(api_deployment_violations(templates, chart))
     for name in sorted(os.listdir(chart)):
         if _VALUES_RE.match(name):
             errors.extend(values_violations(os.path.join(chart, name), name))
@@ -126,7 +181,8 @@ def main(argv=None):
         for e in errors:
             print(f"  {e}")
         return _EXIT_FAIL
-    print("check-helm-service-key: OK (the chart reads Services__ServiceKey from a Secret)")
+    print("check-helm-service-key: OK (the chart reads Services__ServiceKey and Csat__Email__TokenSigningSecret from "
+          "Secrets)")
     return 0
 
 

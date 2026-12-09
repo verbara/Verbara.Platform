@@ -705,9 +705,11 @@ jobs:
       # (--ledger) runs locally whenever the pins move.
       - name: Helm chart image pins follow releases
         run: python3 scripts/check-helm-image-pins.py
-      # The platform Helm chart reads Services__ServiceKey for the Api and Realtime from a Secret the operator
-      # creates (secretKeyRef): no template sets it with `value:`, and no values*.yaml carries a serviceKey scalar,
-      # so the chart ships no key anyone can read. Offline; needs PyYAML.
+      # The platform Helm chart reads Services__ServiceKey for the Api and Realtime, and the Api's
+      # Csat__Email__TokenSigningSecret, from Secrets the operator creates (secretKeyRef): no template sets either with
+      # `value:`, the platform-api Deployment reads both through valueFrom.secretKeyRef, and no values*.yaml carries a
+      # serviceKey, emailReplyTokenSecret or tokenSigningSecret scalar, so the chart ships no secret anyone can read.
+      # Offline; needs PyYAML.
       - name: Helm chart reads the service key from a Secret
         run: python3 scripts/check-helm-service-key.py
       # Realtime's service client (Services__PlatformApi__BaseUrl) and the mail service's CSAT reply forwarder

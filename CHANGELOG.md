@@ -23,6 +23,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CsatCapture__ApiBaseAddress` names anything but `http://platform-api:5000` in a compose file or a tracked `.env*`
   file (commented lines included), or anything but the chart's `platform-api` Service in a Helm render, and when
   Realtime's own fallback address changes. A caller pointed at a front door would get 404 from the service routes.
+- **CI checks that the Helm chart reads the CSAT email reply secret from a Secret.**
+  `scripts/check-helm-service-key.py` now also fails when a template sets `Csat__Email__TokenSigningSecret` with
+  `value:`, when the `platform-api` Deployment does not read it (or the service key) through
+  `valueFrom.secretKeyRef`, or when a values file carries an `emailReplyTokenSecret` or `tokenSigningSecret` scalar.
 
 ### Fixed
 

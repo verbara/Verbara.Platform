@@ -1,4 +1,5 @@
-"""Unit tests for check-helm-service-key.py (the Helm chart reads the service key from a Secret).
+"""Unit tests for check-helm-service-key.py (the Helm chart reads the service key and the CSAT email reply secret
+from Secrets).
 
 Runs the script as a subprocess against a chart directory written to a temp directory, so every case goes through
 the one production code path, plus one self-test against the repository's real chart.
@@ -14,7 +15,25 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _SCRIPT = os.path.join(_HERE, os.pardir, "check-helm-service-key.py")
 _REAL_CHART = os.path.join(_HERE, os.pardir, os.pardir, "infra", "k8s", "helm", "platform")
 
-_SECRET_REF = """          env:
+_HEAD = """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: platform-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+"""
+
+_CSAT_REF = """            - name: Csat__Email__TokenSigningSecret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.csat.emailReplyTokenSecret.name }}
+                  key: {{ .Values.api.csat.emailReplyTokenSecret.key }}
+"""
+
+_SECRET_REF = _HEAD + """          env:
             - name: ASPNETCORE_ENVIRONMENT
               value: Production
             - name: Services__ServiceKey
@@ -24,14 +43,14 @@ _SECRET_REF = """          env:
                   key: {{ .Values.api.serviceKeySecret.key }}
             - name: Other__Setting
               value: plain
-"""
+""" + _CSAT_REF
 
-_PLAIN_VALUE = """          env:
+_PLAIN_VALUE = _HEAD + """          env:
             - name: ASPNETCORE_ENVIRONMENT
               value: Production
             - name: Services__ServiceKey
               value: {{ .Values.api.serviceKey }}
-"""
+""" + _CSAT_REF
 
 _VALUES_SECRET = """api:
   serviceKeySecret:
@@ -65,7 +84,7 @@ class CheckHelmServiceKeyTest(unittest.TestCase):
     def test_value_key_in_a_template_fails_naming_the_template_and_line(self):
         result = _run("--chart", self._chart(_PLAIN_VALUE))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("templates/api-deployment.yaml:5", result.stdout)
+        self.assertIn("templates/api-deployment.yaml:14", result.stdout)
         self.assertIn("Services__ServiceKey", result.stdout)
 
     def test_secret_key_ref_passes(self):
@@ -86,9 +105,49 @@ class CheckHelmServiceKeyTest(unittest.TestCase):
         self.assertIn("values-preview.yaml", result.stdout)
 
     def test_a_template_reading_another_setting_with_value_passes(self):
-        template = "          env:\n            - name: Services__ServiceKeyHint\n              value: x\n"
+        template = _SECRET_REF + "            - name: Services__ServiceKeyHint\n              value: x\n"
         result = _run("--chart", self._chart(template))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_an_inlined_csat_email_reply_secret_fails_naming_the_template_and_line(self):
+        template = _SECRET_REF.replace(_CSAT_REF, "            - name: Csat__Email__TokenSigningSecret\n"
+                                                  "              value: {{ .Values.api.csat.emailReplySecret }}\n")
+        result = _run("--chart", self._chart(template))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("templates/api-deployment.yaml:21: Csat__Email__TokenSigningSecret is set with `value:`",
+                      result.stdout)
+
+    def test_a_csat_email_reply_secret_from_a_config_map_fails(self):
+        template = _SECRET_REF.replace("                secretKeyRef:\n                  name: {{ .Values.api.csat",
+                                       "                configMapKeyRef:\n                  name: {{ .Values.api.csat")
+        self.assertNotEqual(template, _SECRET_REF)
+        result = _run("--chart", self._chart(template))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("reads Csat__Email__TokenSigningSecret other than through `valueFrom.secretKeyRef`", result.stdout)
+
+    def test_an_api_deployment_without_the_csat_email_reply_secret_fails(self):
+        result = _run("--chart", self._chart(_SECRET_REF.replace(_CSAT_REF, "")))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("the platform-api Deployment sets no Csat__Email__TokenSigningSecret", result.stdout)
+
+    def test_an_api_deployment_without_the_service_key_fails(self):
+        template = _HEAD + "          env:\n" + _CSAT_REF
+        result = _run("--chart", self._chart(template))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("the platform-api Deployment sets no Services__ServiceKey", result.stdout)
+
+    def test_a_chart_without_the_api_deployment_fails(self):
+        template = _SECRET_REF.replace("name: platform-api", "name: platform-realtime")
+        result = _run("--chart", self._chart(template))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no template renders the platform-api Deployment", result.stdout)
+
+    def test_a_csat_secret_scalar_in_values_fails_without_printing_it(self):
+        values = _VALUES_SECRET + "  csat:\n    emailReplyTokenSecret: pasted-secret-value\n"
+        result = _run("--chart", self._chart(_SECRET_REF, values=values))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("api.csat.emailReplyTokenSecret", result.stdout)
+        self.assertNotIn("pasted-secret-value", result.stdout + result.stderr)
 
     def test_a_chart_without_templates_is_an_input_error(self):
         result = _run("--chart", tempfile.mkdtemp())
