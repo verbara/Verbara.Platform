@@ -9,8 +9,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Service routes stay on the internal network, and the service key is one you generate. CSAT survey emails sign their
-reply address only with the email survey reply secret. Read **Changed — BREAKING** and **Upgrading** first.
+## [2.44.0] - 2026-12-09
+
+Service routes stay on the internal network, and the service key is one you generate (#770). CSAT survey emails sign
+their reply address only with the email survey reply secret (#772). The voice CSAT question is spoken by Piper voices,
+and the CSAT operator guide covers voice CSAT (#769). No database migration. Read **Changed — BREAKING** and
+**Upgrading** first.
 
 ### Changed — BREAKING
 
@@ -18,19 +22,20 @@ reply address only with the email survey reply secret. Read **Changed — BREAKI
   `127.0.0.1:5000:5000`, and the scaling overlay's balancer `127.0.0.1:5000:80`. Tools on the host keep working; from
   another machine the stack is reached through the gateway on port 80. There is no variable to widen the binding: an
   operator who needs the port elsewhere writes a Compose override with `ports: !override`. The four uses of
-  `host:5000` from elsewhere that move are listed in **Upgrading**.
+  `host:5000` from elsewhere that move are listed in **Upgrading**. (#770)
 - **The Helm chart reads the service key from a Secret.** The Api and Realtime read `Services__ServiceKey` through
   `secretKeyRef` from the Secret named by `api.serviceKeySecret` (`platform-service-key`, key `key`), which the
   operator creates. `api.serviceKey` is removed, and a render that still sets it fails with a message that names the
-  Secret settings.
+  Secret settings. (#770)
 - **In Production the Api refuses a service key shorter than 32 bytes, or one this repository has shipped.** Besides
   an empty key, the start-up check now refuses a key shorter than 32 bytes of UTF-8 and every key a tracked file has
   shipped (the Helm chart's former default, the demo and soak stacks' keys, the development key, the CI keys and the
-  reference SMB example's placeholder). Each case has its own message, which never prints the key.
+  reference SMB example's placeholder). Each case has its own message, which never prints the key. (#770)
 - **The demo stack and the AOT soak overlay require `SERVICE_KEY`.** Both take `${SERVICE_KEY:?...}` instead of a
   written key. `docker/demo/demo-reset.sh` and the post-release smoke (`docker/verbara-smoke-released.sh`) generate
   one for each run when it is unset or empty; the new `docker/demo/.env.demo.example` and
   `docker/.env.soak-aot.example` list it. The reference SMB example ships `SERVICE_KEY=` empty, so Compose asks for it.
+  (#770)
 - **The email survey reply secret is required, and nothing stands in for it.** The Api signs the reply address of
   each CSAT survey email only with `Csat__Email__TokenSigningSecret`, at least 32 bytes of UTF-8, which must hold the
   value the mail service checks replies with (`Imap__TokenSigningSecret`). It no longer falls back to
@@ -39,11 +44,11 @@ reply address only with the email survey reply secret. Read **Changed — BREAKI
   would be surveyed by email is surveyed on its own channel instead (webchat, SMS or voice), and an email
   conversation with no other channel is not surveyed. The Api reads the setting the first time a conversation would
   be surveyed by email, not at start. Before, an unset value made the Api sign with a fallback key the mail service
-  does not check replies with, so those replies were lost; a present but empty value stopped the Api at start.
+  does not check replies with, so those replies were lost; a present but empty value stopped the Api at start. (#772)
 - **The Helm chart reads the email survey reply secret from a Secret.** The Api reads
   `Csat__Email__TokenSigningSecret` through `secretKeyRef` from the Secret named by
   `api.csat.emailReplyTokenSecret` (`csat-email-reply-token-secret`, key `key`), which the operator creates. The
-  reference is not optional: see **Upgrading**.
+  reference is not optional: see **Upgrading**. (#772)
 
 ### Changed
 
@@ -53,9 +58,11 @@ reply address only with the email survey reply secret. Read **Changed — BREAKI
   and the mail service already call these routes at `http://platform-api:5000`, so nothing they do changes. The same
   paths with an upper-case `/API/` prefix, which reached the web image, and service-route paths with a version the Api
   does not route, which got the Api's own 404, now get the gateway's 404. Every other route is forwarded as before.
+  (#770)
 - **The gateway and the balancer answer 404 to a path with a `.` or `..` segment**, literal or percent-encoded, before
   they choose a route. Browsers resolve such segments before they send a request, so no console request has one.
-- CI's Production boot step (graceful stop of the AOT binary) generates its service key for each run.
+  (#770)
+- CI's Production boot step (graceful stop of the AOT binary) generates its service key for each run. (#770)
 - **The voice CSAT question sounds natural.** The Asterisk image now synthesizes the question `csat/rate` with Piper
   text-to-speech instead of `espeak-ng`, one voice per language: `en_US-joe-medium`, `es_ES-davefx-medium` and
   `pt_BR-cadu-medium`. The Spanish voice has a Spain accent. The texts, formats, level and file paths are unchanged.
@@ -66,13 +73,14 @@ reply address only with the email survey reply secret. Read **Changed — BREAKI
   `up -d` keeps the old recordings. The operator guide (`docs/operations/csat-runbook.md`) now describes voice CSAT,
   where the recordings come from, and how to replace them with your own by mounting a directory over
   `/var/lib/asterisk/sounds/<language>/csat/`; it also states what `preview-voice` does (silence from the default
-  synthesizer, not the caller's recording).
+  synthesizer, not the caller's recording). (#769)
 - `scripts/check-compose-csat-reply-secret.py` (Invariant Gates) counts only `Csat__Email__TokenSigningSecret` on
   the Api, and fails a stack whose own default for it is shorter than 32 bytes. Its message never prints the value.
+  (#772)
 - **The CSAT operator guide covers the email survey reply secret.** `docs/operations/csat-runbook.md` says the
   Api and the mail service need the same value, 32 bytes or more, adds a symptom row for survey emails that are not
   sent, and says that the `In-Reply-To` match cannot succeed today, so a reply whose token does not verify is lost.
-  `docker/.env.production.example` and the production compose file describe the setting the same way.
+  `docker/.env.production.example` and the production compose file describe the setting the same way. (#772)
 
 ### Added
 
@@ -83,13 +91,13 @@ reply address only with the email survey reply secret. Read **Changed — BREAKI
   interface but the loopback, and when a tracked compose file is not classified. `scripts/check-helm-service-key.py`
   (Invariant Gates) fails a chart template that sets the service key with `value:` and a values file that carries
   one. `scripts/check-env-example-startup-settings.py` reads the new refusals from the code and fails a stack whose
-  service key, inline or in a tracked env file, is short or shipped.
+  service key, inline or in a tracked env file, is short or shipped. (#770)
 
 ### Upgrading
 
 - **Generate a service key and set the same value on every service** (`openssl rand -hex 32`): `SERVICE_KEY` in the
   reference SMB and full stacks' `.env`, `Services__ServiceKey` in `docker/.env.production`. A key copied from a
-  shipped file now stops the Api in Production.
+  shipped file now stops the Api in Production. (#770)
 - **Helm: create both Secrets before `helm upgrade`**, in the chart's namespace (`r55-platform` by default), and
   remove `api.serviceKey` from your values:
   - `kubectl -n <namespace> create secret generic platform-service-key --from-literal=key="$(openssl rand -hex 32)"`,
@@ -106,19 +114,29 @@ reply address only with the email survey reply secret. Read **Changed — BREAKI
   first and the Api is down until the Secret exists (measured on this chart with an Api Secret missing). Until the
   chart pins a release with the new start-up check, override the Api and Realtime image digests to get it. On Helm,
   and on the verified stack, the service routes stay reachable through their front doors and the service key is what
-  protects them.
+  protects them. (#770, #772)
 - **Docker stacks: port 5000 now answers on the host only.** Four uses of `host:5000` from another place move:
   (1) a proxy or load balancer on another host, and (2) a proxy container that targets the host's bridge address or
   `host.docker.internal:5000`, move to the gateway on port 80; (3) a Prometheus on another host scraping `/metrics`
   moves onto the host or into the Compose network (`platform-api:5000`); (4) a developer opening `/scalar/v1` from
-  another machine uses an SSH tunnel. Details: `docs/operations/upgrade-service-routes-and-service-key.md`.
+  another machine uses an SSH tunnel. Details: `docs/operations/upgrade-service-routes-and-service-key.md`. (#770)
 - **Docker stacks: give the Api the mail service's email survey reply secret.** In `docker/.env.production`, set
   `Csat__Email__TokenSigningSecret` to the value of `Imap__TokenSigningSecret`, 32 bytes or more; left empty, the Api
   now starts without email surveys instead of not starting. The full and reference SMB stacks set both from
-  `CSAT_REPLY_TOKEN_SECRET`: nothing to do when its value is 32 bytes or more.
+  `CSAT_REPLY_TOKEN_SECRET`: nothing to do when its value is 32 bytes or more. (#772)
+- **Docker stacks: rebuild the Asterisk image, then recreate its container with fresh anonymous volumes, to hear the
+  new voice question.** The shipped stacks build Asterisk locally, so pulling the new Platform images does not change
+  it: run `docker compose build asterisk` first. The Asterisk base image keeps `/var/lib/asterisk/sounds` in an
+  anonymous volume, which Docker Compose keeps when it recreates a container, so a plain `docker compose up -d` after
+  the rebuild still plays the old recordings (measured on a Compose stack, `docs/operations/csat-runbook.md`). Recreate
+  it with `docker compose up -d --renew-anon-volumes asterisk`, and check the prompts with
+  `docker compose exec asterisk ls /var/lib/asterisk/sounds/en/csat/`. Coming from a release before v2.43.0, the old
+  folder has no `csat/rate` at all, so until then a voice survey plays nothing and ends without a rating. The Helm
+  chart's Asterisk runs the upstream image, which carries no CSAT prompts: put them at
+  `/var/lib/asterisk/sounds/<language>/csat/` as the runbook describes. (#769, #771)
 - **A shared email survey reply secret shorter than 32 bytes (any stack).** The Api now treats it as unset, so the
   value must be replaced on the Api and the mail service by one of 32 bytes or more, and changing the mail service's
-  value stops every reply signed with the old one from verifying. Pick one:
+  value stops every reply signed with the old one from verifying. Pick one (#772):
   - *Drain first:* upgrade the Api and leave both values as they are. The Api sends no survey email (one warning)
     while the mail service keeps checking the replies already sent. After `Imap__TokenTtl` (7 days by default), set
     the new value on the mail service and the Api together. Cost: no email survey is sent during the drain.
