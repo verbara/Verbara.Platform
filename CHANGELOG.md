@@ -25,6 +25,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `docker/.env.verified.example`, `docker/.env.loadtest.example` and `.env.example` list it, and the root `.env` is
   ignored by git. `scripts/load-test.sh` generates the key when it is unset, as `demo-reset.sh` does. The root stack's
   Postgres healthcheck now uses a valid `CMD` form, so `docker compose config` accepts the file.
+- **The scaling overlay's balancer reports healthy.** The `nginx-lb` healthcheck in `docker/docker-compose.scale.yml`
+  asked `http://localhost/health`, which resolves to the IPv6 loopback first while the balancer listens on IPv4 only,
+  so the container stayed `unhealthy`. It now asks `http://127.0.0.1/health`.
 - **CI sees a stack that never sets the service key.** `scripts/check-env-example-startup-settings.py` now fails
   when an Api service that passes its settings inline runs in Production and does not set `Services__ServiceKey` at
   all (and the Api's `appsettings.json` gives it none): before, such a stack was left to the Api's defaults and only
