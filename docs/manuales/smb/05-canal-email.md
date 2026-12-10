@@ -162,7 +162,7 @@ Body:    Hola, esto es la respuesta del agente
 
 ### 2.6 Respuestas CSAT por email (poller IMAP — opcional)
 
-Las encuestas de satisfacción (CSAT) por email salen con `Reply-To: csat+<token>@CSAT_REPLY_TO_DOMAIN`. El **poller IMAP del servicio mail** lee el buzón que recibe esas respuestas, verifica `<token>` con `CSAT_REPLY_TOKEN_SECRET` (el mismo secreto con el que el Api lo firmó) y le entrega la calificación al Api (`http://platform-api:5000`, autorizado con `SERVICE_KEY`). Necesita la licencia Pro que habilita CSAT; sin ella el Api responde 402 y la respuesta no se registra.
+Las encuestas de satisfacción (CSAT) por email salen con `Reply-To: csat+<token>@CSAT_REPLY_TO_DOMAIN`. El **poller IMAP del servicio mail** lee el buzón que recibe esas respuestas, verifica `<token>` con `CSAT_REPLY_TOKEN_SECRET` (el mismo secreto con el que el Api lo firmó) y le entrega la calificación al Api en su puerto interno (`http://platform-api:5001`, el único en el que responden las rutas de servicio; autorizado con `SERVICE_KEY`). Necesita la licencia Pro que habilita CSAT; sin ella el Api responde 402 y la respuesta no se registra.
 
 1. Elegí un dominio (o subdominio) para las respuestas y hacé que **`csat+<cualquier-cosa>@` ese dominio llegue a un buzón** (plus-addressing o catch-all). Si no llegan al buzón, nunca se capturan.
 2. Editá `.env.reference-smb`:
