@@ -32,6 +32,12 @@ public sealed class Agent : ITenantScoped, IAuditable
     /// not changed since this column was added. Store-owned: the agent store stamps it when a save changes the stored
     /// state, and never writes the value a caller set.
     /// </summary>
+    /// <remarks>
+    /// Read it from an agent the store returned. After a save the entity's value may be stale: the Postgres store
+    /// stamps the row without writing the stamp back onto the entity, while the in-memory store does. The first stamp
+    /// is the creation time from the application clock and later ones are the database's <c>now()</c>, so with clock
+    /// skew a later stamp can read earlier than <see cref="CreatedAt"/>.
+    /// </remarks>
     public DateTimeOffset? StateChangedAt { get; set; }
 
     public bool HasPendingPause => PendingState is not null;

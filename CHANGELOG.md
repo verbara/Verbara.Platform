@@ -170,6 +170,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Every `stateChangedAt` reads `null` after the upgrade** until that agent's state next changes (for an active agent,
   its next sign-in or pause). The creation and update times do not stand in for it. Rolling back is safe: an older Api
   neither reads nor writes the column.
+- **Upgrading again after a rollback can leave an old `stateChangedAt`.** The older Api changes states without
+  touching the column, so a stored value can predate those changes until the agent's next change. To start from
+  `null` instead, run `UPDATE agents SET state_changed_at = NULL;` before upgrading again.
 
 ## [2.44.0] - 2026-12-09
 

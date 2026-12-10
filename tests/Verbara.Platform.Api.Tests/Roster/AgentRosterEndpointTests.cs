@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using Verbara.Platform.Api.Endpoints;
 using Verbara.Platform.Api.Tests.Conversations;
 using Verbara.Platform.Core;
 using Verbara.Platform.Identity;
@@ -280,6 +281,31 @@ public sealed class AgentRosterEndpointTests : IClassFixture<AgentRosterApiFacto
         var crossedItem = ItemOf(body, crossed.AgentId.Value);
         crossedItem["teamId"]!.GetValue<string>().Should().Be(foreign.TeamId.Value);
         crossedItem["teamName"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ListRosterAgents_ShouldNameEveryTeam_WhenTheTenantHasMoreTeamsThanOnePage()
+    {
+        // One team more than a page of the team walk, with an agent on each: whichever team the store returns on the
+        // second page, its agent is named only when the walk reads past the first page.
+        var count = AgentRosterEndpoints.TeamPageSize + 1;
+        var expected = new Dictionary<string, string>();
+        for (var i = 0; i < count; i++)
+        {
+            var team = _factory.SeedTeam($"Team {i:D3}");
+            var agent = _factory.SeedAgent($"Agent {i:D3}");
+            agent.TeamId = team.TeamId;
+            _factory.Save(agent);
+            expected[agent.AgentId.Value] = team.Name;
+        }
+        using var client = SupervisorClient();
+
+        var first = await ReadBodyAsync(client, $"{Route}?page=1&pageSize=200");
+        var second = await ReadBodyAsync(client, $"{Route}?page=2&pageSize=200");
+
+        var named = first["items"]!.AsArray().Concat(second["items"]!.AsArray())
+            .ToDictionary(item => item!["id"]!.GetValue<string>(), item => item!["teamName"]?.GetValue<string>());
+        named.Should().BeEquivalentTo(expected);
     }
 
     [Fact]
