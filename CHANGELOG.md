@@ -75,6 +75,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A start the Api refuses exits with code 1 and one log line.** A configuration refusal (for example no
+  `Services:ServiceKey` in Production, the internal-port rule, `CORS_ORIGINS=*`, no `ConnectionStrings:Postgres`, an
+  option that fails its start-up validation) used to end the process through `abort()`: exit 139 in a container, where
+  the Api is PID 1, with a stack trace and a kernel protection-fault line on every restart. It now writes one line,
+  `Verbara.Platform.Api refused to start: <reason>`, and exits 1, the code the started Api already uses when its bound
+  addresses break the internal-port rule. Any other failure before the Api serves (Postgres unreachable, a failed
+  migration, a hosted service that fails to start) also exits 1, with the exception written in full after
+  `Verbara.Platform.Api failed to start:`. Nothing the Api refuses has changed.
 - **Restore works again: `Microsoft.Bcl.Cryptography` is pinned to `10.0.16`.** NuGet audit (NU1903) started flagging
   the transitive `10.0.2` on 2026-12-10, which turned every restore of `main` into an error. The pin follows the other
   transitive crypto pins in `Directory.Packages.props`.

@@ -80,6 +80,11 @@ using Verbara.Sdk.OpenTelemetry;
 using Verbara.Sdk.Pro.OpenTelemetry;
 using Scalar.AspNetCore;
 
+// Everything up to the end of app.StartAsync() runs inside this try, left unindented so the diff and blame stay on what
+// changed: a failure before the host serves exits 1 with one line (ApiStartupExit, api-startup-refusal-exits-cleanly).
+WebApplication app;
+try
+{
 var builder = WebApplication.CreateBuilder(args);
 // No per-request log (the query: SSE ?token=, hub ?access_token=), no redirect log (an OIDC sign-in's token). In code, so no Logging:LogLevel key lifts them.
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
@@ -725,7 +730,7 @@ builder.Services.AddHttpClient("EmailAttachments", c =>
 if (string.IsNullOrEmpty(coreConnectionString))
 {
     if (!builder.Environment.IsEnvironment("Testing"))
-        throw new InvalidOperationException(
+        throw new Verbara.Platform.Api.StartupRefusalException(
             "ConnectionStrings:Postgres is required for DataProtection key persistence (ADR-0003) " +
             "in non-Testing environments. Configure the connection string or run under Environment=Testing.");
 
@@ -775,7 +780,7 @@ var requireRedisStore = builder.Configuration.GetValue<bool>("Identity:JwtKeyRot
 
 if (useRotationPool && requireRedisStore && string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("IdentityRedis")))
 {
-    throw new InvalidOperationException(
+    throw new Verbara.Platform.Api.StartupRefusalException(
         "Identity:JwtKeyRotation:RequireRedisStore=true but ConnectionStrings:IdentityRedis is not set. " +
         "Multi-replica deployments require a Redis-backed IJwtKeyStore so the JWT signing key is shared across replicas; " +
         "without it, tokens issued by one replica are rejected by every other replica. " +
@@ -899,7 +904,7 @@ var requireRedisIdentityCaches =
     builder.Configuration.GetValue<bool>("Identity:RequireRedisIdentityCaches");
 if (requireRedisIdentityCaches && string.IsNullOrWhiteSpace(identityRedisConn))
 {
-    throw new InvalidOperationException(
+    throw new Verbara.Platform.Api.StartupRefusalException(
         "Identity:RequireRedisIdentityCaches=true but ConnectionStrings:IdentityRedis is not set. " +
         "Multi-replica deployments require Redis-backed IMfaPendingCache + IPasswordResetCache + " +
         "IJtiRevocationCache so MFA challenges and password-reset tokens issued on one replica " +
@@ -1445,7 +1450,7 @@ var openApiEnabled = builder.Environment.IsDevelopment()
     || builder.Configuration.GetValue<bool>("Platform:OpenApi:Enabled");
 builder.Services.AddVerbaraOpenApi(openApiEnabled);
 
-var app = builder.Build();
+app = builder.Build();
 Verbara.Platform.Api.Services.DatabaseMigrationService.LogNotices(app.Services, migrationNotices);
 app.Services.EnsureEmbeddedLicenceTrustAnchor();
 RetentionPurgeModeLog.LogStartupMode(app.Services);
@@ -1507,37 +1512,12 @@ if (app.Environment.IsProduction())
     }
 
     if (configErrors.Count > 0)
-        throw new InvalidOperationException(
+        throw new Verbara.Platform.Api.StartupRefusalException(
             $"Production configuration errors:\n  - {string.Join("\n  - ", configErrors)}");
 }
 
 // ─── Middleware pipeline ──────────────────────────────────────────────────────
-// Trust X-Forwarded-For from configured upstream proxies. Default empty →
-// no header trust → RemoteIpAddress is the raw socket peer (no behaviour
-// change for existing single-node deploys). See spec §4.5.
-{
-    var trustedProxiesSection = builder.Configuration.GetSection("ForwardedHeaders:TrustedProxies");
-    var trustedProxies = trustedProxiesSection.GetChildren()
-        .Select(c => c.Value)
-        .Where(v => !string.IsNullOrEmpty(v))
-        .Cast<string>()
-        .ToArray();
-    if (trustedProxies.Length > 0)
-    {
-        var fwdOptions = new Microsoft.AspNetCore.Builder.ForwardedHeadersOptions
-        {
-            ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor
-                              | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto,
-        };
-        fwdOptions.KnownIPNetworks.Clear();
-        fwdOptions.KnownProxies.Clear();
-        foreach (var cidr in trustedProxies)
-        {
-            fwdOptions.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(cidr));
-        }
-        app.UseForwardedHeaders(fwdOptions);
-    }
-}
+app.UseTrustedForwardedHeaders(); // ForwardedHeaders:TrustedProxies; none set: no header trust (spec §4.5)
 
 app.UseWebSockets();
 app.UseMiddleware<VersionRedirectMiddleware>();
@@ -1702,7 +1682,15 @@ if (!app.Environment.IsEnvironment("Testing"))
     await Verbara.Platform.Api.RbacSeedStartup.RunAsync(app.Services, app.Logger, CancellationToken.None);
 }
 
-app.Run();
+await app.StartAsync(); // the host serves from here on: a later failure follows ADR-0021 or stays a crash
+}
+catch (Exception startupFailure) when (Verbara.Platform.Api.ApiStartupExit.IsProcessEntry)
+{
+    return Verbara.Platform.Api.ApiStartupExit.Report(startupFailure, Console.Error);
+}
+await app.WaitForShutdownAsync();
+await app.DisposeAsync();
+return Environment.ExitCode; // 1 when InternalListenerPolicy.StopUnlessBound stopped the host
 
 // ADR-0012 Ola-3 — the file-scoped InMemoryTrunkStore relocated to
 // RealtimeSyncingStoresExtensions.cs (alongside AddRealtimeSyncingTrunkStore).
