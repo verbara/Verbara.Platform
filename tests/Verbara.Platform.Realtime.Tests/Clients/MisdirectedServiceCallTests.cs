@@ -98,11 +98,14 @@ public sealed class MisdirectedServiceCallTests
             var body = status == HttpStatusCode.OK
                 ? """{"AgentId":"agent-1","TenantId":"acme","ResolvedAt":"2026-12-10T10:00:00Z"}"""
                 : """{"title":"Service routes answer only on the Api's internal port","status":421}""";
-            return Task.FromResult(new HttpResponseMessage(status)
-            {
-                Content = new StringContent(body, Encoding.UTF8, "application/json"),
-            });
+            return Task.FromResult(Respond(status, body));
         }
+
+        // The response goes to the HttpClient, which owns and disposes it.
+        private static HttpResponseMessage Respond(HttpStatusCode status, string body) => new(status)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
     }
 
     private sealed class CapturingLogger<T> : ILogger<T>

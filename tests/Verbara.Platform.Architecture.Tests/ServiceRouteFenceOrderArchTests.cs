@@ -25,7 +25,7 @@ public sealed class ServiceRouteFenceOrderArchTests
     [Fact]
     public void ProgramCs_ShouldRunTheFenceAfterRoutingAndBeforeTenantAndAuthStages_WhenTheApiPipelineIsBuilt()
     {
-        var source = File.ReadAllText(Path.Combine(SourceTreeSource.SrcRoot(), "Verbara.Platform.Api", "Program.cs"));
+        var source = File.ReadAllText(Path.Join(SourceTreeSource.SrcRoot(), "Verbara.Platform.Api", "Program.cs"));
 
         OrderViolations(source).Should().BeEmpty();
     }
