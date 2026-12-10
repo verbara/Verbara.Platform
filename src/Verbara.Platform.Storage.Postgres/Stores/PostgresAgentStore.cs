@@ -21,7 +21,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         var row = await _dataSource.QuerySingleOrDefaultAsync(
             "SELECT agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
             "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-            "offline_since, created_at, updated_at, created_by, updated_by " +
+            "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by " +
             "FROM agents WHERE tenant_id = @TenantId AND agent_id = @AgentId",
             p =>
             {
@@ -40,7 +40,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         var rows = await _dataSource.QueryListAsync(
             "SELECT agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
             "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-            "offline_since, created_at, updated_at, created_by, updated_by " +
+            "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by " +
             "FROM agents WHERE tenant_id = @TenantId AND agent_id = ANY(@Ids)",
             p =>
             {
@@ -63,7 +63,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         var row = await _dataSource.QuerySingleOrDefaultAsync(
             "SELECT agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
             "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-            "offline_since, created_at, updated_at, created_by, updated_by " +
+            "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by " +
             "FROM agents WHERE tenant_id = @TenantId AND user_id = @UserId LIMIT 1",
             p =>
             {
@@ -79,7 +79,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         var row = await _dataSource.QuerySingleOrDefaultAsync(
             "SELECT agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
             "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-            "offline_since, created_at, updated_at, created_by, updated_by " +
+            "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by " +
             "FROM agents WHERE tenant_id = @TenantId AND extension = @Extension LIMIT 1",
             p =>
             {
@@ -120,7 +120,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         var rows = await _dataSource.QueryListAsync(
             "SELECT agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
             "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-            "offline_since, created_at, updated_at, created_by, updated_by " +
+            "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by " +
             $"FROM agents WHERE {where} ORDER BY display_name, agent_id LIMIT @Limit OFFSET @Offset",
             p =>
             {
@@ -145,7 +145,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         var rows = await _dataSource.QueryListAsync(
             "SELECT agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
             "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-            "offline_since, created_at, updated_at, created_by, updated_by " +
+            "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by " +
             "FROM agents WHERE tenant_id = @TenantId AND (@After IS NULL OR agent_id > @After) " +
             "ORDER BY agent_id LIMIT @Limit",
             p =>
@@ -168,16 +168,21 @@ internal sealed class PostgresAgentStore : IAgentStore
     internal const string InsertSql =
         "INSERT INTO agents (agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
         "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-        "offline_since, created_at, updated_at, created_by, updated_by) " +
+        "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by) " +
         "VALUES (@AgentId, @TenantId, @UserId, @DisplayName, @State, @Capacity::jsonb, @TeamId, @Skills::jsonb, " +
         "@Extension, @SipPassword, @AutoAnswer, @PendingState, @PendingReason, @PendingSince, " +
-        "@OfflineSince, @CreatedAt, @UpdatedAt, @CreatedBy, @UpdatedBy)";
+        "@OfflineSince, @CreatedAt, @CreatedAt, @UpdatedAt, @CreatedBy, @UpdatedBy)";
 
     internal const string DeleteSql =
         "DELETE FROM agents WHERE tenant_id = @TenantId AND agent_id = @AgentId";
 
+    // supervisors-read-the-agent-roster (design D3): state_changed_at is store-owned. On the right-hand side of an
+    // UPDATE, a column reads the row as it was before the update, whatever the order of the SET list, so the CASE
+    // compares the stored state with the one written, never with the state the caller loaded. now() is the start of
+    // the statement's own transaction, which is the write time.
     private const string UpdateSql =
         "UPDATE agents SET " +
+        "  state_changed_at = CASE WHEN state IS DISTINCT FROM @State THEN now() ELSE state_changed_at END, " +
         "  display_name = @DisplayName, state = @State, capacity = @Capacity::jsonb, " +
         "  team_id = @TeamId, skills = @Skills::jsonb, " +
         "  extension = @Extension, sip_password = @SipPassword, " +
@@ -286,7 +291,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         await using var cmd = _dataSource.CreateCommand(
             "SELECT agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
             "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-            "offline_since, created_at, updated_at, created_by, updated_by " +
+            "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by " +
             "FROM agents WHERE state IN (1, 2)");
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -302,7 +307,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         await using var cmd = _dataSource.CreateCommand(
             "SELECT agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
             "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-            "offline_since, created_at, updated_at, created_by, updated_by " +
+            "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by " +
             "FROM agents WHERE pending_state IS NOT NULL");
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -319,7 +324,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         await using var cmd = _dataSource.CreateCommand(
             "SELECT agent_id, tenant_id, user_id, display_name, state, capacity, team_id, skills, " +
             "extension, sip_password, auto_answer, pending_state, pending_reason, pending_since, " +
-            "offline_since, created_at, updated_at, created_by, updated_by " +
+            "offline_since, state_changed_at, created_at, updated_at, created_by, updated_by " +
             "FROM agents WHERE state = 0");
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -343,6 +348,7 @@ internal sealed class PostgresAgentStore : IAgentStore
         public string? pending_reason { get; init; }
         public DateTime? pending_since { get; init; }
         public DateTime? offline_since { get; init; }
+        public DateTime? state_changed_at { get; init; }
         public DateTime created_at { get; init; }
         public DateTime? updated_at { get; init; }
         public string? created_by { get; init; }
@@ -369,6 +375,7 @@ internal sealed class PostgresAgentStore : IAgentStore
             pending_reason = r.GetStringOrNull("pending_reason"),
             pending_since = r.GetDateTimeOrNull("pending_since"),
             offline_since = r.GetDateTimeOrNull("offline_since"),
+            state_changed_at = r.GetDateTimeOrNull("state_changed_at"),
             created_at = r.GetDateTime("created_at"),
             updated_at = r.GetDateTimeOrNull("updated_at"),
             created_by = r.GetStringOrNull("created_by"),
@@ -395,6 +402,7 @@ internal sealed class PostgresAgentStore : IAgentStore
             PendingReason = pending_reason,
             PendingSince = pending_since,
             OfflineSince = offline_since,
+            StateChangedAt = state_changed_at,
             CreatedAt = created_at,
             UpdatedAt = updated_at,
             CreatedBy = created_by,

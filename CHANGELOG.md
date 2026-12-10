@@ -57,6 +57,22 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Supervisors and managers can read the agent roster: `GET /api/v1/roster/agents`.** It lists every agent of the
+  caller's tenant (the caller's own agent, `Offline` agents and agents whose user is not `Active` included) with seven
+  members: `id`, `displayName`, `state`, `stateChangedAt` (when the agent's state last changed, UTC), `teamId`,
+  `teamName` and `canAcceptWork` (a routable state and an `Active` user, the rule routing applies). `stateChangedAt`,
+  `teamId` and `teamName` are written as `null` when unset, never left out. No user id, extension, SIP password,
+  capacity, skills or pending pause is returned. The route takes `search` (any part of the display name, ignoring
+  case), `page` and `pageSize` (default 100, at most 200; out-of-range values are clamped, never refused), orders by
+  display name and then by id, and answers the paged envelope of `/transfer-targets`. It requires the permission
+  `contacts:conversation:monitor` (held by the `supervisor` and `manager` role templates and by administrators, not by
+  `agent`), whatever the role claim, and an operational tenant: without the permission it answers 403 with no body,
+  and for a Platform or Partner tenant the 409 `TenantTypeMismatchProblem`. An impersonation passes only when it was
+  granted the permission. `GET /api/v1/admin/agents` stays administrator-only.
+- **Platform records when an agent's state last changed.** Every write that changes an agent's stored state, by any
+  path (the agent's own state change, the liveness reaper, the pending-pause drain, a forced offline, a call), stamps
+  the time; a write that keeps the state (a rename, a team change) does not. A new agent carries its creation time.
+  Migration 039 adds the column `agents.state_changed_at`. See **Upgrading**.
 - **CI checks where Realtime and the mail service call the Api.** `scripts/check-service-caller-routing.py` (in the
   Invariant Gates job) fails when Realtime's `Services__PlatformApi__BaseUrl` or the mail service's
   `CsatCapture__ApiBaseAddress` names anything but `http://platform-api:5001` in a compose file or a tracked `.env*`
@@ -147,6 +163,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **When it applies.** The rule comes with this release's Api image; a stack pinned to an older Api keeps working on
   `:5001` without it. Rolling back the images alone keeps the shipped stacks and the chart working. Details:
   `docs/operations/upgrade-service-routes-and-service-key.md`, section 5.
+- **Migration 039 waits for open transactions on `agents`.** It adds a nullable column with no default, which rewrites
+  no row, but it takes an exclusive lock on the table: it waits for any open transaction that holds a lock on `agents`,
+  and the agent writes that arrive meanwhile (state changes, heartbeats, calls) wait behind it. Upgrade with no long
+  transaction open on `agents`.
+- **Every `stateChangedAt` reads `null` after the upgrade** until that agent's state next changes (for an active agent,
+  its next sign-in or pause). The creation and update times do not stand in for it. Rolling back is safe: an older Api
+  neither reads nor writes the column.
+- **Upgrading again after a rollback can leave an old `stateChangedAt`.** The older Api changes states without
+  touching the column, so a stored value can predate those changes until the agent's next change. To start from
+  `null` instead, run `UPDATE agents SET state_changed_at = NULL;` before upgrading again.
 
 ## [2.44.0] - 2026-12-09
 

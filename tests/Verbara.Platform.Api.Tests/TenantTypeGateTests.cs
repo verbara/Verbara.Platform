@@ -60,6 +60,7 @@ public sealed class TenantTypeGateTests :
         { "GET",  "/api/v1/cases", null },
         { "GET",  "/api/v1/transfer-targets/queues", null },
         { "GET",  "/api/v1/transfer-targets/agents", null },
+        { "GET",  "/api/v1/roster/agents", null },
         { "GET",  "/api/v1/channels/available", null },
         // Analytics + supervisor surfaces (SupervisorPlus)
         { "GET",  "/api/v1/analytics/dashboard", null },
@@ -117,6 +118,8 @@ public sealed class TenantTypeGateTests :
     [Theory]
     [InlineData("/api/v1/transfer-targets/queues")]
     [InlineData("/api/v1/transfer-targets/agents")]
+    // supervisors-read-the-agent-roster (design D1): the roster answers the same gate's 409.
+    [InlineData("/api/v1/roster/agents")]
     public async Task TransferTargets_ShouldAnswerTheFixturesProblem_WhenTheTenantIsNotOperational(string route)
     {
         var file = Path.Join(AppContext.BaseDirectory, "Conversations", "Fixtures", "transfer-refusals.json");

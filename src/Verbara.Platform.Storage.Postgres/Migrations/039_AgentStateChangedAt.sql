@@ -1,0 +1,24 @@
+-- =============================================================================
+-- Verbara.Platform — when an agent's state last changed (039)
+-- =============================================================================
+-- supervisors-read-the-agent-roster (design D3). The agent roster shows, for
+-- each agent, since when it holds its state. agents.state_changed_at records the
+-- time of the last stored write that changed the state: the store's INSERT
+-- writes the creation time and its UPDATE stamps now() only when the stored
+-- state differs from the one written.
+--
+-- No backfill: neither created_at nor updated_at is a state-change time, so a
+-- row written by an older release reads NULL until its state next changes.
+--
+-- Locks (the runner wraps the file in one transaction): ADD COLUMN ... NULL with
+-- no default changes only the catalog, with no table rewrite (measured on
+-- PostgreSQL 18, SES-39 R2.5), but it takes an ACCESS EXCLUSIVE lock on agents
+-- and so waits for any open transaction that holds a lock on that table, and the
+-- agent writes queued behind it wait too (SES-39 R2.3). Upgrade with no long
+-- transaction open on agents.
+--
+-- Idempotent: IF NOT EXISTS. Rollback: an older binary neither reads nor writes
+-- the column, so it can stay.
+-- =============================================================================
+
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS state_changed_at timestamptz NULL;
