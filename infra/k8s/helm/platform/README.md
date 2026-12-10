@@ -154,8 +154,8 @@ cosign verify \
 This is the same check the admission webhook runs internally. The
 `--insecure-ignore-tlog` flag is required because the Verbara release
 workflow signs with `--tlog-upload=false` (offline-verifiable signature,
-matches the `.well-known/cosign.pub` flow used by the docker-compose
-`verbara-verify-image.sh` script).
+the same key the docker-compose `verbara-verify-image.sh` and
+`verbara-quickstart.sh` scripts read from `https://verbara.io/keys/cosign.pub`).
 
 ## Image integrity controls
 

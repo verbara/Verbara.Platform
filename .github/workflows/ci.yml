@@ -516,7 +516,8 @@ jobs:
       # SMB reference stack pin guard (OpenSpec bump-smb-reference-stack-pins, design Decision 3): every
       # Platform/Web image default in docker/docker-compose.reference-smb.yml must equal the template's
       # PLATFORM_API_TAG / PLATFORM_WEB_TAG, and docker/docker-compose.production.yml's Web image must follow the
-      # same PLATFORM_WEB_TAG, and so must the Helm chart's web.image.tag. The API pin may trail CHANGELOG.md by at
+      # same PLATFORM_WEB_TAG, and so must the Helm chart's web.image.tag and docker/verbara-quickstart.sh's
+      # WEB_VERSION_DEFAULT (tested offline by scripts/tests/test_verbara_quickstart.py). The API pin may trail CHANGELOG.md by at
       # most two releases besides the newest (#704). Offline; the Web floor and lag checks need the sibling
       # Verbara.Platform.Web checkout and run locally whenever the pins move (--web-changelog).
       - name: SMB stack pin agreement

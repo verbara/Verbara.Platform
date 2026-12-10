@@ -38,6 +38,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and manifest-list digest (the Release table and the authorized-digests ledger agree, and both signatures verify), and
   `Chart.yaml` moves to version 0.2.15 with `appVersion` 2.44.0. With the default images the Api now refuses every
   shipped service key at start. Before `helm upgrade`, create the Secrets that v2.44.0's **Upgrading** section names.
+
 - **The SMB reference stack runs API `v2.44.0` with Web `v3.33.0-web`.** The pair moves together, since
   `v3.33.0-web` requires Platform v2.43.0 or later: `docker/.env.reference-smb.example` and the reference compose
   defaults move from `v2.41.3` and `v3.32.1-web`, the production compose's Web default and the Helm chart's
@@ -63,17 +64,37 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Helm render, when a caller's host has a dot, and when Realtime's own fallback address changes. It also fails a
   compose service that runs the Api (found by its image or a build of the Api's Dockerfile, whatever its name) without
   the internal port in its `ASPNETCORE_URLS`. A caller pointed at a front door would get 404 from the service routes.
+
 - **CI checks that the Api's internal port stays inside.** `scripts/check-internal-port-exposure.py` (Invariant Gates)
   fails when any service of a tracked compose file publishes port 5001, when a Helm render routes to
   `platform-api-internal` or the internal port, lets another Service resolve a `targetPort` to it, or makes
   `platform-api-internal` reachable from outside the cluster, and when NetworkPolicy rule 13c (`allow-api-internal`)
   admits anything but TCP 5001 from labelled pods of the same namespace.
+
 - **CI checks that the Helm chart reads the CSAT email reply secret from a Secret.**
   `scripts/check-helm-service-key.py` now also fails when a template sets `Csat__Email__TokenSigningSecret` with
   `value:`, when the `platform-api` Deployment does not read it (or the service key) through
   `valueFrom.secretKeyRef`, or when a values file carries an `emailReplyTokenSecret` or `tokenSigningSecret` scalar.
 
 ### Fixed
+
+- **`docker/verbara-quickstart.sh` runs again, and pins and verifies the Web console too.** The script stopped at its
+  first step for every version: the ledger address `https://verbara.io/data/authorized-digests.json` and the key
+  address `https://verbara.io/.well-known/cosign.pub` both answer 404. It now reads the key from
+  `https://verbara.io/keys/cosign.pub` and the ledger from its public GitHub copy
+  (`https://raw.githubusercontent.com/verbara/verbara-website/main/data/authorized-digests.json`, the copy the release
+  notes cite). It takes the api and realtime digests by their `image_ref` instead of the first entry of the version,
+  and cosign-verifies both. The generated file pinned `ghcr.io/verbara/platform/web:<Platform version>`, a tag that
+  does not exist since Web releases have their own version line: the Web console now has its own version, by default
+  `v3.33.0-web` (the reference stack's `PLATFORM_WEB_TAG`) or a second argument
+  (`./verbara-quickstart.sh v2.44.0 v3.33.0-web`), and the generated file pins it as `web@sha256:...` after its
+  signature verifies with the same key. Any fetch or signature that fails stops the script before a file is written
+  (exit codes in its header). `scripts/check-smb-pins.py` now fails CI when the script's `WEB_VERSION_DEFAULT` differs
+  from `PLATFORM_WEB_TAG`, and `scripts/tests/test_verbara_quickstart.py` runs the script against a local ledger and a
+  stub cosign. The same dead addresses are fixed in `docker/verbara-verify-image.sh`,
+  `docker/verbara-smoke-released.sh` (whose ledger fallback also read a `tag` field the ledger does not have and now
+  takes the newest api entry), the `docker-compose.verified.yml` header, the authorized-digests runbook and the Helm
+  chart README.
 
 - **A start the Api refuses exits with code 1 and one log line.** A configuration refusal (for example no
   `Services:ServiceKey` in Production, the internal-port rule, `CORS_ORIGINS=*`, no `ConnectionStrings:Postgres`, an
@@ -83,6 +104,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   addresses break the internal-port rule. Any other failure before the Api serves (Postgres unreachable, a failed
   migration, a hosted service that fails to start) also exits 1, with the exception written in full after
   `Verbara.Platform.Api failed to start:`. Nothing the Api refuses has changed.
+
 - **Restore works again: `Microsoft.Bcl.Cryptography` is pinned to `10.0.16`.** NuGet audit (NU1903) started flagging
   the transitive `10.0.2` on 2026-12-10, which turned every restore of `main` into an error. The pin follows the other
   transitive crypto pins in `Directory.Packages.props`.
@@ -94,9 +116,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `docker/.env.verified.example`, `docker/.env.loadtest.example` and `.env.example` list it, and the root `.env` is
   ignored by git. `scripts/load-test.sh` generates the key when it is unset, as `demo-reset.sh` does. The root stack's
   Postgres healthcheck now uses a valid `CMD` form, so `docker compose config` accepts the file.
+
 - **The scaling overlay's balancer reports healthy.** The `nginx-lb` healthcheck in `docker/docker-compose.scale.yml`
   asked `http://localhost/health`, which resolves to the IPv6 loopback first while the balancer listens on IPv4 only,
   so the container stayed `unhealthy`. It now asks `http://127.0.0.1/health`.
+
 - **CI sees a stack that never sets the service key.** `scripts/check-env-example-startup-settings.py` now fails
   when an Api service that passes its settings inline runs in Production and does not set `Services__ServiceKey` at
   all (and the Api's `appsettings.json` gives it none): before, such a stack was left to the Api's defaults and only
@@ -110,12 +134,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its setting, and the mail service holds CSAT email replies. A held reply is recorded once the address is fixed only
   while its reply token is within its life (7 days by default) or its `In-Reply-To` still matches, so fix the address
   within that time. The shipped stacks and the chart already set the new addresses.
+
 - **An Api `ASPNETCORE_URLS` with one address must add the internal port**, or the Api refuses to start in Production:
   `http://+:5000;http://+:5001`.
+
 - **Helm: apply the updated `infra/k8s/manifests/network-policies.yaml` with the chart.** Its rule 13c admits the
   internal port only from same-namespace pods labelled `verbara.io/service-caller: "true"` (the chart labels
   Realtime). A mail service outside the cluster needs its own exposure of `platform-api-internal` and owns it.
+
 - **Never publish port 5001 or route a front door to it.**
+
 - **When it applies.** The rule comes with this release's Api image; a stack pinned to an older Api keeps working on
   `:5001` without it. Rolling back the images alone keeps the shipped stacks and the chart working. Details:
   `docs/operations/upgrade-service-routes-and-service-key.md`, section 5.

@@ -2,19 +2,24 @@
 # Platform deploys (the docker-compose equivalent of the Helm chart's cosign admission check,
 # Pro/ADR-0011).
 #
-# This file is intentionally a TEMPLATE — the digest below is a placeholder.
-# Operators copy + edit this file with the manifest-list digest of the Verbara
-# Platform release they intend to deploy:
+# This file is intentionally a TEMPLATE — the digests below are placeholders.
+# ./verbara-quickstart.sh vX.Y.Z [vA.B.C-web] fills them in after verifying
+# every signature, and writes docker-compose.verified.vX.Y.Z.yml. By hand:
 #
-#   1. Look up the latest signed digest:
-#        curl -s https://verbara.io/data/authorized-digests.json | \
-#          jq -r '.current[-1].manifest_list_digest'
+#   1. Look up the api digest of the release in the ledger (one entry per image
+#      per version; pick the entry by its image_ref):
+#        curl -fsS https://raw.githubusercontent.com/verbara/verbara-website/main/data/authorized-digests.json | \
+#          jq -r '.current[] | select(.image_ref == "ghcr.io/verbara/platform/api:vX.Y.Z") | .manifest_list_digest'
 #
-#   2. Pre-flight verify the image:
+#   2. Pre-flight verify the images. The Web console has its own release line
+#      (vA.B.C-web, the PLATFORM_WEB_TAG of .env.reference-smb.example) and is
+#      not in the ledger; this script prints its digest:
 #        ./verbara-verify-image.sh ghcr.io/verbara/platform/api:vX.Y.Z
+#        ./verbara-verify-image.sh ghcr.io/verbara/platform/web:vA.B.C-web
 #
-#   3. Edit the lines below to substitute the resolved digest (the
-#        REPLACE_WITH_MANIFEST_LIST_DIGEST sentinel marks the line to edit).
+#   3. Edit the lines below to substitute the resolved digests (the
+#        REPLACE_WITH_MANIFEST_LIST_DIGEST and REPLACE_WITH_WEB_MANIFEST_LIST_DIGEST
+#        sentinels mark the lines to edit).
 #
 #   4. Give the stack its settings: copy .env.verified.example to .env next to
 #      this file and fill it in. SERVICE_KEY is required — generate it with
@@ -101,9 +106,9 @@ services:
       start_period: 30s
 
   platform-web:
-    # Digest-pinned. Replace with the digest of the matching Web release.
-    # Note: the Web image is signed independently of the API image — verify
-    # both before deploying.
+    # Digest-pinned. Replace with the digest of the matching Web release (its own
+    # version line, vA.B.C-web). Signed with the same key as the API image;
+    # verify both before deploying.
     image: ghcr.io/verbara/platform/web@sha256:REPLACE_WITH_WEB_MANIFEST_LIST_DIGEST
     restart: unless-stopped
     ports:
@@ -119,4 +124,4 @@ services:
 #
 # Tamper-detection check (the deploy SHOULD fail at `pull` if the digest no
 # longer exists in the registry — that is the desired behaviour, NOT a bug;
-# refresh from authorized-digests.json and try again).
+# re-run verbara-quickstart.sh, or refresh from authorized-digests.json, and try again).

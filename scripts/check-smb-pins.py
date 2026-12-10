@@ -3,7 +3,7 @@
 
 Usage:
   check-smb-pins.py [--compose PATH] [--template PATH] [--changelog PATH] [--max-lag K] [--web-changelog PATH]
-                    [--web-follower PATH ...] [--helm-values PATH]
+                    [--web-follower PATH ...] [--helm-values PATH] [--shell-follower PATH ...]
 
 Agreement check (always; offline, deterministic — run by CI):
   Every `ghcr.io/verbara/platform/<image>:` reference in the SMB compose must read
@@ -17,7 +17,10 @@ image (docker-compose.production.yml, the default follower when --compose is not
 `${PLATFORM_WEB_TAG:-X}` with X equal to the template's PLATFORM_WEB_TAG, so the Web pin moves in one step. A
 follower with no `ghcr.io/verbara/platform/web` image fails: its gateway proxies to a `web` service. The Kubernetes
 chart (`infra/k8s/helm/platform/values.yaml`, the default --helm-values when --compose is not given) follows the same
-pin: its `web.image.tag` must equal the template's PLATFORM_WEB_TAG.
+pin: its `web.image.tag` must equal the template's PLATFORM_WEB_TAG. So does a shell script that pairs a Platform
+version with a Web release (`docker/verbara-quickstart.sh`, the default --shell-follower when --compose is not given):
+exactly one uncommented `WEB_VERSION_DEFAULT=<tag>` assignment of a literal tag, equal to the template's
+PLATFORM_WEB_TAG, and read by at least one other line (`$WEB_VERSION_DEFAULT` or `${WEB_VERSION_DEFAULT}`).
 
 API lag check (always; offline, against this repo's CHANGELOG.md or --changelog): the template's PLATFORM_API_TAG must
 have a released `## [X.Y.Z]` heading, and no more than --max-lag K (default 2) released headings may be newer than
@@ -49,6 +52,7 @@ _DEFAULT_COMPOSE = os.path.join(_ROOT, "docker", "docker-compose.reference-smb.y
 _DEFAULT_TEMPLATE = os.path.join(_ROOT, "docker", ".env.reference-smb.example")
 _DEFAULT_WEB_FOLLOWERS = [os.path.join(_ROOT, "docker", "docker-compose.production.yml")]
 _DEFAULT_HELM_VALUES = os.path.join(_ROOT, "infra", "k8s", "helm", "platform", "values.yaml")
+_DEFAULT_SHELL_FOLLOWERS = [os.path.join(_ROOT, "docker", "verbara-quickstart.sh")]
 _DEFAULT_CHANGELOG = os.path.join(_ROOT, "CHANGELOG.md")
 _DEFAULT_MAX_LAG = 2
 
@@ -60,6 +64,12 @@ _FLOOR_RE = re.compile(r"requires\s+Platform\s*(?:≥|>=)\s*v?(\d+)\.(\d+)\.(\d+
 _SECTION_RE = re.compile(r"^##\s+\[([^\]]+)\]")
 _RELEASE_HEADING_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _WEB_RELEASE_HEADING_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-web)?$")
+_SHELL_CONST = "WEB_VERSION_DEFAULT"
+# Any assignment of the constant, so one whose value the guard cannot read still counts (and fails) rather than hiding.
+_SHELL_ASSIGN_RE = re.compile(r"^\s*(?:export\s+|readonly\s+)?" + _SHELL_CONST + r"=(.*)$")
+# The value forms the guard reads: a literal tag, bare or in matching quotes, optionally followed by a comment.
+_SHELL_VALUE_RE = re.compile(r"""^(?:"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)'|([A-Za-z0-9_.-]+))\s*(?:#.*)?$""")
+_SHELL_READ_RE = re.compile(r"\$(?:\{" + _SHELL_CONST + r"\}|" + _SHELL_CONST + r"(?![A-Za-z0-9_]))")
 
 _EXIT_FAIL = 1
 _EXIT_INPUT = 2
@@ -162,6 +172,38 @@ def check_web_follower(follower_path, web_pin):
                           f"has {web_pin}")
     if not found:
         errors.append(f"{follower_path}: no ghcr.io/verbara/platform/web image (its gateway proxies to a 'web' service)")
+    return errors
+
+
+def check_shell_follower(script_path, web_pin):
+    """One literal WEB_VERSION_DEFAULT assignment, equal to the template's Web pin, read by another line."""
+    errors = []
+    values = []
+    read = False
+    for n, line in enumerate(_read(script_path).splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        m = _SHELL_ASSIGN_RE.match(line)
+        if m:
+            v = _SHELL_VALUE_RE.match(m.group(1).strip())
+            if not v:
+                errors.append(f"{script_path}:{n}: {_SHELL_CONST} is '{m.group(1).strip()}'; expected a literal "
+                              f"release tag ({_SHELL_CONST}=\"{web_pin}\")")
+            values.append((n, next(g for g in v.groups() if g) if v else None))
+            continue
+        if _SHELL_READ_RE.search(line):
+            read = True
+    if not values:
+        errors.append(f"{script_path}: no {_SHELL_CONST}=<Web release tag> assignment (the script's default Web "
+                      f"release follows PLATFORM_WEB_TAG)")
+    elif len(values) > 1:
+        errors.append(f"{script_path}: {_SHELL_CONST} assigned more than once (lines "
+                      f"{', '.join(str(n) for n, _ in values)})")
+    for n, value in values:
+        if value is not None and web_pin is not None and value != web_pin:
+            errors.append(f"PLATFORM_WEB_TAG: {script_path}:{n} {_SHELL_CONST} is {value} but the template has {web_pin}")
+    if values and not read:
+        errors.append(f"{script_path}: {_SHELL_CONST} is never read (no line uses ${_SHELL_CONST}), so it pins nothing")
     return errors
 
 
@@ -272,6 +314,7 @@ def main(argv=None):
     ap.add_argument("--web-changelog", default=None)
     ap.add_argument("--web-follower", action="append", default=None)
     ap.add_argument("--helm-values", default=None)
+    ap.add_argument("--shell-follower", action="append", default=None)
     ap.add_argument("--changelog", default=_DEFAULT_CHANGELOG)
     ap.add_argument("--max-lag", type=int, default=_DEFAULT_MAX_LAG)
     args = ap.parse_args(argv)
@@ -286,6 +329,10 @@ def main(argv=None):
     if helm_values is None and is_default:
         helm_values = _DEFAULT_HELM_VALUES
     helm_values = os.path.relpath(helm_values) if helm_values is not None else None
+    shell_followers = args.shell_follower
+    if shell_followers is None:
+        shell_followers = _DEFAULT_SHELL_FOLLOWERS if is_default else []
+    shell_followers = [os.path.relpath(f) for f in shell_followers]
     args.compose, args.template = os.path.relpath(args.compose), os.path.relpath(args.template)
     changelog = os.path.relpath(args.changelog)
     try:
@@ -295,6 +342,9 @@ def main(argv=None):
         if helm_values is not None:
             errors += check_helm_follower(helm_values, web_pin)
             followers.append(f"{helm_values} (web.image.tag)")
+        for script in shell_followers:
+            errors += check_shell_follower(script, web_pin)
+            followers.append(f"{script} ({_SHELL_CONST})")
         errors += check_lag(changelog, api_pin, _API_TAG_RE, _RELEASE_HEADING_RE, args.max_lag, "PLATFORM_API_TAG",
                             "{}.{}.{}")
         if args.web_changelog is not None:
