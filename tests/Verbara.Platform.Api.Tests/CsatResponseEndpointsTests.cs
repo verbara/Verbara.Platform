@@ -292,7 +292,8 @@ public sealed class CsatResponseEndpointsTests : IDisposable
     public async Task PostEmail_ShouldReturn401_WhenServiceKeyMissing()
     {
         var (factory, _) = BuildLicensedFactory();
-        using var client = AnonymousClient(factory);
+        // On the internal port, so the answer is the key check's, not the port fence's 421.
+        using var client = AnonymousClient(factory).OnInternalPort();
         var token = MintToken(AuthenticatedPlatformApiFactory.TestTenantId, TestQueue, "email", DateTimeOffset.UtcNow);
 
         var resp = await client.PostAsJsonAsync(

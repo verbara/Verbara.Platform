@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -287,6 +288,15 @@ public sealed class InternalListenerPolicyHostTests : IClassFixture<Routing.Skil
             builder.UseEnvironment("Development");
             builder.UseSetting("urls", "http://+:5000");
             builder.UseSetting("ConnectionStrings:Postgres", connectionString);
+            // The production check runs in Program.cs before any hosted service starts, so the Api's own background
+            // services add nothing here; without them the host's stop is not raced by the entry point's own stop
+            // (a Pro engine's StopAsync throws when called twice). The web host service stays, so the server starts.
+            builder.ConfigureTestServices(services =>
+            {
+                foreach (var d in services.Where(d => d.ServiceType == typeof(IHostedService)
+                             && d.ImplementationType?.Namespace?.StartsWith("Microsoft.", StringComparison.Ordinal) != true).ToList())
+                    services.Remove(d);
+            });
         });
 
         var start = () => factory.CreateClient().Dispose();

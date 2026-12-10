@@ -1,5 +1,6 @@
 using Verbara.Platform.Api.Auth;
 using Verbara.Platform.Api.Authz;
+using Verbara.Platform.Api.Middleware;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 using Verbara.Platform.Identity;
@@ -24,6 +25,7 @@ internal static class InternalIntegrationEndpoints
     {
         var group = app.MapGroup("/api/v1/internal")
             .AllowAnonymous()
+            .RequireInternalPort()
             .AddEndpointFilter(async (ctx, next) =>
             {
                 if (string.IsNullOrEmpty(expectedServiceKey))
