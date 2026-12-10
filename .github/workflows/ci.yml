@@ -623,8 +623,9 @@ jobs:
         working-directory: src/Verbara.Platform.Api/bin/Release/net10.0/linux-x64/publish
         env:
           ASPNETCORE_ENVIRONMENT: Production
-          # The internal port too: Production refuses to start without it (service-routes-listen-inside).
-          ASPNETCORE_URLS: http://127.0.0.1:8099;http://127.0.0.1:5001
+          # The internal port too, on all interfaces: Production refuses to start without it, or with it bound on
+          # loopback only (service-routes-listen-inside).
+          ASPNETCORE_URLS: http://127.0.0.1:8099;http://0.0.0.0:5001
           ConnectionStrings__Postgres: "Host=127.0.0.1;Port=5432;Database=platform_ci;Username=platform_ci;Password=platform_ci"
           CORS_ORIGINS: http://localhost
           Asterisk__Ami__Hostname: ""
