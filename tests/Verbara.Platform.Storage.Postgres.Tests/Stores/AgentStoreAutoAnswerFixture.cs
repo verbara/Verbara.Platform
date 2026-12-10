@@ -67,7 +67,8 @@ public sealed class AgentStoreAutoAnswerFixture : IAsyncLifetime
     }
 
     // agents DDL — subset of the consolidated 001_Baseline.sql (final folded shape:
-    // auto_answer boolean NULL, pending_* and offline_since columns included).
+    // auto_answer boolean NULL, pending_* and offline_since columns included), plus
+    // state_changed_at from 039_AgentStateChangedAt.sql (supervisors-read-the-agent-roster).
     private const string SchemaSql = """
         CREATE TABLE agents (
             agent_id TEXT NOT NULL,
@@ -85,6 +86,7 @@ public sealed class AgentStoreAutoAnswerFixture : IAsyncLifetime
             pending_reason TEXT,
             pending_since TIMESTAMPTZ,
             offline_since TIMESTAMPTZ,
+            state_changed_at TIMESTAMPTZ,
             created_at TIMESTAMPTZ NOT NULL,
             updated_at TIMESTAMPTZ,
             created_by TEXT,
