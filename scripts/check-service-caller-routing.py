@@ -5,7 +5,8 @@ Usage:
   check-service-caller-routing.py [--root DIR] [--rendered FILE]
 
 The Api's service routes (/api/<version>/internal/..., /api/<version>/csat/responses/{email,sms}) answer only on the
-internal network; every front door (nginx-gateway, the scaling overlay's nginx-lb, the Web image) answers 404 for them.
+Api's internal port (`Services:InternalPort`, 5001; 421 on any other port); every front door (nginx-gateway, the
+scaling overlay's nginx-lb, the Web image) answers 404 for them.
 Two callers reach them: Realtime's `platform-api-internal` client (`Services:PlatformApi:BaseUrl`) and the mail
 service's CSAT reply forwarder, HttpCsatEmailCaptureForwarder (`CsatCapture:ApiBaseAddress`). Pointed at a front door,
 the call fails; pointed at any other public address, the service key travels outside. So in what this repository ships
@@ -23,8 +24,17 @@ each of them is the inside address, and nothing else:
      address or leaves it empty.
   4. Helm: `helm template` of infra/k8s/helm/platform (or --rendered FILE), once with the chart's defaults and once
      per other values*.yaml in the chart: every container env entry with one of the two settings has a literal `value:`
-     naming the `platform-api` Service the chart renders, on that Service's port
-     (http://platform-api[.<namespace>[.svc[.cluster.local]]]:<port>). `valueFrom:` fails: it cannot be read here.
+     naming the `platform-api-internal` Service the chart renders, by its single-label name, on that Service's port
+     (http://platform-api-internal:<api.internalPort>). `valueFrom:` fails: it cannot be read here.
+  5. No dot: every caller address read above (code, compose, env files, chart render) has a host with no dot, or an IP
+     literal. The Api reads a tenant from the first label of a dotted Host before X-Tenant-Id, so a dotted address
+     such as platform-api-internal.<ns>.svc.cluster.local would file every mail rating under a tenant of that name.
+  6. The Api's binding: every service of a compose file that runs the Api (found by what it runs, never by its name:
+     an `image:` whose repository is the Api's, such as ghcr.io/verbara/platform/api or verbara-platform-api, or a
+     `build:` of the repository's root Dockerfile) binds the internal port in its `ASPNETCORE_URLS`, next to a public
+     port, read with no .env and with the stack's .env example. A pinned image older than the internal port listens
+     only where ASPNETCORE_URLS says, so the binding is explicit in every stack. Each file is checked on its own (an
+     overlay is not merged with its base); an overlay service with neither `image:` nor `build:` is not checked.
 
 The inside address in Compose is INSIDE below; it is compared exactly, a trailing "/" aside. The guard never widens
 it on its own: a new inside address is a change to this file, with a test.
@@ -37,9 +47,11 @@ Exit codes:
 import argparse
 import importlib.util
 import os
+import ipaddress
 import re
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, os.pardir))
@@ -56,8 +68,11 @@ _env = _compose._env
 _EXIT_FAIL = 1
 _EXIT_INPUT = 2
 
-INSIDE = "http://platform-api:5000"
-API_SERVICE = "platform-api"
+INSIDE = "http://platform-api:5001"
+INTERNAL_PORT = 5001
+INTERNAL_SERVICE = "platform-api-internal"
+API_DOCKERFILE = "Dockerfile"  # the repository's root Dockerfile builds the Api
+_API_IMAGE_REPO = re.compile(r"^(?:verbara[-_])?(?:platform[-_])?api(?:[-_]image)?$")
 
 # The settings each caller reads, as configuration keys (`Section:Key`); compose and env files spell them `Section__Key`.
 CALLERS = {
@@ -87,6 +102,29 @@ def _inside(value):
     return value is not None and value.strip().strip("\"'").rstrip("/") == INSIDE
 
 
+def _dotted(value):
+    """True when the address's host has a dot and is no IP literal (the Api would read its first label as a tenant)."""
+    text = str(value or "").strip().strip("\"'")
+    try:
+        host = urlsplit(text if "://" in text else f"http://{text}").hostname or ""
+    except ValueError:
+        return False
+    if "." not in host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        return True
+
+
+def _why(value):
+    if _dotted(value):
+        return (" (its host has a dot: the Api reads a tenant from the first label of a dotted Host before "
+                "X-Tenant-Id, so use a single-label host)")
+    return ""
+
+
 def check_code(root):
     errors = []
     text = _read(os.path.join(root, REALTIME_PROGRAM))
@@ -96,7 +134,8 @@ def check_code(root):
                          "found; the guard reads Realtime's fallback address from it")
     if not _inside(m.group(1)):
         errors.append(f"{REALTIME_PROGRAM.replace(os.sep, '/')}:{text.count(chr(10), 0, m.start()) + 1}: Realtime "
-                      f"falls back to {m.group(1)!r} when Services__PlatformApi__BaseUrl is unset; use {INSIDE}")
+                      f"falls back to {m.group(1)!r} when Services__PlatformApi__BaseUrl is unset; use {INSIDE}"
+                      f"{_why(m.group(1))}")
     found = False
     for dirpath, dirs, files in os.walk(os.path.join(root, MAIL_FOLDER)):
         dirs[:] = [d for d in dirs if d not in ("bin", "obj")]
@@ -166,9 +205,83 @@ def check_compose(root, path):
                     break
                 if not _inside(value):
                     errors.append(f"{rel}: {name} sets {key} to {value!r} (read with {where}); {CALLERS[setting]} "
-                                  f"calls the Api's service routes, which answer only at {INSIDE}")
+                                  f"calls the Api's service routes, which answer only at {INSIDE}{_why(value)}")
                     break
-    return seen, errors
+    api_count, api_errors = _check_api_binding(root, path, rel, contexts)
+    return seen, errors + api_errors, api_count
+
+
+def _strip_vars(raw):
+    """An image reference with each `${VAR...}` read as its default, or as the variable's name when it has none."""
+    def sub(m):
+        rest = m.group(2) or ""
+        for op in (":-", "-"):
+            if rest.startswith(op):
+                return rest[len(op):]
+        return m.group(1)
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}", sub, str(raw))
+
+
+def api_source(root, path, service):
+    """How a compose service runs the Api ('image ...' or 'build of Dockerfile'), or None when it does not."""
+    image = service.get("image")
+    if isinstance(image, str) and image.strip():
+        ref = _strip_vars(image).strip().lower().split("@", 1)[0]
+        repo = ref.rsplit("/", 1)[-1].split(":", 1)[0]
+        if _API_IMAGE_REPO.match(repo):
+            return f"image {image}"
+    build = service.get("build")
+    if isinstance(build, str) and build.strip():
+        context, dockerfile = build, None
+    elif isinstance(build, dict) and build:
+        context, dockerfile = build.get("context") or ".", build.get("dockerfile")
+    else:
+        return None
+    built = os.path.normpath(os.path.join(os.path.dirname(path), str(context), str(dockerfile or "Dockerfile")))
+    if built == os.path.normpath(os.path.join(root, API_DOCKERFILE)):
+        return f"a build of {API_DOCKERFILE}"
+    return None
+
+
+def _ports(urls):
+    out = []
+    for url in str(urls).split(";"):
+        m = re.search(r":(\d+)/?\s*$", url.strip())
+        out.append(int(m.group(1)) if m else None)
+    return out
+
+
+def _check_api_binding(root, path, rel, contexts):
+    errors, count = [], 0
+    want = f"bind the internal port explicitly, e.g. ASPNETCORE_URLS=http://+:5000;http://+:{INTERNAL_PORT}"
+    for name, service in load(path).items():
+        if not isinstance(service, dict):
+            continue
+        how = api_source(root, path, service)
+        if how is None:
+            continue
+        count += 1
+        env = {str(k).lower(): v for k, v in _env(service).items()}
+        if "aspnetcore_urls" not in env:
+            errors.append(f"{rel}: {name} runs the Api ({how}) and sets no ASPNETCORE_URLS; an image older than the "
+                          f"internal port listens only where it says, so {want}")
+            continue
+        raw = env["aspnetcore_urls"]
+        if raw is None:
+            errors.append(f"{rel}: {name} passes ASPNETCORE_URLS through from the shell; {want}")
+            continue
+        for where, values in contexts:
+            try:
+                value = interpolate(raw, values).strip().strip("\"'")
+            except Refused as e:
+                errors.append(f"{rel}: {name} reads ASPNETCORE_URLS from {e}, which the operator must supply; {want}")
+                break
+            ports = _ports(value)
+            if INTERNAL_PORT not in ports or not any(p not in (None, INTERNAL_PORT) for p in ports):
+                errors.append(f"{rel}: {name} runs the Api ({how}) with ASPNETCORE_URLS {value!r} (read with {where}), "
+                              f"which does not bind both a public port and the internal port {INTERNAL_PORT}; {want}")
+                break
+    return count, errors
 
 
 def env_files(root):
@@ -203,7 +316,7 @@ def check_env_file(root, path):
         if value and not _inside(value):
             state = "a commented line the operator uncomments" if m.group(1) else "a live line"
             errors.append(f"{rel}:{number}: {m.group(2)} is {value!r} on {state}; {CALLERS[setting]} calls the Api's "
-                          f"service routes, which answer only at {INSIDE}")
+                          f"service routes, which answer only at {INSIDE}{_why(value)}")
     return seen, errors
 
 
@@ -240,14 +353,11 @@ def _containers(doc):
 
 def check_rendered(docs, where):
     service = next((d for d in docs if d.get("kind") == "Service"
-                    and (d.get("metadata") or {}).get("name") == API_SERVICE), None)
+                    and (d.get("metadata") or {}).get("name") == INTERNAL_SERVICE), None)
     if service is None:
-        raise InputError(f"{where}: renders no Service named {API_SERVICE}")
-    namespace = (service.get("metadata") or {}).get("namespace") or ""
+        raise InputError(f"{where}: renders no Service named {INTERNAL_SERVICE}")
     ports = [str(p.get("port")) for p in (service.get("spec") or {}).get("ports") or []]
-    hosts = [API_SERVICE] + ([f"{API_SERVICE}.{namespace}", f"{API_SERVICE}.{namespace}.svc",
-                              f"{API_SERVICE}.{namespace}.svc.cluster.local"] if namespace else [])
-    allowed = {f"http://{h}:{p}" for h in hosts for p in ports}
+    allowed = {f"http://{INTERNAL_SERVICE}:{p}" for p in ports}
     errors, seen = [], 0
     for doc in docs:
         workload = f"{doc.get('kind')}/{(doc.get('metadata') or {}).get('name')}"
@@ -259,13 +369,14 @@ def check_rendered(docs, where):
                 seen += 1
                 label = f"{where}: {workload} container {container.get('name')} {entry.get('name')}"
                 if "value" not in entry:
-                    errors.append(f"{label} is not a literal value; set `value:` to the {API_SERVICE} Service "
+                    errors.append(f"{label} is not a literal value; set `value:` to the {INTERNAL_SERVICE} Service "
                                   f"address ({CALLERS[setting]})")
                     continue
                 value = str(entry.get("value") or "").strip().rstrip("/")
                 if value not in allowed:
                     errors.append(f"{label} is {value!r}; {CALLERS[setting]} calls the Api's service routes, which "
-                                  f"answer only at the {API_SERVICE} Service ({', '.join(sorted(allowed))})")
+                                  f"answer only at the {INTERNAL_SERVICE} Service ({', '.join(sorted(allowed))})"
+                                  f"{_why(value)}")
     return seen, errors
 
 
@@ -275,12 +386,13 @@ def main(argv=None):
     ap.add_argument("--rendered", help="an already rendered chart (helm template output), instead of helm")
     args = ap.parse_args(argv)
     root = os.path.abspath(args.root)
-    errors, counts = [], {"compose": 0, "env": 0, "helm": 0}
+    errors, counts = [], {"compose": 0, "env": 0, "helm": 0, "api": 0}
     try:
         errors += check_code(root)
         for path in compose_files(root):
-            n, e = check_compose(root, path)
+            n, e, a = check_compose(root, path)
             counts["compose"] += n
+            counts["api"] += a
             errors += e
         for path in env_files(root):
             n, e = check_env_file(root, path)
@@ -311,7 +423,8 @@ def main(argv=None):
         return _EXIT_INPUT
     print(f"check-service-caller-routing: OK (Realtime and the mail service call {INSIDE}: "
           f"{counts['compose']} compose setting(s), {counts['env']} env file line(s), {counts['helm']} Helm env "
-          "entr(ies), and Realtime's fallback)")
+          f"entr(ies), and Realtime's fallback; {counts['api']} compose Api service(s) bind the internal port "
+          f"{INTERNAL_PORT})")
     return 0
 
 

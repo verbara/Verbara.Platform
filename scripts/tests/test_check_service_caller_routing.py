@@ -296,7 +296,7 @@ class CheckServiceCallerRoutingTests(unittest.TestCase):
 
     def test_an_api_service_that_does_not_bind_the_internal_port_fails(self):
         for source in (self._API_IMAGE, self._API_BUILD):
-            for urls in ("http://+:5000", "http://+:8080", None):
+            for urls in ("http://+:5000", "http://+:8080", "http://+:5001", None):
                 with self.subTest(source=source, urls=urls):
                     self._api_stack(source, urls)
                     r = self._run()
