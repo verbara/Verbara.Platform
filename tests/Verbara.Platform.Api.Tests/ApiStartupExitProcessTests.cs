@@ -28,7 +28,8 @@ public sealed class ApiStartupExitProcessTests : IClassFixture<Routing.SkillCata
         run.ErrorLines.Should().ContainSingle(run.Describe())
             .Which.Should().StartWith("Verbara.Platform.Api refused to start: ")
             .And.Contain("ConnectionStrings:Postgres");
-        run.AllOutput.Should().NotContain("Unhandled exception");
+        run.AllOutput.Should().NotContain("Unhandled exception")
+            .And.NotContain("   at ", "a refusal is one line on either stream");
     }
 
     [Fact]
@@ -53,6 +54,9 @@ public sealed class ApiStartupExitProcessTests : IClassFixture<Routing.SkillCata
             .Which.Should().StartWith("Verbara.Platform.Api refused to start: ")
             .And.Contain("InboundRouting:LastAgent:WindowHours");
         run.AllOutput.Should().NotContain("Unhandled exception");
+        // The console logger writes to stdout: the host's own start log must not repeat the refusal with its stack.
+        run.AllOutput.Should().NotContain("Hosting failed to start", run.Describe())
+            .And.NotContain("   at ", "a refusal is one line on either stream");
     }
 
     [Fact]

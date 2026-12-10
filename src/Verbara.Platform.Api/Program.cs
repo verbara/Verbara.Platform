@@ -1451,6 +1451,10 @@ var openApiEnabled = builder.Environment.IsDevelopment()
 builder.Services.AddVerbaraOpenApi(openApiEnabled);
 
 app = builder.Build();
+// The options marked ValidateOnStart are checked here, before migrations and before the host starts: a bad value is a
+// refusal of one line (ApiStartupExit). Left to app.StartAsync(), the host would also log "Hosting failed to start"
+// with the stack. The host checks them again at start; they pass, the values are cached.
+app.Services.GetService<Microsoft.Extensions.Options.IStartupValidator>()?.Validate();
 Verbara.Platform.Api.Services.DatabaseMigrationService.LogNotices(app.Services, migrationNotices);
 app.Services.EnsureEmbeddedLicenceTrustAnchor();
 RetentionPurgeModeLog.LogStartupMode(app.Services);
