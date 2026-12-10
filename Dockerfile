@@ -76,8 +76,10 @@ LABEL org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.title="Verbara Platform API" \
       org.opencontainers.image.source="https://github.com/verbara/Verbara.Platform"
 
-EXPOSE 5000
-ENV ASPNETCORE_URLS=http://+:5000
+# 5000 serves the public routes; 5001 (Services:InternalPort) is the only port the service routes answer on, for
+# Realtime and the mail service inside the stack. Never publish 5001 or route a front door to it.
+EXPOSE 5000 5001
+ENV ASPNETCORE_URLS=http://+:5000;http://+:5001
 ENTRYPOINT ["./Verbara.Platform.Api"]
 
 # Post-build verification (must hold before tagging + pushing the image):

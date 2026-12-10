@@ -5,7 +5,9 @@
 # built IL image. Differences from the base loadtest stack:
 #   - platform-api uses the AOT image; ASPNETCORE_URLS pinned to :8080 (the AOT
 #     image defaults to :5000 via ASPNETCORE_URLS, which the harness/compose
-#     don't expect).
+#     don't expect) plus the internal port :5001: the service routes answer
+#     only there, and the Api refuses to start in Production without it, so
+#     an image from that release would not boot on :8080 alone.
 #   - healthcheck uses the dotnet runtime's own TCP probe instead of curl
 #     (the runtime-deps base image has no curl).
 #   - asterisk dependency dropped: the HTTP soak scenarios (queues/presence/jwt/
@@ -35,7 +37,7 @@ services:
       ConnectionStrings__Postgres: "Host=postgres;Database=verbara_loadtest;Username=loadtest;Password=loadtest"
       ConnectionStrings__Redis: "redis:6379"
       Loadtest__SeedTenant: "true"
-      ASPNETCORE_URLS: "http://+:8080"
+      ASPNETCORE_URLS: "http://+:8080;http://+:5001"
       # Production config guards (the published image runs in Production and
       # validates these at boot). Soak-representative values:
       Services__ServiceKey: ${SERVICE_KEY:?set SERVICE_KEY (openssl rand -hex 32)}

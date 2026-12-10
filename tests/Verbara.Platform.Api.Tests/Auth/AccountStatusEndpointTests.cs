@@ -308,6 +308,21 @@ public sealed class AccountStatusEndpointTests : IClassFixture<AccountStatusApiF
         (await ReadAllowedAsync(response)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(true, HttpStatusCode.OK)]
+    [InlineData(false, HttpStatusCode.MisdirectedRequest)]
+    public async Task GetUserAccess_ShouldAnswerOnlyOnTheInternalPort_WhenTheFixtureMarksOrOmitsIt(
+        bool onInternalPort, HttpStatusCode expected)
+    {
+        var user = NewTargetUser();
+        using var client = _factory.CreateServiceClient(onInternalPort: onInternalPort);
+
+        var response = await client.GetAsync($"/api/v1/internal/user-access/{Customer}/{user.UserId.Value}");
+
+        response.StatusCode.Should().Be(expected,
+            because: "the fixture's internal-port marker must be what lets the service route answer, never a no-op");
+    }
+
     [Fact]
     public async Task GetUserAccess_ShouldReturn401_WhenServiceKeyIsMissing()
     {

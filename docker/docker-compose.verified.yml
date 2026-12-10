@@ -60,7 +60,9 @@ services:
     environment:
       # Agent Assist: each replica tells Asterisk its own address for snoop audio (route to the ARI host).
       AgentAssist__AudioSocket__AdvertisedHost: auto
-      ASPNETCORE_URLS: http://+:5000
+      # 5000 serves the public routes; 5001 is the internal port, the only one the service routes answer on.
+      # Kept explicit so an image older than that rule listens on 5001 too.
+      ASPNETCORE_URLS: http://+:5000;http://+:5001
       # The running image's digest, for Pro (Pro/ADR-0011). Pro compares it
       # only with a licence that lists image digests — licences issued since
       # 2026-10-03 list none (verbara-meta/PDR-0003). MUST match the @sha256

@@ -85,7 +85,7 @@ if (!string.IsNullOrWhiteSpace(redisConnectionString))
 
 // ─── HTTP clients calling back into Platform.Api ─────────────────────────────
 var platformApiBaseUrl = builder.Configuration["Services:PlatformApi:BaseUrl"]
-    ?? "http://platform-api:5000";
+    ?? "http://platform-api:5001"; // the Api's internal port: service routes answer only there
 var serviceKey = builder.Configuration["Services:ServiceKey"];
 
 builder.Services.AddHttpClient("platform-api-internal", c =>

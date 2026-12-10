@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Api.Tests.ServiceRoutes;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 using Verbara.Platform.Surveys;
@@ -55,6 +56,9 @@ public sealed class CsatResponseEndpointsTests : IDisposable
 
                 RemoveAll<IAuditService>(services);
                 services.AddSingleton(audit);
+
+                // Service routes answer only on the internal port; InternalClient marks its requests as arriving there.
+                services.AddLocalPortMarker();
             }));
         return (factory, audit);
     }
@@ -288,7 +292,8 @@ public sealed class CsatResponseEndpointsTests : IDisposable
     public async Task PostEmail_ShouldReturn401_WhenServiceKeyMissing()
     {
         var (factory, _) = BuildLicensedFactory();
-        using var client = AnonymousClient(factory);
+        // On the internal port, so the answer is the key check's, not the port fence's 421.
+        using var client = AnonymousClient(factory).OnInternalPort();
         var token = MintToken(AuthenticatedPlatformApiFactory.TestTenantId, TestQueue, "email", DateTimeOffset.UtcNow);
 
         var resp = await client.PostAsJsonAsync(
@@ -309,11 +314,30 @@ public sealed class CsatResponseEndpointsTests : IDisposable
         return (licensed.WithWebHostBuilder(b => b.UseSetting("Services:ServiceKey", TestServiceKey)), audit);
     }
 
-    private static HttpClient InternalClient(WebApplicationFactory<Program> factory)
+    private static HttpClient InternalClient(WebApplicationFactory<Program> factory, bool onInternalPort = true)
     {
         var client = AnonymousClient(factory);
+        if (onInternalPort)
+            client.OnInternalPort();
         client.DefaultRequestHeaders.Add("X-Service-Key", TestServiceKey);
         return client;
+    }
+
+    [Theory]
+    [InlineData("email", true, HttpStatusCode.OK)]
+    [InlineData("email", false, HttpStatusCode.MisdirectedRequest)]
+    [InlineData("sms", true, HttpStatusCode.OK)]
+    [InlineData("sms", false, HttpStatusCode.MisdirectedRequest)]
+    public async Task PostInternal_ShouldAnswerOnlyOnTheInternalPort_WhenTheFixtureMarksOrOmitsIt(
+        string channel, bool onInternalPort, HttpStatusCode expected)
+    {
+        var (factory, _) = BuildInternalCaptureFactory();
+        using var client = InternalClient(factory, onInternalPort);
+
+        var response = await client.PostAsJsonAsync($"/api/v1/csat/responses/{channel}", WebChatBody(string.Empty, rating: 4, channel: channel));
+
+        response.StatusCode.Should().Be(expected,
+            "the fixture's internal-port marker must be what lets the service route answer, never a no-op");
     }
 
     [Theory]

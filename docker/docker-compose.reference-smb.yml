@@ -167,7 +167,9 @@ services:
       # Agent Assist: each replica tells Asterisk its own address for snoop audio (route to the ARI host).
       AgentAssist__AudioSocket__AdvertisedHost: auto
       ASPNETCORE_ENVIRONMENT: Production
-      ASPNETCORE_URLS: http://+:5000
+      # 5000 serves the public routes; 5001 is the internal port, the only one the service routes answer on
+      # (Realtime and mail call it). Kept explicit so an older pinned image listens on 5001 too.
+      ASPNETCORE_URLS: http://+:5000;http://+:5001
       # Postgres on the same docker network → resolves via service DNS.
       # The database name sits in double quotes, which carry any character but " (connection-settings
       # refuses that one before the Api starts).
@@ -275,6 +277,7 @@ services:
     # The host-port mapping is intentionally absent.
     expose:
       - "5000"
+      - "5001"   # the internal port, for Realtime and mail on this network; never publish it
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:5000/health/ready || exit 1"]
       interval: 30s
@@ -303,7 +306,7 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:5030
       Services__ServiceKey: ${SERVICE_KEY:?SERVICE_KEY required (32+ chars)}
-      Services__PlatformApi__BaseUrl: http://platform-api:5000
+      Services__PlatformApi__BaseUrl: http://platform-api:5001
       Asterisk__ClusterNodeId: ${REALTIME_CLUSTER_NODE_ID:-realtime-1}
       # Postgres-backed leader election (REQUIRED since v2.8.0 — realtime hard-fails
       # at startup without ConnectionStrings:Cluster or :Postgres). Single-host = sole leader.
@@ -582,7 +585,7 @@ services:
       Imap__Mailboxes__0__Folder: ${IMAP_FOLDER:-INBOX}
       # Where the poller forwards captured replies, authorized by the same
       # service key the API checks (Services__ServiceKey on platform-api).
-      CsatCapture__ApiBaseAddress: http://platform-api:5000
+      CsatCapture__ApiBaseAddress: http://platform-api:5001
       CsatCapture__ServiceKey: ${SERVICE_KEY:?SERVICE_KEY required (32+ chars)}
       Services__ServiceKey: ${SERVICE_KEY}
     depends_on:

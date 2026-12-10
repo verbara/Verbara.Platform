@@ -1,0 +1,21 @@
+{{- if eq (int .Values.api.internalPort) (int .Values.api.port) }}
+{{- fail (printf "api.internalPort (%v) must differ from api.port (%v): service routes answer only on the internal port, which no HTTPRoute reaches" .Values.api.internalPort .Values.api.port) }}
+{{- end }}
+# The Api's internal port, where its service routes answer (Services__InternalPort). ClusterIP only, and no HTTPRoute
+# references it; NetworkPolicy rule 13c admits it from same-namespace pods labelled verbara.io/service-caller: "true".
+# scripts/check-internal-port-exposure.py fails CI when this Service is exposed or routed.
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-api-internal
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "platform.apiLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: platform-api
+  ports:
+    - name: internal
+      port: {{ .Values.api.internalPort }}
+      targetPort: internal

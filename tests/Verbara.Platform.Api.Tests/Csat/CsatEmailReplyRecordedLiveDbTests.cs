@@ -15,6 +15,7 @@ using MimeKit;
 using Npgsql;
 using NSubstitute;
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Api.Tests.ServiceRoutes;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
 using Verbara.Platform.Core.Email;
@@ -90,6 +91,31 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
             ],
             "the endpoint records the rating against the queue that owned the conversation, once per dispatch (#697)");
         (await env.EmailRatingsAsync()).Should().Equal([$"ten-a|{conversationId}|Billing|5"]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReplyAsync_ShouldReachTheCaptureEndpointOnlyOnTheInternalPort_WhenTheFixtureMarksOrOmitsIt(bool onInternalPort)
+    {
+        await using var env = await Env.CreateAsync(_postgres, onInternalPort);
+        var surveyId = await env.SeedCsatSurveyAsync("ten-a");
+        var conversationId = await env.SeedQueueConversationAsync("ten-a", "Billing");
+        var sent = await env.SendSurveyAsync("ten-a", conversationId, surveyId, "customer@lab.test");
+
+        var reply = async () => await env.ReplyAsync(sent, "4");
+
+        if (onInternalPort)
+        {
+            (await reply.Should().NotThrowAsync()).Which.Should().Be(CsatReplyOutcome.Captured);
+            (await env.EmailRatingsAsync()).Should().Equal([$"ten-a|{conversationId}|Billing|4"]);
+        }
+        else
+        {
+            // The fixture's internal-port marker must be what lets the capture answer, never a no-op.
+            (await reply.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.MisdirectedRequest);
+            (await env.EmailRatingsAsync()).Should().BeEmpty();
+        }
     }
 
     [Fact]
@@ -276,7 +302,7 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
         private readonly CaptureApiHost _api;
         private readonly HttpClient _apiClient;
 
-        private Env(string connectionString)
+        private Env(string connectionString, bool onInternalPort)
         {
             _connectionString = connectionString;
             var services = new ServiceCollection();
@@ -310,7 +336,10 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
                 new FixedTemplateProvider(), Adapter, Signer, options, _metrics, clock);
 
             _api = new CaptureApiHost(connectionString);
-            _apiClient = _api.CreateDefaultClient(new RecordingHandler(Captures));
+            // The mail service calls the Api's internal port; the marker makes the in-process host see that port.
+            _apiClient = onInternalPort
+                ? _api.CreateDefaultClient(InternalPortRequests.MarkerHandler(), new RecordingHandler(Captures))
+                : _api.CreateDefaultClient(new RecordingHandler(Captures));
             var forwarder = new HttpCsatEmailCaptureForwarder(
                 new SingleClientFactory(_apiClient),
                 Options.Create(new CsatCaptureForwardOptions { ApiBaseAddress = "http://localhost", ServiceKey = ServiceKey }));
@@ -328,7 +357,8 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
 
         public List<Capture> Captures { get; } = [];
 
-        public static async Task<Env> CreateAsync(Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer postgres)
+        public static async Task<Env> CreateAsync(
+            Conversations.ConversationClockReconcileLiveDbTests.PostgresContainer postgres, bool onInternalPort = true)
         {
             var name = $"csat_{Guid.NewGuid():N}";
             await using (var admin = NpgsqlDataSource.Create(postgres.ConnectionStringFor("postgres")))
@@ -336,7 +366,7 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
                 await cmd.ExecuteNonQueryAsync();
             var connectionString = postgres.ConnectionStringFor(name);
             DatabaseMigrationService.ApplyMigrations(connectionString);
-            var env = new Env(connectionString);
+            var env = new Env(connectionString, onInternalPort);
             _ = env._api.Server;
             return env;
         }
@@ -570,6 +600,7 @@ public sealed class CsatEmailReplyRecordedLiveDbTests
                 services.AddAllProFeaturesLicensed();
                 if (!services.Any(d => d.ServiceType == typeof(byte[])))
                     services.AddSingleton<byte[]>([]);
+                services.AddLocalPortMarker();
             });
             return base.CreateHost(builder);
         }

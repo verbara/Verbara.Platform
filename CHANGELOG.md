@@ -9,6 +9,20 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed — BREAKING
+
+- **Service routes answer only on the Api's internal port.** The Api listens on 5000 for the public routes and on the
+  internal port 5001 (`Services:InternalPort`) for the routes Realtime and the mail service call with the service key
+  (`/api/<version>/internal/...`, `/api/<version>/csat/responses/{email,sms}`). Reached on any other port, those
+  routes answer 421 Misdirected Request; every other route is served on both ports as before. Realtime's default
+  address, and every shipped stack's Realtime and mail address, is now `http://platform-api:5001`; the Helm chart adds
+  a ClusterIP Service `platform-api-internal` on `api.internalPort` that no route reaches, and Realtime calls it.
+  Every shipped stack binds `ASPNETCORE_URLS` to both ports explicitly, and in Production the Api refuses to start
+  when its addresses do not bind the internal port next to a public one, or bind it on loopback only (a stop after
+  start, when the bound addresses fall short, exits with code 1). On a 421, Realtime and the mail service log
+  an error that names their address setting and the internal port, and the mail service holds CSAT email replies in
+  the mailbox instead of passing them. See **Upgrading**.
+
 ### Removed
 
 - **A queue's CSAT settings no longer have a template choice.** The `csat` object of the admin queue API (create,
@@ -44,9 +58,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **CI checks where Realtime and the mail service call the Api.** `scripts/check-service-caller-routing.py` (in the
   Invariant Gates job) fails when Realtime's `Services__PlatformApi__BaseUrl` or the mail service's
-  `CsatCapture__ApiBaseAddress` names anything but `http://platform-api:5000` in a compose file or a tracked `.env*`
-  file (commented lines included), or anything but the chart's `platform-api` Service in a Helm render, and when
-  Realtime's own fallback address changes. A caller pointed at a front door would get 404 from the service routes.
+  `CsatCapture__ApiBaseAddress` names anything but `http://platform-api:5001` in a compose file or a tracked `.env*`
+  file (commented lines included), or anything but the chart's `http://platform-api-internal:<api.internalPort>` in a
+  Helm render, when a caller's host has a dot, and when Realtime's own fallback address changes. It also fails a
+  compose service that runs the Api (found by its image or a build of the Api's Dockerfile, whatever its name) without
+  the internal port in its `ASPNETCORE_URLS`. A caller pointed at a front door would get 404 from the service routes.
+- **CI checks that the Api's internal port stays inside.** `scripts/check-internal-port-exposure.py` (Invariant Gates)
+  fails when any service of a tracked compose file publishes port 5001, when a Helm render routes to
+  `platform-api-internal` or the internal port, lets another Service resolve a `targetPort` to it, or makes
+  `platform-api-internal` reachable from outside the cluster, and when NetworkPolicy rule 13c (`allow-api-internal`)
+  admits anything but TCP 5001 from labelled pods of the same namespace.
 - **CI checks that the Helm chart reads the CSAT email reply secret from a Secret.**
   `scripts/check-helm-service-key.py` now also fails when a template sets `Csat__Email__TokenSigningSecret` with
   `value:`, when the `platform-api` Deployment does not read it (or the service key) through
@@ -72,6 +93,24 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when an Api service that passes its settings inline runs in Production and does not set `Services__ServiceKey` at
   all (and the Api's `appsettings.json` gives it none): before, such a stack was left to the Api's defaults and only
   failed at start.
+
+### Upgrading
+
+- **The service routes' callers move to the internal port.** A `Services__PlatformApi__BaseUrl` (Realtime) or
+  `CsatCapture__ApiBaseAddress` (mail) you set by hand to `:5000` moves to `http://platform-api:5001` in Compose or
+  `http://platform-api-internal:5001` with Helm, a host with no dot. Left on `:5000`, Realtime logs a 421 error naming
+  its setting, and the mail service holds CSAT email replies. A held reply is recorded once the address is fixed only
+  while its reply token is within its life (7 days by default) or its `In-Reply-To` still matches, so fix the address
+  within that time. The shipped stacks and the chart already set the new addresses.
+- **An Api `ASPNETCORE_URLS` with one address must add the internal port**, or the Api refuses to start in Production:
+  `http://+:5000;http://+:5001`.
+- **Helm: apply the updated `infra/k8s/manifests/network-policies.yaml` with the chart.** Its rule 13c admits the
+  internal port only from same-namespace pods labelled `verbara.io/service-caller: "true"` (the chart labels
+  Realtime). A mail service outside the cluster needs its own exposure of `platform-api-internal` and owns it.
+- **Never publish port 5001 or route a front door to it.**
+- **When it applies.** The rule comes with this release's Api image; a stack pinned to an older Api keeps working on
+  `:5001` without it. Rolling back the images alone keeps the shipped stacks and the chart working. Details:
+  `docs/operations/upgrade-service-routes-and-service-key.md`, section 5.
 
 ## [2.44.0] - 2026-12-09
 

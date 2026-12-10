@@ -151,8 +151,20 @@ same. The shipped services therefore keep query strings out of their logs:
 
 Realtime and the mail service call a few Api routes with the shared service key
 (`Services__ServiceKey`): `/api/v1/internal/...` and `/api/v1/csat/responses/{email,sms}`.
-They call them on the stack's internal network, at `http://platform-api:5000`, never
-through a front door. So:
+They call them on the stack's internal network, at the Api's internal port
+`http://platform-api:5001`, never through a front door. So:
+
+- **The service routes answer only on the internal port.** The Api listens on 5000 (the
+  public routes) and 5001 (`Services__InternalPort`); a service route reached on any other
+  port answers 421 Misdirected Request. Every stack sets
+  `ASPNETCORE_URLS=http://+:5000;http://+:5001` on the Api explicitly (the load-test and
+  soak stacks `http://+:8080;http://+:5001`), and in Production the Api refuses to start
+  when its addresses do not bind the internal port next to a public one. Nothing publishes
+  5001 to the host, and no front door routes to it; never publish or route it yourself
+  (`scripts/check-internal-port-exposure.py` fails CI if a tracked compose file does).
+- **The callers' address has no dot.** The Api reads a tenant from the first label of a
+  dotted Host before `X-Tenant-Id`, so `Services__PlatformApi__BaseUrl` and
+  `CsatCapture__ApiBaseAddress` use the single-label `platform-api` (or an IP literal).
 
 - **The gateway answers 404 for the service routes.** `nginx-gateway.conf` and
   `nginx-loadbalancer.conf` refuse `/api/<version>/internal/...` and
@@ -170,9 +182,9 @@ through a front door. So:
   `docker-compose.verified.<version>.yml` generated before then keeps the old binding until
   you generate it again. The gateway does not forward `/metrics`: scrape it from
   the host or from inside the Compose network (`platform-api:5000`).
-- **To open the port to other hosts anyway**, write a Compose override and accept that the
-  service routes and `/metrics` are then reachable from those hosts, protected only by the
-  service key:
+- **To open the port to other hosts anyway**, write a Compose override and accept that
+  `/metrics` is then reachable from those hosts. The service routes are not: they answer 421
+  on port 5000, so the override opens 5000 only, never 5001:
 
   ```yaml
   # docker/docker-compose.override.yml, passed with a second -f
@@ -186,6 +198,10 @@ through a front door. So:
   shorter than 32 bytes or one this repository has shipped. Generate it with
   `openssl rand -hex 32` and set the same value on every service of the stack. The demo
   stack's `demo-reset.sh` and the post-release smoke generate one for each run.
+- **Development binds both ports too.** The Api does not refuse to start in Development,
+  but a `dotnet run` bound to one address answers 421 on every service route. To run
+  Realtime or the mail service against it, bind both:
+  `ASPNETCORE_URLS="http://localhost:5000;http://localhost:5001"`.
 
 ## Gateway connections to the services
 

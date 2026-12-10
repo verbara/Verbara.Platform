@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Api.Tests.ServiceRoutes;
 using Verbara.Platform.Core;
 using Verbara.Platform.Core.Push;
 using Verbara.Platform.Identity;
@@ -67,6 +68,8 @@ public class AccountStatusApiFactory : WebApplicationFactory<Program>
                 services.Add(listener);
 
             AuthenticatedPlatformApiFactory.RegisterInMemoryStores(services);
+            // Service routes answer only on the internal port; CreateServiceClient marks its requests as arriving there.
+            services.AddLocalPortMarker();
 
             services.AddAllProFeaturesLicensed();
             if (!services.Any(d => d.ServiceType == typeof(byte[])))
@@ -182,9 +185,12 @@ public class AccountStatusApiFactory : WebApplicationFactory<Program>
         return client;
     }
 
-    public HttpClient CreateServiceClient(string? serviceKey = ServiceKey)
+    /// <summary>A client that calls the service routes as Realtime does: on the Api's internal port, with the key.</summary>
+    public HttpClient CreateServiceClient(string? serviceKey = ServiceKey, bool onInternalPort = true)
     {
         var client = CreateClient();
+        if (onInternalPort)
+            client.OnInternalPort();
         if (serviceKey is not null)
             client.DefaultRequestHeaders.Add("X-Service-Key", serviceKey);
         return client;

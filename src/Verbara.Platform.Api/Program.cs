@@ -1483,6 +1483,7 @@ if (app.Environment.IsProduction())
         configErrors.Add("Services:ServiceKey must be configured in production");
     else if (Verbara.Platform.Api.ServiceKeyPolicy.RefusalFor(serviceKey) is { } serviceKeyRefusal)
         configErrors.Add(serviceKeyRefusal);
+    Verbara.Platform.Api.InternalListenerPolicy.AddProductionChecks(app, configErrors); // reads no key here (D4)
 
     if (corsOrigins.Contains("*"))
         configErrors.Add("CORS_ORIGINS must not contain '*' in production");
@@ -1511,7 +1512,6 @@ if (app.Environment.IsProduction())
 }
 
 // ─── Middleware pipeline ──────────────────────────────────────────────────────
-
 // Trust X-Forwarded-For from configured upstream proxies. Default empty →
 // no header trust → RemoteIpAddress is the raw socket peer (no behaviour
 // change for existing single-node deploys). See spec §4.5.
@@ -1544,6 +1544,7 @@ app.UseMiddleware<VersionRedirectMiddleware>();
 app.UseRouting();
 app.UseMiddleware<ErrorHandlingMiddleware>();
 app.UseCors();
+app.UseMiddleware<ServiceRouteFenceMiddleware>(); // 421 for a service route off Services:InternalPort, before all below
 // Middleware-order invariant: TenantResolutionMiddleware runs BEFORE the request rate-limiting stage so the "llm"
 // policy partitions on Items["TenantId"]; that stage stays BEFORE UseAuthentication() (throttle before auth work).
 // RateLimitHeadersMiddleware is deliberately not registered: no tier limiter is attached, so no ceiling to state.

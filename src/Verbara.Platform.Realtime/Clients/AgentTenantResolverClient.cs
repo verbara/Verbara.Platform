@@ -52,7 +52,10 @@ public sealed class AgentTenantResolverClient : IAgentTenantResolver
         string? tenantId;
         try
         {
-            tenantId = await LookupTenantIdAsync(agentId, cancellationToken).ConfigureAwait(false);
+            var lookup = await LookupTenantIdAsync(agentId, cancellationToken).ConfigureAwait(false);
+            if (lookup.Misdirected)
+                return null; // a wrong address, not an unknown agent: never cached, so a fixed address resolves
+            tenantId = lookup.TenantId;
         }
         catch (OperationCanceledException)
         {
@@ -68,7 +71,7 @@ public sealed class AgentTenantResolverClient : IAgentTenantResolver
         return tenantId;
     }
 
-    private async Task<string?> LookupTenantIdAsync(string agentId, CancellationToken cancellationToken)
+    private async Task<(string? TenantId, bool Misdirected)> LookupTenantIdAsync(string agentId, CancellationToken cancellationToken)
     {
         var client = _httpClientFactory.CreateClient(HttpClientName);
         using var response = await client.GetAsync(
@@ -76,7 +79,14 @@ public sealed class AgentTenantResolverClient : IAgentTenantResolver
             cancellationToken).ConfigureAwait(false);
 
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
-            return null;
+            return (null, false);
+
+        if (response.StatusCode == System.Net.HttpStatusCode.MisdirectedRequest)
+        {
+            MisdirectedServiceCallLog.PublicPortAddressed(
+                _logger, "api/v1/internal/agent-tenant", client.BaseAddress?.ToString() ?? "(unset)");
+            return (null, true);
+        }
 
         response.EnsureSuccessStatusCode();
 
@@ -84,6 +94,6 @@ public sealed class AgentTenantResolverClient : IAgentTenantResolver
             .ReadFromJsonAsync(RealtimeContractsJsonContext.Default.AgentTenantResponse, cancellationToken)
             .ConfigureAwait(false);
 
-        return string.IsNullOrEmpty(payload?.TenantId) ? null : payload.TenantId;
+        return (string.IsNullOrEmpty(payload?.TenantId) ? null : payload.TenantId, false);
     }
 }

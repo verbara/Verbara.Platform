@@ -21,6 +21,8 @@ spec:
     metadata:
       labels:
         {{- include "platform.realtimeLabels" . | nindent 8 }}
+        # Admitted to the Api's internal port by NetworkPolicy rule 13c (allow-api-internal).
+        verbara.io/service-caller: "true"
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "{{ .Values.realtime.port }}"
@@ -85,8 +87,10 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.api.serviceKeySecret.name }}
                   key: {{ .Values.api.serviceKeySecret.key }}
+            # The Api's service routes answer only on its internal port. A single-label name: the Api reads a
+            # tenant from the first label of a dotted Host before X-Tenant-Id.
             - name: Services__PlatformApi__BaseUrl
-              value: "http://platform-api.{{ .Values.namespace }}.svc.cluster.local:{{ .Values.api.port }}"
+              value: "http://platform-api-internal:{{ .Values.api.internalPort }}"
             # Phase A.5 — Pro.Cluster leader election (per-resource).
             # POD_NAME is the unique lock-owner identity surfaced via the
             # downward API; Cluster__InstanceId aliases it for Pro.Cluster's

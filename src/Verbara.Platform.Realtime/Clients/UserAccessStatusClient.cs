@@ -65,6 +65,13 @@ internal sealed partial class UserAccessStatusClient : IUserAccessStatusClient
                 $"api/v1/internal/user-access/{Uri.EscapeDataString(tenantId)}/{Uri.EscapeDataString(userId)}",
                 timeout.Token).ConfigureAwait(false);
 
+            if (response.StatusCode == HttpStatusCode.MisdirectedRequest)
+            {
+                MisdirectedServiceCallLog.PublicPortAddressed(
+                    _logger, "api/v1/internal/user-access", client.BaseAddress?.ToString() ?? "(unset)");
+                return UserAccessVerdict.Unavailable;
+            }
+
             if (response.StatusCode != HttpStatusCode.OK)
             {
                 LogUnavailable(_logger, tenantId, userId, $"HTTP {(int)response.StatusCode}");

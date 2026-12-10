@@ -35,6 +35,7 @@ internal static class CsatResponseEndpoints
         // SMS correlator forward parsed digit replies here). License-gated.
         var internalCapture = app.MapGroup("/csat/responses")
             .AllowAnonymous()
+            .RequireInternalPort()
             .RequireLicenseFeature(LicenseFeature.CsatRunner)
             .AddEndpointFilter(async (ctx, next) =>
             {

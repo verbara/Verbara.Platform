@@ -56,6 +56,9 @@ services:
       # Agent Assist: each replica tells Asterisk its own address for snoop audio (route to the ARI host).
       - AgentAssist__AudioSocket__AdvertisedHost=auto
       - ASPNETCORE_ENVIRONMENT=Production
+      # 5000 serves the public routes; 5001 is the internal port, the only one the service routes answer on.
+      # Explicit, so an Api image built before that rule listens on 5001 too.
+      - ASPNETCORE_URLS=http://+:5000;http://+:5001
       # The gateway puts the visitor's address in X-Forwarded-For; the API believes it only
       # from these networks. Without it every visitor shares the gateway's address, and the
       # per-visitor limits (WebChat) become one shared bucket. This entry wins over
@@ -136,6 +139,9 @@ services:
       dockerfile: src/Verbara.Platform.Realtime/Dockerfile.realtime
     env_file:
       - .env.production
+    environment:
+      # The Api's internal port: its service routes answer only there.
+      Services__PlatformApi__BaseUrl: http://platform-api:5001
     depends_on:
       platform-api:
         condition: service_healthy
