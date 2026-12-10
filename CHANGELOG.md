@@ -18,7 +18,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   address, and every shipped stack's Realtime and mail address, is now `http://platform-api:5001`; the Helm chart adds
   a ClusterIP Service `platform-api-internal` on `api.internalPort` that no route reaches, and Realtime calls it.
   Every shipped stack binds `ASPNETCORE_URLS` to both ports explicitly, and in Production the Api refuses to start
-  when its addresses do not bind the internal port next to a public one. On a 421, Realtime and the mail service log
+  when its addresses do not bind the internal port next to a public one, or bind it on loopback only (a stop after
+  start, when the bound addresses fall short, exits with code 1). On a 421, Realtime and the mail service log
   an error that names their address setting and the internal port, and the mail service holds CSAT email replies in
   the mailbox instead of passing them. See **Upgrading**.
 

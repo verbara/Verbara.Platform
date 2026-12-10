@@ -32,7 +32,8 @@ each of them is the inside address, and nothing else:
   6. The Api's binding: every service of a compose file that runs the Api (found by what it runs, never by its name:
      an `image:` whose repository is the Api's, such as ghcr.io/verbara/platform/api or verbara-platform-api, or a
      `build:` of the repository's root Dockerfile) binds the internal port in its `ASPNETCORE_URLS`, next to a public
-     port, read with no .env and with the stack's .env example. A pinned image older than the internal port listens
+     port, read with no .env and with the stack's .env example, and not on loopback only (localhost, 127.0.0.1,
+     [::1]): the callers reach it over the compose network. A pinned image older than the internal port listens
      only where ASPNETCORE_URLS says, so the binding is explicit in every stack. Each file is checked on its own (an
      overlay is not merged with its base); an overlay service with neither `image:` nor `build:` is not checked.
 
@@ -251,6 +252,17 @@ def _ports(urls):
     return out
 
 
+def _loopback(url):
+    """Whether a listener address binds only the loopback interface (localhost, 127.x.y.z, [::1])."""
+    host = urlsplit(url.strip()).hostname or ""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _check_api_binding(root, path, rel, contexts):
     errors, count = [], 0
     want = f"bind the internal port explicitly, e.g. ASPNETCORE_URLS=http://+:5000;http://+:{INTERNAL_PORT}"
@@ -280,6 +292,12 @@ def _check_api_binding(root, path, rel, contexts):
             if INTERNAL_PORT not in ports or not any(p not in (None, INTERNAL_PORT) for p in ports):
                 errors.append(f"{rel}: {name} runs the Api ({how}) with ASPNETCORE_URLS {value!r} (read with {where}), "
                               f"which does not bind both a public port and the internal port {INTERNAL_PORT}; {want}")
+                break
+            inner = [u for u, p in zip(value.split(";"), ports) if p == INTERNAL_PORT]
+            if all(_loopback(u) for u in inner):
+                errors.append(f"{rel}: {name} runs the Api ({how}) with ASPNETCORE_URLS {value!r} (read with {where}), "
+                              f"which binds the internal port {INTERNAL_PORT} on loopback only, where no caller on the "
+                              f"compose network reaches it; {want}")
                 break
     return count, errors
 

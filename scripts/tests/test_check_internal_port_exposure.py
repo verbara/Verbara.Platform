@@ -245,6 +245,17 @@ class CheckInternalPortExposureTests(unittest.TestCase):
                     'services:\n  platform:\n    build: .\n    ports:\n      - "5000:5000"\n      - "5001:5001"\n')
         self._assert_fails("docker-compose.yml", "platform", "5001")
 
+    def test_an_api_service_on_host_networking_fails_whatever_its_name(self):
+        for name, runs in (("platform", "    build: .\n"), ("anything", "    image: ghcr.io/verbara/platform/api:v2\n")):
+            with self.subTest(service=name):
+                self._write("docker-compose.yml", f"services:\n  {name}:\n{runs}    network_mode: host\n")
+                self._assert_fails("docker-compose.yml", name, "network_mode: host")
+
+    def test_another_service_on_host_networking_passes(self):
+        self._write("docker-compose.yml", "services:\n  coturn:\n    image: coturn/coturn:4\n    network_mode: host\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_a_published_public_port_alone_passes(self):
         self._write("docker-compose.yml", 'services:\n  platform:\n    build: .\n    ports:\n      - "5000:5000"\n')
         r = self._run()
@@ -253,8 +264,9 @@ class CheckInternalPortExposureTests(unittest.TestCase):
     # ── Chart: HTTPRoutes ──
 
     def test_an_httproute_to_the_internal_service_fails(self):
+        # The port stays the public one, so only the backendRef-by-name arm can catch it (review P3-3).
         self._edit("rendered.yaml", "        - name: platform-api\n          port: 5000\n",
-                   "        - name: platform-api-internal\n          port: 5001\n")
+                   "        - name: platform-api-internal\n          port: 5000\n")
         self._assert_fails("HTTPRoute/platform-api", "platform-api-internal")
 
     def test_an_httproute_to_the_internal_port_fails(self):
@@ -262,12 +274,42 @@ class CheckInternalPortExposureTests(unittest.TestCase):
                    "        - name: platform-api\n          port: 5001\n")
         self._assert_fails("HTTPRoute/platform-api", "5001")
 
+    def test_an_ingress_to_the_internal_service_or_port_fails(self):
+        backends = {
+            "rule path, by name": "  rules:\n    - http:\n        paths:\n          - path: /\n            pathType: Prefix\n"
+                                  "            backend:\n              service:\n                name: platform-api-internal\n"
+                                  "                port:\n                  number: 5000\n",
+            "rule path, by port": "  rules:\n    - http:\n        paths:\n          - path: /\n            pathType: Prefix\n"
+                                  "            backend:\n              service:\n                name: platform-api\n"
+                                  "                port:\n                  number: 5001\n",
+            "defaultBackend": "  defaultBackend:\n    service:\n      name: platform-api-internal\n      port:\n"
+                              "        number: 5001\n",
+        }
+        for label, spec in backends.items():
+            with self.subTest(case=label):
+                self._write("rendered.yaml", _RENDERED + "---\napiVersion: networking.k8s.io/v1\nkind: Ingress\n"
+                            "metadata:\n  name: platform-api\nspec:\n" + spec)
+                self._assert_fails("Ingress/platform-api")
+
+    def test_an_ingress_to_the_public_service_passes(self):
+        self._write("rendered.yaml", _RENDERED + "---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n"
+                    "  name: platform-api\nspec:\n  defaultBackend:\n    service:\n      name: platform-api\n"
+                    "      port:\n        number: 5000\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     # ── Chart: Services ──
 
     def test_the_public_service_listing_the_internal_port_fails(self):
         self._edit("rendered.yaml", "      port: 5000\n      targetPort: http\n",
                    "      port: 5000\n      targetPort: http\n    - name: internal\n      port: 5001\n      targetPort: internal\n")
         self._assert_fails("Service/platform-api", "5001")
+
+    def test_the_public_service_listing_the_internal_port_on_the_public_target_fails(self):
+        # Only the "platform-api lists the internal port" arm sees this: the targetPort resolves to api.port.
+        self._edit("rendered.yaml", "      port: 5000\n      targetPort: http\n",
+                   "      port: 5000\n      targetPort: http\n    - name: alt\n      port: 5001\n      targetPort: http\n")
+        self._assert_fails("Service/platform-api lists the internal port 5001")
 
     def test_the_internal_service_listing_the_public_port_fails(self):
         self._edit("rendered.yaml", "      port: 5001\n      targetPort: internal\n",
@@ -342,6 +384,39 @@ spec:
         self._write("network-policies.yaml", _POLICY.split("---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\n"
                                                            "metadata:\n  name: allow-api-internal")[0])
         self._assert_fails("allow-api-internal")
+
+    def test_another_policy_on_the_api_pods_covering_the_internal_port_fails(self):
+        # Review P2-1: rule 13 (allow-api-ingress, any source) must stay on the public port only.
+        rule13 = "  ingress:\n    - ports:\n        - protocol: TCP\n          port: 5000\n"
+        cases = {
+            "rule 13 lists 5001": "  ingress:\n    - ports:\n        - protocol: TCP\n          port: 5000\n"
+                                  "        - protocol: TCP\n          port: 5001\n",
+            "rule 13 has no ports": "  ingress:\n    - from:\n        - namespaceSelector: {}\n",
+            "an endPort range": "  ingress:\n    - ports:\n        - protocol: TCP\n          port: 5000\n"
+                                "          endPort: 5010\n",
+            "the port by name": "  ingress:\n    - ports:\n        - protocol: TCP\n          port: internal\n",
+            "a port entry with no number": "  ingress:\n    - ports:\n        - protocol: TCP\n",
+        }
+        for label, new in cases.items():
+            with self.subTest(case=label):
+                self.assertIn(rule13, _POLICY)
+                self._write("network-policies.yaml", _POLICY.replace(rule13, new, 1))
+                self._assert_fails("NetworkPolicy allow-api-ingress", "5001")
+
+    def test_a_policy_on_every_pod_with_no_ports_fails(self):
+        self._write("network-policies.yaml", _POLICY + "---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\n"
+                    "metadata:\n  name: allow-everything\n  namespace: r55-platform\nspec:\n  podSelector: {}\n"
+                    "  ingress:\n    - {}\n")
+        self._assert_fails("NetworkPolicy allow-everything")
+
+    def test_a_wide_policy_in_another_namespace_or_on_other_pods_passes(self):
+        self._write("network-policies.yaml", _POLICY + "---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\n"
+                    "metadata:\n  name: allow-all-ingress\n  namespace: monitoring\nspec:\n  podSelector: {}\n"
+                    "  ingress:\n    - {}\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n"
+                    "  name: allow-web-ingress\n  namespace: r55-platform\nspec:\n  podSelector:\n    matchLabels:\n"
+                    "      app.kubernetes.io/name: web\n  ingress:\n    - {}\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_realtime_without_the_caller_label_fails(self):
         self._edit("rendered.yaml", '        verbara.io/service-caller: "true"\n', "")

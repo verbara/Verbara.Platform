@@ -305,6 +305,18 @@ class CheckServiceCallerRoutingTests(unittest.TestCase):
                     self.assertIn("ASPNETCORE_URLS", r.stdout)
                     self.assertIn("5001", r.stdout)
 
+    def test_an_api_service_that_binds_the_internal_port_on_loopback_only_fails(self):
+        for host in ("localhost", "127.0.0.1", "[::1]"):
+            with self.subTest(host=host):
+                self._api_stack(self._API_BUILD, f"http://+:5000;http://{host}:5001")
+                r = self._run()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("docker/docker-compose.verified.yml: platform-api", r.stdout)
+                self.assertIn("loopback", r.stdout)
+        self._api_stack(self._API_BUILD, "http://+:5000;http://localhost:5001;http://0.0.0.0:5001")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_an_api_service_is_found_by_what_it_runs_not_by_its_name(self):
         # The root docker-compose.yml runs the Api as `platform` with `build: .` (audit round 6, F1).
         self._write("docker-compose.yml", "services:\n  platform:\n    build: .\n    ports:\n      - \"5000:5000\"\n")

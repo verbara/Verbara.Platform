@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 
@@ -24,7 +25,8 @@ internal sealed record ListenerSettings(
 /// <summary>
 /// Service routes answer only on the Api's internal port (<c>Services:InternalPort</c>, default
 /// <see cref="DefaultInternalPort"/>). In Production the Api refuses to start when that port is not a valid TCP port,
-/// is not among the addresses the host binds, or is the only port it binds.
+/// is not among the addresses the host binds, is bound on loopback only (where no caller reaches it), or is the only
+/// port it binds.
 /// </summary>
 /// <remarks>
 /// The addresses judged are the ones Kestrel binds after its own precedence, as verbara-lab PLT-SRI-07 measured it on
@@ -123,8 +125,13 @@ internal static partial class InternalListenerPolicy
     /// <paramref name="server"/> reports bound do not carry the internal port and another one. A server that reports
     /// no address (an in-memory test server) is not judged; the pre-start rule stands for it.
     /// </summary>
+    /// <remarks>
+    /// The stop sets the process exit code to 1 (through <paramref name="setExitCode"/>, default
+    /// <see cref="Environment.ExitCode"/>), so a restart policy or a CI step reads it as a failure, not a clean stop.
+    /// </remarks>
     public static void StopUnlessBound(
-        IServer server, string? internalPort, IHostApplicationLifetime lifetime, ILogger logger)
+        IServer server, string? internalPort, IHostApplicationLifetime lifetime, ILogger logger,
+        Action<int>? setExitCode = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(lifetime);
@@ -135,6 +142,7 @@ internal static partial class InternalListenerPolicy
         if (RefusalForBoundAddresses(internalPort, addresses.ToArray()) is not { } refusal)
             return;
         LogStopping(logger, refusal);
+        (setExitCode ?? (code => Environment.ExitCode = code))(1);
         lifetime.StopApplication();
     }
 
@@ -163,12 +171,15 @@ internal static partial class InternalListenerPolicy
         }
 
         var ports = addresses.Select(PortOf).ToHashSet();
-        if (ports.Contains(internalPort) && ports.Any(port => port != internalPort))
+        var reachable = addresses.Any(address => PortOf(address) == internalPort && !IsLoopback(address));
+        if (reachable && ports.Any(port => port != internalPort))
             return null;
 
-        var why = ports.Contains(internalPort)
-            ? "it is the only port, so nothing serves the public routes"
-            : "no address listens on it, so every service route would answer 421";
+        var why = !ports.Contains(internalPort)
+            ? "no address listens on it, so every service route would answer 421"
+            : !reachable
+                ? "it listens there on loopback only, so no caller outside the Api's own container reaches it"
+                : "it is the only port, so nothing serves the public routes";
         return $"{SettingKey} is {internalPort}, but the Api {verb} {listed}: {why}. Service routes answer only on " +
             $"the internal port, so the Api listens on it and on a public port: set ASPNETCORE_URLS to both, for " +
             $"example http://+:5000;http://+:{internalPort}";
@@ -194,6 +205,35 @@ internal static partial class InternalListenerPolicy
         return int.TryParse(authority[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port)
             ? port
             : -1;
+    }
+
+    /// <summary>
+    /// Whether a listener address binds only the loopback interface: <c>localhost</c>, <c>127.x.y.z</c> or
+    /// <c>[::1]</c>. A wildcard (<c>+</c>, <c>*</c>, <c>0.0.0.0</c>, <c>[::]</c>) or any other host is not.
+    /// </summary>
+    private static bool IsLoopback(string address)
+    {
+        var text = address.Trim();
+        var schemeEnd = text.IndexOf("://", StringComparison.Ordinal);
+        var authority = schemeEnd >= 0 ? text[(schemeEnd + 3)..] : text;
+        var pathAt = authority.IndexOf('/', StringComparison.Ordinal);
+        if (pathAt >= 0)
+            authority = authority[..pathAt];
+        string host;
+        if (authority.StartsWith('['))
+        {
+            var close = authority.IndexOf(']', StringComparison.Ordinal);
+            host = close > 0 ? authority[1..close] : authority;
+        }
+        else
+        {
+            var colon = authority.IndexOf(':', StringComparison.Ordinal);
+            host = colon >= 0 ? authority[..colon] : authority;
+        }
+
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip);
     }
 
     private static List<string> HostingAddresses(ListenerSettings settings)

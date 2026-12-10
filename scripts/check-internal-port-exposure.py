@@ -11,11 +11,14 @@ the ClusterIP Service `platform-api-internal` from same-namespace pods with the 
 
   1. Compose: no service of any tracked compose file (any service, whatever its name) publishes the internal port as
      a container port: short syntax with or without a host address or host port (`"5001"`, `"5001:5001"`,
-     `"127.0.0.1:15001:5001"`, a range that covers it), or long syntax (`target: 5001`).
+     `"127.0.0.1:15001:5001"`, a range that covers it), or long syntax (`target: 5001`). No service that runs the Api
+     (found by what it runs, as check-service-caller-routing.py's `api_source` finds it, never by its name) uses
+     `network_mode: host`, which puts every port the Api listens on on the host's own interfaces.
   2. Chart: `helm template` of infra/k8s/helm/platform (or --rendered FILE), once with the chart's defaults and once
      per other values*.yaml in the chart:
        - no Gateway API route (`HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute`) has a `backendRef` that
-         names `platform-api-internal` or the internal port;
+         names `platform-api-internal` or the internal port, and no `Ingress` has a backend (`defaultBackend` or a
+         rule path's) whose service is `platform-api-internal` or whose port number is the internal port;
        - the Service `platform-api-internal` exists, is `type: ClusterIP` (or no type), carries no `nodePort`,
          `externalIPs`, `loadBalancerIP`, `loadBalancerSourceRanges` or `externalTrafficPolicy`, lists only the
          internal port, and its `targetPort` resolves to the internal port;
@@ -28,7 +31,9 @@ the ClusterIP Service `platform-api-internal` from same-namespace pods with the 
   3. NetworkPolicy (--manifest, default infra/k8s/manifests/network-policies.yaml): rule 13c, `allow-api-internal`,
      selects the platform-api pods and admits TCP on the internal port only, and only from `podSelector` peers (no
      `namespaceSelector`, no `ipBlock`: the same namespace) whose `matchLabels` carry
-     `verbara.io/service-caller: "true"`.
+     `verbara.io/service-caller: "true"`. No other NetworkPolicy of that namespace whose `podSelector` selects the
+     platform-api pods (or is `{}`) has an ingress rule with no `ports`, or a port entry that covers the internal port
+     (its number, an `endPort` range over it, or the name `internal`): policies add up, so one wider rule reopens it.
 
 The ports come from --values (default: the chart's values.yaml; `api.port`, `api.internalPort`); a values*.yaml
 render takes them from that file where it sets them.
@@ -41,6 +46,7 @@ Exit codes:
   2  usage error, no PyYAML, no helm, a render that fails, a file that cannot be read, or a port that is no number
 """
 import argparse
+import importlib.util
 import os
 import re
 import subprocess
@@ -52,7 +58,15 @@ except ImportError:  # pragma: no cover - exercised only on a host without PyYAM
     print("check-internal-port-exposure: PyYAML is required (pip install pyyaml)", file=sys.stderr)
     sys.exit(2)
 
-_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.normpath(os.path.join(_HERE, os.pardir))
+
+# The Api is found in compose by what it runs, the same way the caller-routing guard finds it (one rule, one place).
+_spec = importlib.util.spec_from_file_location("check_service_caller_routing",
+                                               os.path.join(_HERE, "check-service-caller-routing.py"))
+_routing = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_routing)
+api_source = _routing.api_source
 _MANIFEST = os.path.join("infra", "k8s", "manifests", "network-policies.yaml")
 _CHART = os.path.join("infra", "k8s", "helm", "platform")
 
@@ -182,6 +196,12 @@ def check_compose(root, path, internal):
     for name, service in (services or {}).items():
         if not isinstance(service, dict):
             continue
+        if str(service.get("network_mode") or "").strip() == "host":
+            how = api_source(root, path, service)
+            if how is not None:
+                errors.append(f"{rel}: service {name} runs the Api ({how}) with network_mode: host, which puts the "
+                              f"internal port {internal} on the host's own interfaces; only the compose network may "
+                              "reach it")
         for entry in service.get("ports") or []:
             if isinstance(entry, dict):
                 target = entry.get("target")
@@ -272,6 +292,20 @@ def check_rendered(docs, where, api_port, internal):
 
     # Routes
     for d in docs:
+        if d.get("kind") == "Ingress":
+            spec = d.get("spec") or {}
+            backends = [spec.get("defaultBackend")] + [
+                (path or {}).get("backend") for rule in spec.get("rules") or []
+                for path in ((rule or {}).get("http") or {}).get("paths") or []]
+            for backend in backends:
+                service = (backend or {}).get("service") if isinstance(backend, dict) else None
+                if not isinstance(service, dict):
+                    continue
+                number = (service.get("port") or {}).get("number")
+                if service.get("name") == INTERNAL_SERVICE or (number is not None and str(number) == str(internal)):
+                    errors.append(f"{where}: Ingress/{_name(d)} routes to {service.get('name')} port {number}; no "
+                                  f"route may reach {INTERNAL_SERVICE} or the internal port {internal}")
+            continue
         if d.get("kind") not in _ROUTE_KINDS:
             continue
         for rule in (d.get("spec") or {}).get("rules") or []:
@@ -357,14 +391,34 @@ def _caller_peer(peer):
         str((selector.get("matchLabels") or {}).get(CALLER_LABEL[0])) == CALLER_LABEL[1]
 
 
-def check_policy(docs, where, internal):
+def _covers(port, internal, named):
+    """Whether a NetworkPolicy port entry admits the internal port: its number, an `endPort` range over it, or a
+    name that one of the Api's containerPorts carries on the internal port (`internal` always counts)."""
+    if not isinstance(port, dict):
+        return True
+    if (port.get("protocol") or "TCP") != "TCP":
+        return False
+    value = port.get("port")
+    if value is None:
+        return True  # every port
+    if isinstance(value, str) and not value.strip().isdigit():
+        return value.strip() in named
+    start = _port_number(value, "NetworkPolicy port")
+    end = port.get("endPort")
+    end = _port_number(end, "NetworkPolicy endPort") if end is not None else start
+    return start <= internal <= end
+
+
+def check_policy(docs, where, internal, named=frozenset({"internal"})):
     label = f"{where}: NetworkPolicy {POLICY}"
-    policy = next((d for d in docs if d.get("kind") == "NetworkPolicy" and _name(d) == POLICY), None)
+    policies = [d for d in docs if d.get("kind") == "NetworkPolicy"]
+    policy = next((d for d in policies if _name(d) == POLICY), None)
     if policy is None:
         return [f"{label} is missing; it admits the internal port {internal} from labelled same-namespace callers"]
     spec = policy.get("spec") or {}
     errors = []
-    if not _selects(spec.get("podSelector"), {_API_POD_LABEL[0]: _API_POD_LABEL[1]}):
+    api_pods = {_API_POD_LABEL[0]: _API_POD_LABEL[1]}
+    if not _selects(spec.get("podSelector"), api_pods):
         errors.append(f"{label} does not select the {_API_POD_LABEL[0]}={_API_POD_LABEL[1]} pods")
     rules = [r for r in spec.get("ingress") or [] if isinstance(r, dict)]
     if not rules:
@@ -384,6 +438,29 @@ def check_policy(docs, where, internal):
             if not _caller_peer(peer):
                 errors.append(f"{label} admits {peer!r}; it must admit only a podSelector on "
                               f"{CALLER_LABEL[0]}: \"{CALLER_LABEL[1]}\" (same namespace)")
+
+    # Every other policy in the Api's namespace that selects the Api's pods (or every pod) admits no ingress on the
+    # internal port: NetworkPolicies add up, so one wider rule anywhere reopens it.
+    namespace = (policy.get("metadata") or {}).get("namespace")
+    for other in policies:
+        if other is policy or (other.get("metadata") or {}).get("namespace") != namespace:
+            continue
+        other_spec = other.get("spec") or {}
+        selector = other_spec.get("podSelector")
+        if not (selector == {} or (isinstance(selector, dict) and _selects(selector, api_pods))):
+            continue
+        for rule in other_spec.get("ingress") or []:
+            if not isinstance(rule, dict):
+                continue
+            ports = rule.get("ports") or []
+            if not ports:
+                errors.append(f"{where}: NetworkPolicy {_name(other)} has an ingress rule on the Api's pods with no "
+                              f"ports (every port, the internal port {internal} too); only {POLICY} may admit it")
+                continue
+            for p in ports:
+                if _covers(p, internal, named):
+                    errors.append(f"{where}: NetworkPolicy {_name(other)} admits {p!r} on the Api's pods, which "
+                                  f"covers the internal port {internal}; only {POLICY} may admit it")
     return errors
 
 
@@ -433,7 +510,8 @@ def main(argv=None):
         return _EXIT_INPUT
     print(f"check-internal-port-exposure: OK (the internal port {internal} is published by none of "
           f"{scanned['compose']} compose file(s), routed by no route and exposed by no Service in "
-          f"{scanned['renders']} render(s), and admitted only by {POLICY} from labelled callers)")
+          f"{scanned['renders']} render(s), and admitted by no NetworkPolicy on the Api's pods but {POLICY}, from "
+          "labelled callers)")
     return 0
 
 
