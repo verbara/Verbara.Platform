@@ -248,6 +248,22 @@ public sealed class TenantStatusSignInPathTests : IClassFixture<AccountStatusApi
             because: "the decision Realtime consults covers the tenant's status as well as the account's");
     }
 
+    [Theory]
+    [InlineData(true, HttpStatusCode.OK)]
+    [InlineData(false, HttpStatusCode.MisdirectedRequest)]
+    public async Task GetUserAccess_ShouldAnswerOnlyOnTheInternalPort_WhenTheFixtureMarksOrOmitsIt(
+        bool onInternalPort, HttpStatusCode expected)
+    {
+        var tenant = NewTenant(TenantStatus.Active);
+        var user = NewUser(tenant);
+        using var client = _factory.CreateServiceClient(onInternalPort: onInternalPort);
+
+        using var response = await client.GetAsync($"/api/v1/internal/user-access/{tenant}/{user.UserId.Value}");
+
+        response.StatusCode.Should().Be(expected,
+            because: "the fixture's internal-port marker must be what lets the service route answer, never a no-op");
+    }
+
     // ─── Helpers ─────────────────────────────────────────────────────────────
 
     private static string NewId(string prefix) => $"{prefix}-{Guid.NewGuid().ToString("N")[..12]}";

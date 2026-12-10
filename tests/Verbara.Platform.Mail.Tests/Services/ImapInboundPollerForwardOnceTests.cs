@@ -2,12 +2,14 @@ using System.Net;
 using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Search;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MimeKit;
 using NSubstitute;
 using Verbara.Platform.Core.Email;
 using Verbara.Platform.Mail.Services;
+using Verbara.Platform.Mail.Tests.Hosting;
 using Verbara.Sdk.Pro.CsatRunner.Tokens;
 
 namespace Verbara.Platform.Mail.Tests.Services;
@@ -213,6 +215,35 @@ public sealed class ImapInboundPollerForwardOnceTests
         state.Position.Should().Be(new ImapPollPosition(7, 3));
     }
 
+    // service-routes-listen-inside (design D11, task 1.4): a mail service left on the Api's public port gets 421 for
+    // every capture. That is the Api answering for its own address, never for this message, so the reply is held,
+    // never given up, and the log names the setting to fix; once the address is fixed the rating is recorded once.
+    [Fact]
+    public async Task PollMailboxAsync_ShouldHoldTheReplyAndNameTheAddressSetting_WhenTheApiAnswers421()
+    {
+        var server = new FakeMailbox(uidValidity: 7);
+        var forwarder = new RecordingForwarder();
+        var state = new InMemoryPositionStore();
+        using var logs = new LogRecordCapture();
+        using var loggerFactory = new LoggerFactory([logs]);
+        var poller = NewPoller(forwarder, server, state, logger: loggerFactory.CreateLogger<ImapInboundPoller>());
+        await poller.PollMailboxAsync(Mailbox, CancellationToken.None); // empty mailbox
+        server.Deliver(rating: 4);
+        forwarder.FailAlways(rating: 4, HttpStatusCode.MisdirectedRequest);
+
+        const int polls = 25; // more than MaxAttemptsPerMessage (20)
+        for (var i = 0; i < polls; i++)
+            await poller.PollMailboxAsync(Mailbox, CancellationToken.None);
+        forwarder.Recover(rating: 4);
+        await poller.PollMailboxAsync(Mailbox, CancellationToken.None);
+        await poller.PollMailboxAsync(Mailbox, CancellationToken.None);
+
+        forwarder.Rejected.Should().HaveCount(polls, "a 421 is not counted against the message, so it is never given up");
+        forwarder.Forwarded.Should().Equal([4], "once the address is fixed the rating is recorded once");
+        logs.RecordsContaining("CsatCapture:ApiBaseAddress").Should().NotBeEmpty(
+            "the log must name the setting that points at the wrong port");
+    }
+
     [Fact]
     public async Task PollMailboxAsync_ShouldForwardAReplyOnce_WhenTheAcknowledgementEmailFails()
     {
@@ -238,7 +269,7 @@ public sealed class ImapInboundPollerForwardOnceTests
 
     private ImapInboundPoller NewPoller(
         RecordingForwarder forwarder, FakeMailbox server, InMemoryPositionStore state, int maxAttempts = 20,
-        IEmailService? autoReply = null)
+        IEmailService? autoReply = null, ILogger<ImapInboundPoller>? logger = null)
     {
         var handler = new CsatReplyMailHandler(
             _signer, new AlwaysResolve(), forwarder,
@@ -247,7 +278,7 @@ public sealed class ImapInboundPollerForwardOnceTests
             Options.Create(new ImapPollerOptions { Enabled = true, MaxAttemptsPerMessage = maxAttempts }),
             handler,
             state,
-            NullLogger<ImapInboundPoller>.Instance,
+            logger ?? NullLogger<ImapInboundPoller>.Instance,
             _ => Task.FromResult(server.Connect()));
     }
 
