@@ -75,6 +75,24 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`docker/verbara-quickstart.sh` runs again, and pins and verifies the Web console too.** The script stopped at its
+  first step for every version: the ledger address `https://verbara.io/data/authorized-digests.json` and the key
+  address `https://verbara.io/.well-known/cosign.pub` both answer 404. It now reads the key from
+  `https://verbara.io/keys/cosign.pub` and the ledger from its public GitHub copy
+  (`https://raw.githubusercontent.com/verbara/verbara-website/main/data/authorized-digests.json`, the copy the release
+  notes cite). It takes the api and realtime digests by their `image_ref` instead of the first entry of the version,
+  and cosign-verifies both. The generated file pinned `ghcr.io/verbara/platform/web:<Platform version>`, a tag that
+  does not exist since Web releases have their own version line: the Web console now has its own version, by default
+  `v3.33.0-web` (the reference stack's `PLATFORM_WEB_TAG`) or a second argument
+  (`./verbara-quickstart.sh v2.44.0 v3.33.0-web`), and the generated file pins it as `web@sha256:...` after its
+  signature verifies with the same key. Any fetch or signature that fails stops the script before a file is written
+  (exit codes in its header). `scripts/check-smb-pins.py` now fails CI when the script's `WEB_VERSION_DEFAULT` differs
+  from `PLATFORM_WEB_TAG`, and `scripts/tests/test_verbara_quickstart.py` runs the script against a local ledger and a
+  stub cosign. The same dead addresses are fixed in `docker/verbara-verify-image.sh`,
+  `docker/verbara-smoke-released.sh` (whose ledger fallback also read a `tag` field the ledger does not have and now
+  takes the newest api entry), the `docker-compose.verified.yml` header, the authorized-digests runbook and the Helm
+  chart README.
+
 - **Restore works again: `Microsoft.Bcl.Cryptography` is pinned to `10.0.16`.** NuGet audit (NU1903) started flagging
   the transitive `10.0.2` on 2026-12-10, which turned every restore of `main` into an error. The pin follows the other
   transitive crypto pins in `Directory.Packages.props`.
