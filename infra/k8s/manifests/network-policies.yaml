@@ -378,6 +378,35 @@ spec:
         - protocol: TCP
           port: 9093
 ---
+# 13c. Allow the Api's internal port 5001 only from labelled callers
+#    The Api serves its service routes only on its internal port
+#    (the chart's api.internalPort, reached through the ClusterIP Service
+#    platform-api-internal). Only pods of this namespace that carry
+#    verbara.io/service-caller: "true" (the chart puts it on Realtime; an
+#    operator-run mail pod opts in the same way) reach it: no
+#    namespaceSelector, so another namespace is refused even when labelled.
+#    Rule 13 above stays on 5000 only. Kept in step with the chart by
+#    scripts/check-internal-port-exposure.py.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-internal
+  namespace: r55-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: platform-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              verbara.io/service-caller: "true"
+      ports:
+        - protocol: TCP
+          port: 5001
+---
 # 14. Allow ingress to Web frontend on port 80
 #    Same rationale as API — ingress controller or LB from any source.
 apiVersion: networking.k8s.io/v1
