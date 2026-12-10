@@ -34,7 +34,7 @@ internal sealed class CsatReplyMailboxSettingsValidator(IOptions<CsatCaptureForw
                 || (address.Scheme != Uri.UriSchemeHttp && address.Scheme != Uri.UriSchemeHttps)))
         {
             failures.Add($"CsatCapture:ApiBaseAddress (CsatCapture__ApiBaseAddress) must be an absolute http or https " +
-                         $"address of the Api, such as http://platform-api:5000, while {SwitchKey} is true");
+                         $"address of the Api's internal port, such as http://platform-api:5001, while {SwitchKey} is true");
         }
 
         // The secret the Api signs each CSAT email's reply address with: without it no reply can be checked. Only

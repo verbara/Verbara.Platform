@@ -231,7 +231,10 @@ public sealed partial class ImapInboundPoller : BackgroundService
 
             if (IsApiUnavailable(ex))
             {
-                LogApiUnavailable(mailbox.TenantId, uid.Id, ex);
+                if (ex is HttpRequestException { StatusCode: HttpStatusCode.MisdirectedRequest })
+                    LogCaptureAddressOnPublicPort(mailbox.TenantId, uid.Id, ex);
+                else
+                    LogApiUnavailable(mailbox.TenantId, uid.Id, ex);
                 return false;
             }
 
@@ -256,14 +259,15 @@ public sealed partial class ImapInboundPoller : BackgroundService
             or HttpStatusCode.UnprocessableEntity };
 
     // The Api was not reached, or answered for its own state (not licensed, a service-key or routing mismatch,
-    // overloaded, down behind a proxy), never for this message. Such a failure is not counted against the message:
+    // a capture address on the Api's public port (421), overloaded, down behind a proxy), never for this message. Such a failure is not counted against the message:
     // an outage of any length holds the mailbox and then resumes, instead of passing one reply after another.
     private static bool IsApiUnavailable(Exception ex) => ex switch
     {
         HttpRequestException { StatusCode: null } => true,
         HttpRequestException { StatusCode: { } status } => status is HttpStatusCode.PaymentRequired
             or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound
-            or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway
+            or HttpStatusCode.RequestTimeout or HttpStatusCode.MisdirectedRequest or HttpStatusCode.TooManyRequests
+            or HttpStatusCode.BadGateway
             or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout,
         OperationCanceledException { InnerException: TimeoutException } => true, // the HttpClient timeout
         _ => false,
@@ -331,6 +335,9 @@ public sealed partial class ImapInboundPoller : BackgroundService
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "IMAP message waits for the Api, retried on the next poll: tenant={TenantId} uid={Uid}")]
     private partial void LogApiUnavailable(string tenantId, uint uid, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "IMAP message waits, the Api answered 421 because service routes answer only on its internal port (5001 by default): set CsatCapture:ApiBaseAddress (CsatCapture__ApiBaseAddress) to that port, http://platform-api:5001 in Compose, and the reply is recorded on the next poll while its token is valid: tenant={TenantId} uid={Uid}")]
+    private partial void LogCaptureAddressOnPublicPort(string tenantId, uint uid, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "IMAP message passed after {Attempts} failed attempts, its reply is not recorded: tenant={TenantId} uid={Uid}")]
     private partial void LogMessageGivenUp(string tenantId, uint uid, int attempts, Exception exception);

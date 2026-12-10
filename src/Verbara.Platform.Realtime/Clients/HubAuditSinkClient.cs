@@ -57,6 +57,13 @@ public sealed class HubAuditSinkClient : IHubAuditSink
                 wire,
                 RealtimeContractsJsonContext.Default.HubAuditEntry,
                 cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode == System.Net.HttpStatusCode.MisdirectedRequest)
+            {
+                MisdirectedServiceCallLog.PublicPortAddressed(
+                    _logger, "api/v1/internal/hub-audit", client.BaseAddress?.ToString() ?? "(unset)");
+                return;
+            }
+
             response.EnsureSuccessStatusCode();
         }
         catch (Exception ex)
