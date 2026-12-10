@@ -623,7 +623,8 @@ jobs:
         working-directory: src/Verbara.Platform.Api/bin/Release/net10.0/linux-x64/publish
         env:
           ASPNETCORE_ENVIRONMENT: Production
-          ASPNETCORE_URLS: http://127.0.0.1:8099
+          # The internal port too: Production refuses to start without it (service-routes-listen-inside).
+          ASPNETCORE_URLS: http://127.0.0.1:8099;http://127.0.0.1:5001
           ConnectionStrings__Postgres: "Host=127.0.0.1;Port=5432;Database=platform_ci;Username=platform_ci;Password=platform_ci"
           CORS_ORIGINS: http://localhost
           Asterisk__Ami__Hostname: ""
@@ -713,9 +714,18 @@ jobs:
       - name: Helm chart reads the service key from a Secret
         run: python3 scripts/check-helm-service-key.py
       # Realtime's service client (Services__PlatformApi__BaseUrl) and the mail service's CSAT reply forwarder
-      # (CsatCapture__ApiBaseAddress) call the Api's service routes, which answer only on the internal network: in
+      # (CsatCapture__ApiBaseAddress) call the Api's service routes, which answer only on the Api's internal port: in
       # every compose file, tracked .env* file (commented lines included) and Helm render (`helm template`, with each
-      # values*.yaml), they name http://platform-api:5000 or the chart's platform-api Service, never a front door or
-      # a public address. Realtime's fallback in its Program.cs too. Found by scanning, not by a list.
+      # values*.yaml), they name http://platform-api:5001 or the chart's single-label
+      # http://platform-api-internal:<api.internalPort>, never a front door, a public address or a dotted host.
+      # Realtime's fallback in its Program.cs too. Every compose Api service (found by its image or a build of the
+      # Api's Dockerfile, whatever its name) binds the internal port in ASPNETCORE_URLS. Found by scanning, not by a list.
       - name: Service callers use the inside address
         run: python3 scripts/check-service-caller-routing.py
+      # Nothing shipped publishes or routes the Api's internal port: no service of any tracked compose file publishes
+      # it, the chart carries it only on the ClusterIP Service platform-api-internal (no route, no other Service
+      # resolving a targetPort to it, Realtime's pods labelled as service callers), and NetworkPolicy rule 13c
+      # (allow-api-internal) admits it only from labelled same-namespace pods. Renders the chart with each
+      # values*.yaml; needs PyYAML and helm.
+      - name: The Api's internal port stays inside
+        run: python3 scripts/check-internal-port-exposure.py

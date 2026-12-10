@@ -107,6 +107,9 @@ services:
       # Agent Assist: each replica tells Asterisk its own address for snoop audio (route to the ARI host).
       AgentAssist__AudioSocket__AdvertisedHost: auto
       ASPNETCORE_ENVIRONMENT: Production
+      # 5000 serves the public routes; 5001 is the internal port, the only one the service routes answer on.
+      # Explicit, so an Api image built before that rule listens on 5001 too.
+      ASPNETCORE_URLS: http://+:5000;http://+:5001
       DOTNET_HOSTBUILDER__RELOADCONFIGONCHANGE: "false"
       HostOptions__BackgroundServiceExceptionBehavior: Ignore
       # Pro v2.5.0-pro: Licensing__EnforcementMode is GONE (ADR-0012). License
@@ -172,7 +175,7 @@ services:
       ConnectionStrings__Redis: redis:6379
       ConnectionStrings__IdentityRedis: redis:6379
       Services__ServiceKey: ${SERVICE_KEY:?run demo-reset.sh or set SERVICE_KEY (openssl rand -hex 32)}
-      Services__PlatformApi__BaseUrl: http://platform-api:5000
+      Services__PlatformApi__BaseUrl: http://platform-api:5001
       Asterisk__ClusterNodeId: realtime-demo
     depends_on:
       connection-settings:

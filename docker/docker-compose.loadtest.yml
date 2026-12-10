@@ -49,6 +49,9 @@ services:
       ConnectionStrings__Postgres: "Host=postgres;Database=verbara_loadtest;Username=loadtest;Password=loadtest"
       ConnectionStrings__Redis: "redis:6379"
       Loadtest__SeedTenant: "true"
+      # 8080 serves the public routes (the port mapping and health check below); 5001 is the internal port, the
+      # only one the service routes answer on. The Api refuses to start in Production without it.
+      ASPNETCORE_URLS: "http://+:8080;http://+:5001"
       # The Api runs in Production and refuses to start without a service key. scripts/load-test.sh generates one
       # when SERVICE_KEY is unset; to run the stack by hand, set it (openssl rand -hex 32).
       Services__ServiceKey: ${SERVICE_KEY:?SERVICE_KEY is required - run scripts/load-test.sh or set it (openssl rand -hex 32)}
