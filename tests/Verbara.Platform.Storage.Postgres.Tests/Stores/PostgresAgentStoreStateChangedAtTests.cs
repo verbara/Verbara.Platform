@@ -167,16 +167,15 @@ public sealed class PostgresAgentStoreStateChangedAtTests : IClassFixture<Pinned
         var keyset = await _sut.ListPageAfterAsync(_tenant, null, 10, CancellationToken.None);
         var byIds = await _sut.GetByIdsAsync(_tenant, [agent.AgentId], CancellationToken.None);
         var byUser = await _sut.GetByUserIdAsync(_tenant, agent.UserId, CancellationToken.None);
-        Agent? streamed = null;
+        var streamed = new List<Agent>();
         await foreach (var offline in _sut.StreamOfflineAgentsAsync(CancellationToken.None))
             if (offline.TenantId == _tenant && offline.AgentId == agent.AgentId)
-                streamed = offline;
+                streamed.Add(offline);
 
         listed.Items.Should().ContainSingle().Which.StateChangedAt.Should().Be(CreatedAt);
         keyset.Should().ContainSingle().Which.StateChangedAt.Should().Be(CreatedAt);
         byIds.Should().ContainSingle().Which.StateChangedAt.Should().Be(CreatedAt);
         byUser!.StateChangedAt.Should().Be(CreatedAt);
-        streamed.Should().NotBeNull();
-        streamed!.StateChangedAt.Should().Be(CreatedAt);
+        streamed.Should().ContainSingle().Which.StateChangedAt.Should().Be(CreatedAt);
     }
 }

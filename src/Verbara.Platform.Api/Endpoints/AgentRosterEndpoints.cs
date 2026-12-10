@@ -65,17 +65,32 @@ internal static class AgentRosterEndpoints
         var items = listed
             .OrderBy(agent => agent.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(agent => agent.AgentId.Value, StringComparer.Ordinal)
-            .Select(agent => new AgentRosterItemDto(
-                agent.AgentId.Value,
-                agent.DisplayName,
-                agent.State,
-                agent.StateChangedAt,
-                agent.TeamId?.Value,
-                agent.TeamId is { } teamId && teamNames.TryGetValue(teamId, out var name) ? name : null,
-                AgentStateMachine.IsRoutable(agent.State) && active.Contains(agent.UserId)))
+            .Select(agent => ToItem(agent, teamNames, active))
             .ToList();
 
         return TypedResults.Ok(NameListPaging.Page(items, page, pageSize));
+    }
+
+    /// <summary>The roster item of <paramref name="agent"/>; a team id with no team of the tenant has no name.</summary>
+    private static AgentRosterItemDto ToItem(
+        Agent agent, Dictionary<EntityId, string> teamNames, IReadOnlySet<EntityId> active)
+    {
+        string? teamId = null;
+        string? teamName = null;
+        if (agent.TeamId is { } team)
+        {
+            teamId = team.Value;
+            teamName = teamNames.GetValueOrDefault(team);
+        }
+
+        return new AgentRosterItemDto(
+            agent.AgentId.Value,
+            agent.DisplayName,
+            agent.State,
+            agent.StateChangedAt,
+            teamId,
+            teamName,
+            AgentStateMachine.IsRoutable(agent.State) && active.Contains(agent.UserId));
     }
 
     /// <summary>Every team of <paramref name="tenantId"/>, by id, walked to the last page.</summary>
