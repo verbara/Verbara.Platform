@@ -29,7 +29,7 @@ internal sealed class PostgresTeamStore : ITeamStore
             p => p.Add(new NpgsqlParameter("TenantId", tenantId.Value)), ct) ?? 0L);
         var rows = await _dataSource.QueryListAsync(
             "SELECT team_id, tenant_id, name, supervisor_id, created_at, updated_at, created_by, updated_by " +
-            "FROM teams WHERE tenant_id = @TenantId ORDER BY name LIMIT @Limit OFFSET @Offset",
+            "FROM teams WHERE tenant_id = @TenantId ORDER BY name, team_id LIMIT @Limit OFFSET @Offset",
             p => { p.Add(new NpgsqlParameter("TenantId", tenantId.Value)); p.Add(new NpgsqlParameter("Limit", query.PageSize)); p.Add(new NpgsqlParameter("Offset", query.Offset)); },
             TeamRow.Map, ct);
         var items = rows.Select(r => r.ToTeam()).ToList();

@@ -689,7 +689,8 @@
         "VoiceEndpoints.cs",
         "WebChatEndpoints.cs",
         "TypificationEndpoints.cs (runtime /typify part)",
-        "SupervisorListenEndpoints.cs"
+        "SupervisorListenEndpoints.cs",
+        "AgentRosterEndpoints.cs"
       ],
       "schemas": {
         "ActiveSessionDto": [
@@ -753,6 +754,15 @@
           "activeWorkCount",
           "createdAt",
           "updatedAt"
+        ],
+        "AgentRosterItemDto": [
+          "id",
+          "displayName",
+          "state",
+          "stateChangedAt",
+          "teamId",
+          "teamName",
+          "canAcceptWork"
         ],
         "AgentSkillDto": [
           "agentId",
@@ -929,6 +939,15 @@
           "newOwner",
           "newState",
           "failureReason"
+        ],
+        "PagedResultOfAgentRosterItemDto": [
+          "items",
+          "totalCount",
+          "page",
+          "pageSize",
+          "totalPages",
+          "hasNextPage",
+          "hasPreviousPage"
         ],
         "PagedResultOfCase": [
           "items",

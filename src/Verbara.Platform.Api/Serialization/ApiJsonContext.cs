@@ -221,6 +221,9 @@ namespace Verbara.Platform.Api.Serialization;
 [JsonSerializable(typeof(PagedResult<TransferTargetQueueDto>))]
 [JsonSerializable(typeof(TransferTargetAgentDto))]
 [JsonSerializable(typeof(PagedResult<TransferTargetAgentDto>))]
+// supervisors-read-the-agent-roster (design D2): the monitoring roster.
+[JsonSerializable(typeof(AgentRosterItemDto))]
+[JsonSerializable(typeof(PagedResult<AgentRosterItemDto>))]
 [JsonSerializable(typeof(DashboardDto))]
 [JsonSerializable(typeof(DashboardKpisDto))]
 [JsonSerializable(typeof(TrendPointDto))]

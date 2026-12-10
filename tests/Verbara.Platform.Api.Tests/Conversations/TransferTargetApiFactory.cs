@@ -13,7 +13,7 @@ namespace Verbara.Platform.Api.Tests.Conversations;
 /// each call and still answers from the real users, and helpers that seed queues and agents with the names, ids and
 /// states a test asserts on. A picker counts the whole tenant, so a test starts from <see cref="ClearTargets"/>.
 /// </summary>
-public sealed class TransferTargetApiFactory : ConversationOwnershipApiFactory
+public class TransferTargetApiFactory : ConversationOwnershipApiFactory
 {
     private readonly ConcurrentQueue<IReadOnlyCollection<EntityId>> _lookups = new();
 

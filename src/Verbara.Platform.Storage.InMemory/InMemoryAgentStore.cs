@@ -8,6 +8,15 @@ internal sealed class InMemoryAgentStore : IAgentStore
 {
     private readonly ConcurrentDictionary<(TenantId, EntityId), Agent> _items = new();
 
+    // supervisors-read-the-agent-roster (design D3): the state each agent was last saved with and its stamp. The store
+    // keeps the caller's instance, so it cannot read a previous state off the entity it is handed.
+    private readonly Dictionary<(TenantId, EntityId), (AgentState State, DateTimeOffset? ChangedAt)> _savedStates = [];
+    private readonly TimeProvider _time;
+
+    public InMemoryAgentStore() : this(TimeProvider.System) { }
+
+    public InMemoryAgentStore(TimeProvider time) => _time = time ?? throw new ArgumentNullException(nameof(time));
+
     // Serialises the uniqueness check with the write, as the unique index does in Postgres.
     private readonly Lock _writeLock = new();
 
@@ -84,7 +93,15 @@ internal sealed class InMemoryAgentStore : IAgentStore
             if (_items.Values.Any(a => a.TenantId == agent.TenantId && a.UserId == agent.UserId && a.AgentId != agent.AgentId))
                 return Task.FromException(new EntityAlreadyExistsException("agent", "user_id"));
 
-            _items[(agent.TenantId, agent.AgentId)] = agent;
+            // Store-owned stamp, as the Postgres store's INSERT and UPDATE write it: a first save carries the creation
+            // time, a save that changes the stored state the write time, and any other save keeps the stored stamp
+            // whatever the caller set.
+            var key = (agent.TenantId, agent.AgentId);
+            agent.StateChangedAt = _savedStates.TryGetValue(key, out var saved)
+                ? saved.State != agent.State ? _time.GetUtcNow() : saved.ChangedAt
+                : agent.CreatedAt;
+            _savedStates[key] = (agent.State, agent.StateChangedAt);
+            _items[key] = agent;
         }
         return Task.CompletedTask;
     }
@@ -92,7 +109,10 @@ internal sealed class InMemoryAgentStore : IAgentStore
     public Task DeleteAsync(TenantId tenantId, EntityId agentId, CancellationToken ct)
     {
         lock (_writeLock)
+        {
             _items.TryRemove((tenantId, agentId), out _);
+            _savedStates.Remove((tenantId, agentId));
+        }
         return Task.CompletedTask;
     }
 

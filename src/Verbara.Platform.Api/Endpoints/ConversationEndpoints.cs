@@ -99,6 +99,9 @@ internal static class ConversationEndpoints
 
         transferTargets.MapGet("/queues", ListTransferTargetQueues);
         transferTargets.MapGet("/agents", ListTransferTargetAgents);
+
+        // supervisors-read-the-agent-roster (design D1): the monitoring roster, its own group and gate.
+        app.MapAgentRosterEndpoints();
     }
 
     private static async Task<Ok<PagedResult<TransferTargetQueueDto>>> ListTransferTargetQueues(
@@ -111,13 +114,13 @@ internal static class ConversationEndpoints
     {
         // The store filters on neither active nor name, so the whole set is read and paged here (design C5).
         var matching = (await queues.ListAllAsync(GetTenantId(context), ct))
-            .Where(queue => queue.IsActive && MatchesTransferTargetSearch(queue.Name, search))
+            .Where(queue => queue.IsActive && NameListPaging.MatchesSearch(queue.Name, search))
             .OrderBy(queue => queue.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(queue => queue.QueueId.Value, StringComparer.Ordinal)
             .Select(queue => new TransferTargetQueueDto(queue.QueueId.Value, queue.Name))
             .ToList();
 
-        return TypedResults.Ok(TransferTargetPage(matching, page, pageSize));
+        return TypedResults.Ok(NameListPaging.Page(matching, page, pageSize));
     }
 
     private static async Task<Ok<PagedResult<TransferTargetAgentDto>>> ListTransferTargetAgents(
@@ -132,7 +135,7 @@ internal static class ConversationEndpoints
         var tenantId = GetTenantId(context);
         var self = (await ConversationActor.ResolveAsync(context, tenantId, agents, ct)).Agent?.AgentId;
         var candidates = (await agents.ListAllAsync(tenantId, ct))
-            .Where(agent => agent.AgentId != self && MatchesTransferTargetSearch(agent.DisplayName, search))
+            .Where(agent => agent.AgentId != self && NameListPaging.MatchesSearch(agent.DisplayName, search))
             .ToList();
 
         // One lookup for the whole set, and the rule a transfer applies to its target, so a listed agent is one the
@@ -144,22 +147,7 @@ internal static class ConversationEndpoints
             .Select(agent => new TransferTargetAgentDto(agent.AgentId.Value, agent.DisplayName, agent.State, agent.CanAcceptWork))
             .ToList();
 
-        return TypedResults.Ok(TransferTargetPage(matching, page, pageSize));
-    }
-
-    private static bool MatchesTransferTargetSearch(string name, string? search) =>
-        search is null || name.Contains(search, StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>Clamps the paging, never refuses it, and cuts the page out of the sorted set.</summary>
-    private static PagedResult<T> TransferTargetPage<T>(List<T> matching, int page, int pageSize)
-    {
-        var clampedPage = Math.Max(page, 1);
-        var clampedSize = Math.Clamp(pageSize, 1, 200);
-
-        // In long: a page near int.MaxValue would wrap to a negative skip, which answers the first page.
-        var skip = (clampedPage - 1L) * clampedSize;
-        IReadOnlyList<T> items = skip >= matching.Count ? [] : matching.Skip((int)skip).Take(clampedSize).ToList();
-        return new PagedResult<T>(items, matching.Count, clampedPage, clampedSize);
+        return TypedResults.Ok(NameListPaging.Page(matching, page, pageSize));
     }
 
     /// <summary>
