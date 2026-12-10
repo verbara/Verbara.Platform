@@ -34,8 +34,45 @@ kubectl -n <namespace> create secret generic platform-service-key \
 
 `api.serviceKeySecret.name` and `api.serviceKeySecret.key` name it. The
 former `api.serviceKey` value is no longer read, and a render that still
-sets it fails. On Helm the service routes stay reachable through the api
-and console hostnames, and the service key is what protects them.
+sets it fails.
+
+## Service routes: inside the cluster only
+
+The Api serves its service routes (`/api/<version>/internal/...` and the
+CSAT reply captures) only on its internal port, `api.internalPort` (5001 by
+default, `Services__InternalPort`); on `api.port` they answer 421. The chart
+puts that port on its own ClusterIP Service, `platform-api-internal`, which
+no HTTPRoute references, so neither the api nor the console hostname reaches
+the service routes. The render fails when `api.internalPort` equals
+`api.port`. This applies from the Api release that ships the internal port;
+until the chart's `api.image` pin moves to that release, the pinned Api
+still serves the service routes on `api.port` as well.
+
+Realtime calls `http://platform-api-internal:<api.internalPort>` and its
+pods carry the label `verbara.io/service-caller: "true"`. When you upgrade,
+apply rule 13c (`allow-api-internal`) from
+`infra/k8s/manifests/network-policies.yaml` together with the chart: it
+admits the internal port only from pods in the Api's namespace with that
+label, and the namespace's default-deny drops every other source.
+
+Never route, publish or expose `platform-api-internal` or the internal
+port; `scripts/check-internal-port-exposure.py` fails CI on a chart that
+does.
+
+### The mail service
+
+The mail service forwards CSAT email replies to the Api's service routes
+(`CsatCapture__ApiBaseAddress`). Run it in the Api's namespace with the
+label `verbara.io/service-caller: "true"` and the address
+`http://platform-api-internal:<api.internalPort>`. A mail service that runs
+outside the cluster needs `platform-api-internal` exposed by you, limited
+to that host by source address (a LoadBalancer with
+`loadBalancerSourceRanges`, or a NetworkPolicy rule with an `ipBlock`), and
+that exposure is yours to keep. Its address is then an IP literal or a
+single-label name, never a dotted name: the Api reads a tenant from the
+first label of a dotted host name before `X-Tenant-Id`, so a dotted address
+such as `platform-api-internal.<namespace>.svc.cluster.local` files every
+rating under the wrong tenant.
 
 ## CSAT email reply secret
 

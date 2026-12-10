@@ -94,6 +94,9 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.api.port }}
+            # Service routes (Services__InternalPort), behind the ClusterIP Service platform-api-internal only.
+            - name: internal
+              containerPort: {{ .Values.api.internalPort }}
             # Agent Assist snoop audio (design: one replica's own address per snoop, no Service). A port
             # name is at most 15 characters.
             - name: aa-audio
@@ -122,8 +125,11 @@ spec:
             - name: IMAGE_DIGEST
               value: {{ .Values.api.image.digest | quote }}
             {{- end }}
+            # The public port and the internal port; service routes answer only on the latter (Services__InternalPort).
             - name: ASPNETCORE_URLS
-              value: "http://+:{{ .Values.api.port }}"
+              value: "http://+:{{ .Values.api.port }};http://+:{{ .Values.api.internalPort }}"
+            - name: Services__InternalPort
+              value: {{ .Values.api.internalPort | quote }}
             # Npgsql reads the password from PGPASSWORD when the connection string has none;
             # expanded into Password=, a ; quote or space in it would break the string.
             - name: PGPASSWORD

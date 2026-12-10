@@ -33,6 +33,11 @@ api:
     digest: "sha256:5ab8d39704fa1ab72defc2d8b3c6898a706a1268642f267eeebe2a9712981304"
   replicas: 2
   port: 5000
+  # The port the Api serves its service routes on (Services__InternalPort), reached only through the ClusterIP
+  # Service platform-api-internal, which no HTTPRoute references. Realtime calls it there; NetworkPolicy rule 13c
+  # admits it only from same-namespace pods labelled verbara.io/service-caller: "true". Must differ from api.port
+  # (the render fails otherwise).
+  internalPort: 5001
   resources:
     requests:
       cpu: 500m
