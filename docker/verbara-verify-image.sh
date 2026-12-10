@@ -21,8 +21,12 @@
 # Exits non-zero on any verification failure. Stdout reports the resolved
 # manifest-list digest so the operator can pin it (`image: ...@sha256:` and
 # IMAGE_DIGEST) and cross-check it against the release notes or the release
-# ledger verbara-website/data/authorized-digests.json (see docs/operations/
-# 2026-05-10-update-authorized-digests-after-release.md).
+# ledger verbara-website/data/authorized-digests.json (public copy:
+# https://raw.githubusercontent.com/verbara/verbara-website/main/data/authorized-digests.json;
+# see docs/operations/2026-05-10-update-authorized-digests-after-release.md).
+#
+# Also works for the Web console, whose releases have their own version line:
+#   ./verbara-verify-image.sh ghcr.io/verbara/platform/web:v3.33.0-web
 
 set -e
 
@@ -61,14 +65,15 @@ IMAGE_AT_DIGEST="${IMAGE_NO_TAG}@${DIGEST}"
 
 echo "Verifying signature for ${IMAGE_AT_DIGEST} ..."
 
-# Verify against the public key published at verbara.io/.well-known/cosign.pub.
+# Verify against the public key published at https://verbara.io/keys/cosign.pub
+# (the same key as docker/cosign.pub in this repository).
 # The Verbara release workflow signs with --tlog-upload=false, so we MUST pass
 # --insecure-ignore-tlog here (the signature is offline-verifiable; this flag
 # does NOT mean "trust anything" — it means "do not require a Sigstore
 # transparency-log entry"). The signature itself is verified against the
 # Verbara cosign public key, which is the actual root of trust.
 cosign verify \
-  --key https://verbara.io/.well-known/cosign.pub \
+  --key https://verbara.io/keys/cosign.pub \
   --insecure-ignore-tlog \
   "$IMAGE_AT_DIGEST"
 
@@ -77,5 +82,6 @@ echo "Signature valid. Safe to deploy."
 echo "Manifest-list digest: ${DIGEST}"
 echo ""
 echo "Cross-check: this digest should match the one in the release notes"
-echo "(or in https://verbara.io/data/authorized-digests.json). Pin it in your"
-echo "compose file as image: ...@${DIGEST} and as IMAGE_DIGEST."
+echo "(api and realtime: also in https://raw.githubusercontent.com/verbara/verbara-website/main/data/authorized-digests.json"
+echo "). Pin it in your compose file as image: ...@${DIGEST} (and, for the api,"
+echo "as IMAGE_DIGEST)."

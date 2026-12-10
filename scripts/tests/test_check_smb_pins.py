@@ -92,7 +92,7 @@ class _Fixture(unittest.TestCase):
         return p
 
     def run_guard(self, compose=None, template=None, changelog=None, follower=None, platform_changelog=None,
-                  helm_values=None, extra=()):
+                  helm_values=None, shell_follower=None, extra=()):
         args = [sys.executable, _SCRIPT,
                 "--compose", self._write("compose.yml", compose if compose is not None else _compose()),
                 "--template", self._write("env.example", template if template is not None else _template()),
@@ -105,6 +105,8 @@ class _Fixture(unittest.TestCase):
             args += ["--web-changelog", self._write("CHANGELOG.md", changelog)]
         if follower is not None:
             args += ["--web-follower", self._write("follower.yml", follower)]
+        if shell_follower is not None:
+            args += ["--shell-follower", self._write("quickstart.sh", shell_follower)]
         return subprocess.run(args, capture_output=True, text=True, check=False)
 
 
@@ -385,6 +387,72 @@ class HelmWebFollowerTests(_Fixture):
         r = subprocess.run([sys.executable, _SCRIPT], capture_output=True, text=True, check=False)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("values.yaml", r.stdout)
+
+
+def _quickstart(assignment=f'WEB_VERSION_DEFAULT="{_WEB}"', use='WEB_VERSION="${2:-$WEB_VERSION_DEFAULT}"'):
+    return f"""#!/bin/sh
+# The Web console release this script pairs with the Platform version.
+# WEB_VERSION_DEFAULT="v0.0.1-web" in a comment is not an assignment.
+{assignment}
+VERSION="${{1:-}}"
+{use}
+echo "web ${{WEB_VERSION}}"
+"""
+
+
+class ShellWebFollowerTests(_Fixture):
+    """docker/verbara-quickstart.sh pairs a Platform version with a Web release through its WEB_VERSION_DEFAULT shell
+    constant; that constant follows the reference stack's Web pin like the compose and chart followers (1.7 of
+    service-routes-stay-inside-follow-ups: it built web:<Platform version>, a tag that does not exist)."""
+
+    def test_main_ShouldExitZero_WhenTheShellConstantEqualsTheTemplate(self):
+        r = self.run_guard(shell_follower=_quickstart())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("quickstart.sh (WEB_VERSION_DEFAULT)", r.stdout)
+
+    def test_main_ShouldExitZero_WhenTheConstantIsUnquotedOrSingleQuoted(self):
+        for assignment in (f"WEB_VERSION_DEFAULT={_WEB}", f"WEB_VERSION_DEFAULT='{_WEB}'  # pin"):
+            with self.subTest(assignment=assignment):
+                r = self.run_guard(shell_follower=_quickstart(assignment=assignment))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_main_ShouldFailNamingBothValues_WhenTheShellConstantDiffers(self):
+        r = self.run_guard(shell_follower=_quickstart(assignment='WEB_VERSION_DEFAULT="v3.20.0-web"'))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        out = r.stdout + r.stderr
+        self.assertIn("v3.20.0-web", out)
+        self.assertIn(_WEB, out)
+
+    def test_main_ShouldFail_WhenTheScriptHasNoConstant(self):
+        r = self.run_guard(shell_follower=_quickstart(assignment="", use='WEB_VERSION="${2:-v3.27.1-web}"'))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("WEB_VERSION_DEFAULT", r.stdout + r.stderr)
+
+    def test_main_ShouldFail_WhenTheConstantIsAssignedTwice(self):
+        twice = f'WEB_VERSION_DEFAULT="{_WEB}"\nWEB_VERSION_DEFAULT="v3.20.0-web"'
+        r = self.run_guard(shell_follower=_quickstart(assignment=twice))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("more than once", r.stdout + r.stderr)
+
+    def test_main_ShouldFail_WhenTheConstantIsAssignedFromAnotherVariable(self):
+        r = self.run_guard(shell_follower=_quickstart(assignment='WEB_VERSION_DEFAULT="${PLATFORM_VERSION}"'))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("WEB_VERSION_DEFAULT", r.stdout + r.stderr)
+
+    def test_main_ShouldFail_WhenNothingReadsTheConstant(self):
+        r = self.run_guard(shell_follower=_quickstart(use='WEB_VERSION="${2:-$VERSION}"'))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("never read", r.stdout + r.stderr)
+
+    def test_main_ShouldFail_WhenOnlyACommentReadsTheConstant(self):
+        r = self.run_guard(shell_follower=_quickstart(use='# WEB_VERSION="${2:-$WEB_VERSION_DEFAULT}"'))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("never read", r.stdout + r.stderr)
+
+    def test_main_ShouldCheckTheQuickstart_WhenRunWithTheDefaults(self):
+        r = subprocess.run([sys.executable, _SCRIPT], capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("verbara-quickstart.sh (WEB_VERSION_DEFAULT)", r.stdout)
 
 
 if __name__ == "__main__":

@@ -41,8 +41,9 @@
 # Requirements: docker (with compose plugin), curl, python3 (stdlib json
 # only — no extra deps, mirrors demo-reset.sh's existing use of python3).
 # `gh` is used only to resolve the latest release when neither --tag nor
-# --local is given (falls back to the public authorized-digests.json if
-# `gh` is unavailable/unauthenticated).
+# --local is given (falls back to the release ledger, the public GitHub copy
+# of verbara-website's data/authorized-digests.json, if `gh` is
+# unavailable/unauthenticated).
 #
 # Exit codes:
 #   0  smoke journey passed
@@ -142,10 +143,22 @@ else
       TAG="$(gh api repos/verbara/Verbara.Platform/releases/latest --jq '.tag_name' 2>/dev/null || true)"
     fi
     if [ -z "$TAG" ]; then
-      log "gh unavailable/unauthenticated; falling back to authorized-digests.json."
-      LATEST_JSON="$(curl -fsS https://verbara.io/data/authorized-digests.json 2>/dev/null || true)"
-      if [ -n "$LATEST_JSON" ]; then
-        TAG="$(printf '%s' "$LATEST_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['current'][-1].get('tag',''))" 2>/dev/null || true)"
+      LEDGER_URL="https://raw.githubusercontent.com/verbara/verbara-website/main/data/authorized-digests.json"
+      log "gh unavailable/unauthenticated; falling back to the release ledger ${LEDGER_URL}."
+      if LATEST_JSON="$(curl -fsS "$LEDGER_URL")"; then
+        # The ledger holds one entry per image per version and no tag field: the newest
+        # Platform version among the api entries, compared as numbers.
+        TAG="$(printf '%s' "$LATEST_JSON" | python3 -c "
+import sys, json, re
+versions = []
+for e in json.load(sys.stdin).get('current', []):
+    m = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', e.get('platform_version', ''))
+    if m and e.get('image_ref', '').startswith('ghcr.io/verbara/platform/api:'):
+        versions.append((tuple(int(g) for g in m.groups()), m.group(0)))
+print(max(versions)[1] if versions else '')
+" || true)"
+      else
+        log "could not fetch the release ledger from ${LEDGER_URL}."
       fi
     fi
     if [ -z "$TAG" ]; then
@@ -186,12 +199,10 @@ print(m.group(1) if m else '')
   # via verbara-verify-image.sh itself: that script (a) only accepts a
   # `repo:tag` ref and re-derives the digest itself (ours is already
   # digest-form — passing it through mangles the ref into `repo@tag@digest`),
-  # and (b) fetches its key from https://verbara.io/.well-known/cosign.pub,
-  # which 404s as of this writing (unrelated pre-existing site gap, out of
-  # scope here — see manifest deviation). We verify directly against the
-  # repo-committed docker/cosign.pub instead, which is byte-identical to
-  # .github/cosign.pub (CI digest-reconciliation enforces that parity) and
-  # is the same key material verbara-verify-image.sh is trying to use.
+  # and (b) fetches its key over the network (https://verbara.io/keys/cosign.pub).
+  # We verify directly against the repo-committed docker/cosign.pub instead,
+  # which is byte-identical to .github/cosign.pub (CI digest-reconciliation
+  # enforces that parity) and is the same key material that URL serves.
   if command -v cosign >/dev/null 2>&1; then
     log "Verifying cosign signature (Layer B) before pulling..."
     if ! cosign verify --key "$SCRIPT_DIR/cosign.pub" --insecure-ignore-tlog "$PLATFORM_API_IMAGE" >/dev/null 2>&1; then

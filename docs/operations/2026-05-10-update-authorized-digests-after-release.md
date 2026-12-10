@@ -6,7 +6,10 @@
 - [Pro v2.3.x execution plan §3.4](../../../Verbara.Sdk.Pro/docs/plans/completed/2026-05-09-pro-v23x-image-binding-execution.md)
 - [ADR-0011 Image-digest binding in license keys](../../../Verbara.Sdk.Pro/docs/decisions/0011-image-digest-binding-in-license-keys.md)
 - [Verbara.Platform `.github/workflows/release.yml`](../../.github/workflows/release.yml)
-- [Verbara website registry: `data/authorized-digests.json`](https://github.com/verbara/verbara-website) (private)
+- [Verbara website registry: `data/authorized-digests.json`](https://github.com/verbara/verbara-website/blob/main/data/authorized-digests.json)
+  (public repository; read raw at
+  `https://raw.githubusercontent.com/verbara/verbara-website/main/data/authorized-digests.json`, the copy
+  `docker/verbara-quickstart.sh` reads. The site bundles the file into its Worker and does not serve it as a page.)
 
 > **Status 2026-10-29 — the ledger is no longer embedded in licences.** Since
 > 2026-10-03 no licence carries `AuthorizedImageDigests`: the free Developer
@@ -191,7 +194,7 @@ for img in api realtime; do
 
   # Verify signature (out-of-band)
   cosign verify \
-    --key https://verbara.io/.well-known/cosign.pub \
+    --key https://verbara.io/keys/cosign.pub \
     --insecure-ignore-tlog \
     "ghcr.io/verbara/platform/${img}:vX.Y.Z"
 done
