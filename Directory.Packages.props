@@ -153,6 +153,11 @@
          Testcontainers' host-port forwarding, which no suite here uses. Advisory drift — published
          2026-08-12, after the last green main run (90eecc7e); every .NET repo went red on it. -->
     <PackageVersion Include="SSH.NET" Version="2026.0.0" />
+    <!-- Transitive-pin override (CentralPackageTransitivePinningEnabled=true): Microsoft.Bcl.Cryptography
+         10.0.2 comes in transitively and NuGet audit (NU1903, high) flags every release up to 10.0.15 since
+         2026-12-10, after the last green main run (8e4b0155), which turns every restore into an error.
+         10.0.16 is the first fixed .NET 10 release. Drift like the crypto pins above. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>
