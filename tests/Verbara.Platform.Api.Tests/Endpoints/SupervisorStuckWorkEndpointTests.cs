@@ -266,6 +266,51 @@ public sealed class SupervisorStuckWorkEndpointTests : IClassFixture<Authenticat
         updated.Owner.OwnerId.Should().Be(targetAgentId);
     }
 
+    // supervisors-read-the-agent-roster, spec delta conversation-transfer-targets "A listed agent is a valid reassign
+    // target" (audit round 2, F2): the id the reassign menu offers comes from the transfer-target list, and the
+    // supervisor reassign takes it. The control below proves the assertion can fail: an agent the list leaves out is
+    // refused with target-agent-not-found and the owner does not move.
+
+    [Fact]
+    public async Task ReassignConversation_ShouldTransferToTheListedAgent_WhenTheTargetIdIsReadFromTheTransferTargetList()
+    {
+        var name = $"Listed {Guid.NewGuid():N}";
+        var offlineAgent = await SeedAgentAsync(AgentState.Offline, "Owner Listed");
+        var conv = await SeedConversationAsync(offlineAgent.AgentId, ConversationState.Active);
+        var target = await SeedAgentAsync(AgentState.Available, name);
+
+        var listed = (await ListTransferTargetAgentIdsAsync(name)).Should().ContainSingle().Subject;
+        var response = await _client.PostAsJsonAsync(
+            $"/api/v1/supervisor/conversations/{conv.ConversationId.Value}/reassign",
+            new { targetAgentId = listed });
+
+        listed.Should().Be(target.AgentId.Value).And.NotBe(target.UserId.Value);
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent, await response.Content.ReadAsStringAsync());
+        var updated = await GetConversationAsync(conv.ConversationId);
+        updated.Owner!.Kind.Should().Be(ConversationOwnerKind.Agent);
+        updated.Owner.OwnerId.Should().Be(target.AgentId);
+    }
+
+    [Fact]
+    public async Task ReassignConversation_ShouldAnswerTargetAgentNotFound_WhenTheTargetIsAnAgentTheTransferTargetListLeavesOut()
+    {
+        var name = $"Unlisted {Guid.NewGuid():N}";
+        var offlineAgent = await SeedAgentAsync(AgentState.Offline, "Owner Unlisted");
+        var conv = await SeedConversationAsync(offlineAgent.AgentId, ConversationState.Active);
+        // An agent whose user does not exist: the list drops it, and the reassign applies the same rule.
+        var unlisted = await SeedAgentWithoutUserAsync(AgentState.Available, name);
+
+        var listed = await ListTransferTargetAgentIdsAsync(name);
+        var response = await _client.PostAsJsonAsync(
+            $"/api/v1/supervisor/conversations/{conv.ConversationId.Value}/reassign",
+            new { targetAgentId = unlisted.AgentId.Value });
+
+        listed.Should().BeEmpty();
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync()).Should().Contain("target-agent-not-found");
+        (await GetConversationAsync(conv.ConversationId)).Owner!.OwnerId.Should().Be(offlineAgent.AgentId);
+    }
+
     [Fact]
     public async Task ReassignConversation_ShouldClearFailoverMarkers_WhenReassigned()
     {
@@ -412,6 +457,34 @@ public sealed class SupervisorStuckWorkEndpointTests : IClassFixture<Authenticat
         };
         await store.SaveAsync(agent, CancellationToken.None);
         return agent;
+    }
+
+    private async Task<Agent> SeedAgentWithoutUserAsync(AgentState state, string displayName)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var agent = new Agent
+        {
+            AgentId = EntityId.New(),
+            TenantId = s_tenantId,
+            UserId = EntityId.New(),
+            DisplayName = displayName,
+            State = state,
+            CreatedAt = DateTimeOffset.UtcNow,
+        };
+        await scope.ServiceProvider.GetRequiredService<IAgentStore>().SaveAsync(agent, CancellationToken.None);
+        return agent;
+    }
+
+    /// <summary>The ids <c>GET /transfer-targets/agents</c> answers for <paramref name="search"/>, as the reassign menu
+    /// reads them.</summary>
+    private async Task<List<string>> ListTransferTargetAgentIdsAsync(string search)
+    {
+        var response = await _client.GetAsync($"/api/v1/transfer-targets/agents?search={Uri.EscapeDataString(search)}");
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return body.RootElement.GetProperty("items").EnumerateArray()
+            .Select(item => item.GetProperty("id").GetString()!)
+            .ToList();
     }
 
     private async Task<Conversation> SeedConversationAsync(

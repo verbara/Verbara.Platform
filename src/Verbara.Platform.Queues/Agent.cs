@@ -27,6 +27,13 @@ public sealed class Agent : ITenantScoped, IAuditable
     /// </summary>
     public DateTimeOffset? OfflineSince { get; set; }
 
+    /// <summary>
+    /// supervisors-read-the-agent-roster (design D3) — when the stored state last changed (UTC), or null when it has
+    /// not changed since this column was added. Store-owned: the agent store stamps it when a save changes the stored
+    /// state, and never writes the value a caller set.
+    /// </summary>
+    public DateTimeOffset? StateChangedAt { get; set; }
+
     public bool HasPendingPause => PendingState is not null;
 
     /// <summary>
