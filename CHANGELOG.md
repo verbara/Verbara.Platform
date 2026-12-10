@@ -75,6 +75,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Restore works again: `Microsoft.Bcl.Cryptography` is pinned to `10.0.16`.** NuGet audit (NU1903) started flagging
+  the transitive `10.0.2` on 2026-12-10, which turned every restore of `main` into an error. The pin follows the other
+  transitive crypto pins in `Directory.Packages.props`.
+
 - **The verified, load-test and root Docker stacks set the service key.** `docker/docker-compose.verified.yml`,
   `docker/docker-compose.loadtest.yml` and the root `docker-compose.yml` run the Api in Production, which refuses to
   start without a service key, and none of them set one. Each now reads `SERVICE_KEY` and Compose refuses to start
