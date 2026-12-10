@@ -32,6 +32,9 @@
          analyzers flag; nothing here is ever trimmed or published AOT. -->
     <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
     <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <!-- service-routes-listen-inside task 2.5 (ServiceRouteFenceCostBench): the Api.Tests reference brings
+         Microsoft.NET.Test.Sdk, whose generated entry point would clash with this console's own Program. -->
+    <GenerateProgramFile>false</GenerateProgramFile>
   </PropertyGroup>
 
   <!-- conversations-close-after-inactivity task 2.9: the claim-cost negative control (ClaimCostControlStore.cs).
@@ -65,6 +68,9 @@
     <!-- contact-history-opens-by-assignment task 3.6: T-1's InboundPublish (WebhookInboundProcessor) and T-2/T-3's
          delivery predicate and audience read live in the Api. -->
     <ProjectReference Include="..\..\src\Verbara.Platform.Api\Verbara.Platform.Api.csproj" />
+    <!-- service-routes-listen-inside task 2.5: ServiceRouteFenceCostBench runs the Api pipeline on the authenticated
+         TestServer host of the Api tests (AuthenticatedPlatformApiFactory). -->
+    <ProjectReference Include="..\Verbara.Platform.Api.Tests\Verbara.Platform.Api.Tests.csproj" />
   </ItemGroup>
 
 </Project>
