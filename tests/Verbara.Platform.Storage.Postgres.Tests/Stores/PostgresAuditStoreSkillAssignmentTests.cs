@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions.Execution;
 using Npgsql;
 using Verbara.Platform.Audit;
@@ -7,12 +8,11 @@ using Verbara.Platform.Storage.Postgres.Stores;
 namespace Verbara.Platform.Storage.Postgres.Tests.Stores;
 
 /// <summary>
-/// routing-skills-stay-in-their-tenant, design D5: the Api records an agent skill assignment as a JSON string written
-/// through its source-generated context, and <see cref="PostgresAuditStore"/> stores that string as a JSON object in
-/// <c>before_json</c>/<c>after_json</c>. An object passed instead would be serialized by reflection, which the Native
-/// AOT image does not have, so only the string form is proven to keep the fields there. The literals are the exact
-/// text the Api writes (asserted on the Api side by <c>SkillAuditFromWriteTests</c>; this project does not reference
-/// the Api). Runs on the pinned PostgreSQL 18 image with every embedded migration applied.
+/// routing-skills-stay-in-their-tenant, design D5, and tenants-read-their-own-audit, design D12: the Api records an
+/// agent skill assignment as a JSON object written through its source-generated context, and
+/// <see cref="PostgresAuditStore"/> stores that object as it is in <c>before_json</c>/<c>after_json</c>. The literals
+/// are the exact text the Api writes (asserted on the Api side by <c>SkillAuditFromWriteTests</c>; this project does
+/// not reference the Api). Runs on the pinned PostgreSQL 18 image with every embedded migration applied.
 /// </summary>
 public sealed class PostgresAuditStoreSkillAssignmentTests : IClassFixture<PinnedPostgres18MigrationsFixture>
 {
@@ -27,7 +27,7 @@ public sealed class PostgresAuditStoreSkillAssignmentTests : IClassFixture<Pinne
     }
 
     [Fact]
-    public async Task SaveAsync_ShouldStoreBothAssignmentsAsJsonObjects_WhenTheChangesAreJsonStrings()
+    public async Task SaveAsync_ShouldStoreBothAssignmentsAsJsonObjects_WhenTheChangesAreJsonObjects()
     {
         var store = new PostgresAuditStore(_fixture.DataSource);
         var entry = new AuditEntry
@@ -41,7 +41,7 @@ public sealed class PostgresAuditStoreSkillAssignmentTests : IClassFixture<Pinne
             ActorType = "user",
             TargetType = "agent",
             TargetId = "a-1",
-            Changes = new AuditChanges(Before: ReplacedJson, After: StoredJson),
+            Changes = new AuditChanges(Before: Element(ReplacedJson), After: Element(StoredJson)),
             OccurredAt = DateTimeOffset.UtcNow,
         };
 
@@ -71,5 +71,11 @@ public sealed class PostgresAuditStoreSkillAssignmentTests : IClassFixture<Pinne
             reader.GetString(6).Should().Be("billing");
             reader.GetInt32(7).Should().Be(9);
         }
+    }
+
+    private static JsonElement Element(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
     }
 }

@@ -61,7 +61,7 @@ internal static class SkillEndpoints
             tenantId, category: "config", action: "skill.created", severity: "info",
             actorId: ActorId(context), actorType: "user",
             targetId: skill.Name, targetType: "skill",
-            changes: new AuditChanges(Before: null, After: MapToDto(skill)),
+            changes: AuditChanges.Of(before: null, after: MapToDto(skill), ApiJsonContext.Default.SkillDto),
             metadata: RequestMetadata(context),
             ct: ct);
         return Results.Created($"/admin/skills/{skill.Name}", MapToDto(skill));
@@ -82,7 +82,7 @@ internal static class SkillEndpoints
             tenantId, category: "config", action: "skill.updated", severity: "info",
             actorId: ActorId(context), actorType: "user",
             targetId: name, targetType: "skill",
-            changes: new AuditChanges(Before: null, After: MapToDto(skill)),
+            changes: AuditChanges.Of(before: null, after: MapToDto(skill), ApiJsonContext.Default.SkillDto),
             metadata: RequestMetadata(context),
             ct: ct);
         return TypedResults.Ok(MapToDto(skill));
@@ -115,7 +115,7 @@ internal static class SkillEndpoints
                     tenantId, category: "config", action: "skill.deleted", severity: "info",
                     actorId: ActorId(context), actorType: "user",
                     targetId: name, targetType: "skill",
-                    changes: new AuditChanges(Before: name, After: null),
+                    changes: AuditChanges.Of(before: new SkillDeletedAudit(name), after: null, ApiJsonContext.Default.SkillDeletedAudit),
                     metadata: RequestMetadata(context),
                     ct: ct);
                 return Results.NoContent();
@@ -168,9 +168,9 @@ internal static class SkillEndpoints
             tenantId, category: "config", action: "skill.assigned", severity: "info",
             actorId: ActorId(context), actorType: "user",
             targetId: agent.Value, targetType: "agent",
-            changes: new AuditChanges(
-                Before: assignment.Replaced is { } replaced ? AuditedAssignment(MapAgentSkillToDto(replaced)) : null,
-                After: AuditedAssignment(after)),
+            changes: AuditChanges.Of(
+                before: assignment.Replaced is { } replaced ? MapAgentSkillToDto(replaced) : null,
+                after: after, ApiJsonContext.Default.AgentSkillDto),
             metadata: RequestMetadata(context),
             ct: ct);
         return TypedResults.Created($"/admin/agents/{agentId}/skills/{after.SkillName}", after);
@@ -196,7 +196,7 @@ internal static class SkillEndpoints
                 tenantId, category: "config", action: "skill.unassigned", severity: "info",
                 actorId: ActorId(context), actorType: "user",
                 targetId: agent.Value, targetType: "agent",
-                changes: new AuditChanges(Before: AuditedAssignment(MapAgentSkillToDto(deleted)), After: null),
+                changes: AuditChanges.Of(before: MapAgentSkillToDto(deleted), after: null, ApiJsonContext.Default.AgentSkillDto),
                 metadata: RequestMetadata(context),
                 ct: ct);
         }
@@ -220,13 +220,6 @@ internal static class SkillEndpoints
 
     private static AgentSkillDto MapAgentSkillToDto(AgentSkillProficiency a) =>
         new(a.AgentId.Value, a.SkillName, a.Proficiency);
-
-    /// <summary>
-    /// An assignment as the audit records it: a JSON string written through the source-generated context, so the
-    /// Native AOT image stores the same object the JIT host does (the audit store passes JSON strings through).
-    /// </summary>
-    internal static string AuditedAssignment(AgentSkillDto assignment) =>
-        JsonSerializer.Serialize(assignment, ApiJsonContext.Default.AgentSkillDto);
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
 

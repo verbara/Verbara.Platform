@@ -9,6 +9,7 @@ using Verbara.Sdk.Pro.MultiTenant;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -158,9 +159,9 @@ internal static class AgentAssistFeatureEndpoints
             actorType: "user",
             targetId: "agent-assist",
             targetType: "feature",
-            changes: new AuditChanges(
-                Before: new { previous.Enabled, previous.Provider },
-                After: new { persisted.Enabled, persisted.Provider }),
+            changes: AuditChanges.Of(
+                before: new AgentAssistFeatureAudit(Enabled: previous.Enabled, Provider: previous.Provider),
+                after: new AgentAssistFeatureAudit(Enabled: persisted.Enabled, Provider: persisted.Provider), ApiJsonContext.Default.AgentAssistFeatureAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

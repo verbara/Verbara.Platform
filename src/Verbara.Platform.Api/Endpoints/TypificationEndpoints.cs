@@ -11,6 +11,7 @@ using Verbara.Platform.Typification.Validation;
 using Verbara.Sdk.Pro.Licensing;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -83,8 +84,8 @@ internal static class TypificationEndpoints
         await store.UpsertAsync(record, ct);
 
         await RecordAudit(context, audit, tenantId, "typification.autonomous.gate_activated",
-            targetId: tenantId.Value, before: null,
-            after: new { AttestedByUserId = callerUserId }, ct);
+            targetId: tenantId.Value, AuditChanges.Of(before: null,
+            after: new TypificationGateAudit(AttestedByUserId: callerUserId), ApiJsonContext.Default.TypificationGateAudit), ct);
 
         return Results.Created(
             "/admin/typification/autonomous-disposition",
@@ -109,8 +110,8 @@ internal static class TypificationEndpoints
         await store.RevokeAsync(tenantId, EntityId.From(callerUserId), ct);
 
         await RecordAudit(context, audit, tenantId, "typification.autonomous.gate_revoked",
-            targetId: tenantId.Value, before: null,
-            after: new { RevokedByUserId = callerUserId }, ct);
+            targetId: tenantId.Value, AuditChanges.Of(before: null,
+            after: new TypificationGateAudit(RevokedByUserId: callerUserId), ApiJsonContext.Default.TypificationGateAudit), ct);
 
         return Results.NoContent();
     }
@@ -188,8 +189,8 @@ internal static class TypificationEndpoints
 
         await store.SaveAsync(schema, ct);
         await RecordAudit(context, audit, tenantId, "typification.schema.created",
-            targetId: schema.SchemaId.Value, before: null,
-            after: new { schema.SchemaId, schema.Name, schema.Version }, ct);
+            targetId: schema.SchemaId.Value, AuditChanges.Of(before: null,
+            after: new TypificationSchemaAudit(SchemaId: schema.SchemaId, Name: schema.Name, Version: schema.Version), ApiJsonContext.Default.TypificationSchemaAudit), ct);
 
         return Results.Created($"/admin/typification/schemas/{schema.SchemaId}", ToSchemaDto(schema));
     }
@@ -249,8 +250,8 @@ internal static class TypificationEndpoints
         await store.SaveAsync(updated, ct);
         await RecordAudit(context, audit, tenantId, "typification.schema.updated",
             targetId: schemaId.Value,
-            before: new { latest.SchemaId, latest.Version, latest.IsPublished },
-            after: new { updated.SchemaId, updated.Version, updated.IsPublished }, ct);
+            AuditChanges.Of(before: new TypificationSchemaAudit(SchemaId: latest.SchemaId, Version: latest.Version, IsPublished: latest.IsPublished),
+            after: new TypificationSchemaAudit(SchemaId: updated.SchemaId, Version: updated.Version, IsPublished: updated.IsPublished), ApiJsonContext.Default.TypificationSchemaAudit), ct);
 
         return TypedResults.Ok(ToSchemaDto(updated));
     }
@@ -268,8 +269,8 @@ internal static class TypificationEndpoints
         await store.DeleteAsync(tenantId, schemaId, ct);
         await RecordAudit(context, audit, tenantId, "typification.schema.deleted",
             targetId: id,
-            before: before is null ? null : new { before.SchemaId, before.Name },
-            after: null, ct);
+            AuditChanges.Of(before: before is null ? null : new TypificationSchemaAudit(SchemaId: before.SchemaId, Name: before.Name),
+            after: null, ApiJsonContext.Default.TypificationSchemaAudit), ct);
         return Results.NoContent();
     }
 
@@ -300,8 +301,8 @@ internal static class TypificationEndpoints
         await store.SaveAsync(published, ct);
         await RecordAudit(context, audit, tenantId, "typification.schema.published",
             targetId: schemaId.Value,
-            before: new { latest.SchemaId, latest.Version, latest.IsPublished },
-            after: new { published.SchemaId, published.Version, published.IsPublished }, ct);
+            AuditChanges.Of(before: new TypificationSchemaAudit(SchemaId: latest.SchemaId, Version: latest.Version, IsPublished: latest.IsPublished),
+            after: new TypificationSchemaAudit(SchemaId: published.SchemaId, Version: published.Version, IsPublished: published.IsPublished), ApiJsonContext.Default.TypificationSchemaAudit), ct);
 
         return TypedResults.Ok(new PublishResultDto(Ok: true, Errors: []));
     }
@@ -406,8 +407,8 @@ internal static class TypificationEndpoints
 
         await store.SaveAsync(binding, ct);
         await RecordAudit(context, audit, tenantId, "typification.binding.created",
-            targetId: binding.BindingId.Value, before: null,
-            after: new { binding.BindingId, binding.Scope, binding.SchemaId }, ct);
+            targetId: binding.BindingId.Value, AuditChanges.Of(before: null,
+            after: new TypificationBindingAudit(BindingId: binding.BindingId, Scope: binding.Scope, SchemaId: binding.SchemaId), ApiJsonContext.Default.TypificationBindingAudit), ct);
 
         return Results.Created($"/admin/typification/bindings/{binding.BindingId}", ToBindingDto(binding));
     }
@@ -468,8 +469,8 @@ internal static class TypificationEndpoints
         await store.SaveAsync(updated, ct);
         await RecordAudit(context, audit, tenantId, "typification.binding.updated",
             targetId: bindingId.Value,
-            before: new { existing.BindingId, existing.Scope, existing.SchemaId },
-            after: new { updated.BindingId, updated.Scope, updated.SchemaId }, ct);
+            AuditChanges.Of(before: new TypificationBindingAudit(BindingId: existing.BindingId, Scope: existing.Scope, SchemaId: existing.SchemaId),
+            after: new TypificationBindingAudit(BindingId: updated.BindingId, Scope: updated.Scope, SchemaId: updated.SchemaId), ApiJsonContext.Default.TypificationBindingAudit), ct);
 
         return TypedResults.Ok(ToBindingDto(updated));
     }
@@ -487,8 +488,8 @@ internal static class TypificationEndpoints
         await store.DeleteAsync(tenantId, bindingId, ct);
         await RecordAudit(context, audit, tenantId, "typification.binding.deleted",
             targetId: id,
-            before: before is null ? null : new { before.BindingId, before.Scope },
-            after: null, ct);
+            AuditChanges.Of(before: before is null ? null : new TypificationBindingAudit(BindingId: before.BindingId, Scope: before.Scope),
+            after: null, ApiJsonContext.Default.TypificationBindingAudit), ct);
         return Results.NoContent();
     }
 
@@ -747,14 +748,13 @@ internal static class TypificationEndpoints
         TenantId tenantId,
         string action,
         string targetId,
-        object? before,
-        object? after,
+        AuditChanges? changes,
         CancellationToken ct) =>
         audit.RecordAsync(
             tenantId, category: "config", action: action, severity: "info",
             actorId: CallerIdentity.ResolveUserIdOrSystem(context.User), actorType: "user",
             targetId: targetId, targetType: "typification",
-            changes: new AuditChanges(Before: before, After: after),
+            changes: changes,
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

@@ -5,6 +5,7 @@ using Verbara.Platform.Core;
 using Verbara.Platform.Identity;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -126,7 +127,7 @@ internal static class RbacEndpoints
             tenantId, category: "rbac", action: "role.created", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: roleId, targetType: "role",
-            changes: new AuditChanges(Before: null, After: new { RoleId = roleId, body.Name }),
+            changes: AuditChanges.Of(before: null, after: new RoleAudit(RoleId: roleId, Name: body.Name), ApiJsonContext.Default.RoleAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -155,7 +156,7 @@ internal static class RbacEndpoints
         var role = await store.GetByIdAsync(tenantId, id, ct);
         if (role is null) return TypedResults.NotFound();
 
-        var before = new { role.RoleId, role.Name, role.Description };
+        var before = new RoleAudit(RoleId: role.RoleId, Name: role.Name, Description: role.Description);
 
         if (body.Name is not null) role.Name = body.Name;
         if (body.Description is not null) role.Description = body.Description;
@@ -173,7 +174,7 @@ internal static class RbacEndpoints
             tenantId, category: "rbac", action: "role.updated", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "role",
-            changes: new AuditChanges(Before: before, After: new { role.RoleId, role.Name, role.Description }),
+            changes: AuditChanges.Of(before: before, after: new RoleAudit(RoleId: role.RoleId, Name: role.Name, Description: role.Description), ApiJsonContext.Default.RoleAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -205,7 +206,7 @@ internal static class RbacEndpoints
             tenantId, category: "rbac", action: "role.deleted", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "role",
-            changes: new AuditChanges(Before: new { role.RoleId, role.Name }, After: null),
+            changes: AuditChanges.Of(before: new RoleAudit(RoleId: role.RoleId, Name: role.Name), after: null, ApiJsonContext.Default.RoleAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -277,7 +278,7 @@ internal static class RbacEndpoints
             tenantId, category: "rbac", action: "role.assigned", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "user",
-            changes: new AuditChanges(Before: before, After: roles),
+            changes: AuditChanges.Of(before: before, after: roles, ApiJsonContext.Default.IReadOnlyListUserRoleAssignment),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -308,7 +309,7 @@ internal static class RbacEndpoints
             tenantId, category: "rbac", action: "role.assigned", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "user",
-            changes: new AuditChanges(Before: null, After: new { UserId = id, RoleId = roleId }),
+            changes: AuditChanges.Of(before: null, after: new UserRoleAudit(UserId: id, RoleId: roleId), ApiJsonContext.Default.UserRoleAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -333,7 +334,7 @@ internal static class RbacEndpoints
             tenantId, category: "rbac", action: "role.revoked", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "user",
-            changes: new AuditChanges(Before: new { UserId = id, RoleId = roleId }, After: null),
+            changes: AuditChanges.Of(before: new UserRoleAudit(UserId: id, RoleId: roleId), after: null, ApiJsonContext.Default.UserRoleAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

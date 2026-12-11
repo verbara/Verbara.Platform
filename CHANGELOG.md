@@ -23,6 +23,25 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an error that names their address setting and the internal port, and the mail service holds CSAT email replies in
   the mailbox instead of passing them. See **Upgrading**.
 
+- **Only the host tenant acts on another tenant's audit and GDPR data.** A Partner administrator's own credential and
+  its impersonation token no longer reach a child tenant's data on these routes: `GET /admin/audit` and
+  `GET /admin/audit/{entityType}/{entityId}` no longer read a child's trail, `POST /admin/gdpr/export` no longer
+  exports a child's contact, and `POST /admin/gdpr/purge`, `POST /admin/gdpr/purge-user` and
+  `GET /admin/gdpr/purge-preview` no longer purge or preview a child's data, neither through the `X-Tenant-Id` header
+  nor through an impersonation of the child. Each answers 403 and touches nothing (no purge, notification, revoked
+  session or audit record). `GET /admin/auth/events` answers 403 to a Partner impersonating its child and to a Partner
+  whose tenant header names a child. A tenant header naming another tenant on these routes, and the `tenantId`
+  parameter of the audit viewer routes, are honoured only for the host tenant; a credential without a tenant answers
+  403. A tenant's own administrator, and the host, still do all of this. See **Upgrading**. (#792)
+
+- **An audit event's `before` and `after` snapshots are recorded as JSON objects.** Events recorded from this version
+  on carry each snapshot as a JSON object of its named fields (an array for a list, such as a user's roles) in
+  `GET /admin/audit/events`, `GET /admin/audit`, `GET /admin/audit/{entityType}/{entityId}` and the JSON export,
+  in every build of the Api. Before, the published image recorded most snapshots as the text of a runtime object
+  (for example `"{ TenantId = tenant-a, Name = TENANT-A, Type = Customer }"`), and a skill deletion recorded the bare
+  skill name; it is now `{"name":"<skill>"}`. Events recorded by earlier versions keep their snapshot as stored: a
+  text snapshot is still served as that JSON string. The CSV export is unchanged. See **Upgrading**. (#792)
+
 ### Removed
 
 - **A queue's CSAT settings no longer have a template choice.** The `csat` object of the admin queue API (create,
@@ -33,6 +52,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an earlier release still runs against the database after a rollback.
 
 ### Changed
+
+- **Tenant administrators view and export their own tenant's audit.** `GET /admin/audit/events` and
+  `GET /admin/audit/export` now admit any tenant on the permissions `system:audit:view` and `system:audit:export`
+  (held by the `Admin` role, and grantable to other roles), not only the host tenant, and answer with the caller's own
+  tenant. The `tenantId` parameter that names another tenant stays with the host administrator; any other caller gets
+  403 for a tenant that is not its own. A management key passes on its audit scope as before; an impersonation passes
+  on the permissions it was granted, except one started by a Partner administrator, which is refused. (#792)
+- **Sign-in, MFA verify and refresh report the tenant type.** The responses carry `tenantType` (`platform`, `partner`
+  or `customer`), so the console can tell the host tenant apart; it is left out when the tenant is unknown. Sign-in
+  with an API key is unchanged. (#792)
 
 - **The Helm chart runs `v2.44.0` by default.** `values.yaml` pins the `api` and `realtime` images to `v2.44.0` by tag
   and manifest-list digest (the Release table and the authorized-digests ledger agree, and both signatures verify), and
@@ -93,6 +122,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `valueFrom.secretKeyRef`, or when a values file carries an `emailReplyTokenSecret` or `tokenSigningSecret` scalar.
 
 ### Fixed
+
+- **The JSON audit export carries every row.** An export stopped at the first event holding a before/after snapshot
+  and ended as a shorter file; it now writes every row, with the snapshot. The JSON export no longer starts with a
+  byte-order mark (the CSV keeps it). An export that fails before its first row answers an error with no attachment,
+  and one that fails midway aborts the download instead of ending as a shorter file; a JSON export is complete only
+  when its array is closed. (#792)
 
 - **`docker/verbara-quickstart.sh` runs again, and pins and verifies the Web console too.** The script stopped at its
   first step for every version: the ledger address `https://verbara.io/data/authorized-digests.json` and the key
@@ -198,6 +233,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Upgrading again after a rollback can leave an old `stateChangedAt`.** The older Api changes states without
   touching the column, so a stored value can predate those changes until the agent's next change. To start from
   `null` instead, run `UPDATE agents SET state_changed_at = NULL;` before upgrading again.
+- **Partner administrators lose their reach into child tenants' audit and GDPR data.** Their own credential and
+  their impersonation no longer read a child's audit, export, purge or preview a child's GDPR data, or read a child's
+  sign-in events while impersonating it. No configuration, schema or seed step is needed. A Partner that needs any of
+  these asks the installation operator, or the child's own administrator does it. To keep a tenant role from
+  exporting its audit, remove `system:audit:export` from that role (the `Admin` role passes every permission check). (#792)
+- **Audit snapshots: no schema step, and stored events are not rewritten.** A consumer of an audit event's `before` or
+  `after` accepts both a JSON object (or array) and a JSON string: the string is the text an earlier version stored.
+  (#792)
 - **Realtime defaults to the Api's identity key prefix (`asterisk:identity:`).** Nothing to do unless a deployment
   sets `Identity__Redis__KeyPrefix` on the Api only: then set the same value on Realtime before upgrading. The Helm
   chart and `docker-compose.reference-smb.yml` keep setting it on Realtime, which older Realtime images still need (#791).

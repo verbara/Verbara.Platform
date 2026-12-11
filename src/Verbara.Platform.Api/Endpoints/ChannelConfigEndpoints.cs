@@ -4,6 +4,7 @@ using Verbara.Platform.Channels.Core;
 using Verbara.Platform.Core;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -136,9 +137,9 @@ internal static class ChannelConfigEndpoints
             // ADR-0026 Phase A.2 — anonymous types `new { ... }` cannot be
             // serialized under AOT with reflection disabled. Use a typed DTO
             // that's registered in ApiJsonContext.
-            changes: new AuditChanges(
-                Before: before is null ? null : new ChannelChangeAudit(before.Channel.ToString(), before.IsActive),
-                After: new ChannelChangeAudit(config.Channel.ToString(), config.IsActive)),
+            changes: AuditChanges.Of(
+                before: before is null ? null : new ChannelChangeAudit(before.Channel.ToString(), before.IsActive),
+                after: new ChannelChangeAudit(config.Channel.ToString(), config.IsActive), ApiJsonContext.Default.ChannelChangeAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

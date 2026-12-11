@@ -11,6 +11,7 @@ using Verbara.Sdk.Pro.Dialer.Models;
 using Verbara.Sdk.Pro.Licensing;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -85,7 +86,7 @@ internal static class CampaignEndpoints
             new TenantId(tenantId), category: "config", action: "campaign.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(CultureInfo.InvariantCulture), targetType: "campaign",
-            changes: new AuditChanges(Before: null, After: MapToSummary(campaign)),
+            changes: AuditChanges.Of(before: null, after: MapToSummary(campaign), ApiJsonContext.Default.CampaignSummaryDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -169,7 +170,7 @@ internal static class CampaignEndpoints
             new TenantId(tenantId), category: "config", action: "campaign.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(CultureInfo.InvariantCulture), targetType: "campaign",
-            changes: new AuditChanges(Before: before, After: MapToDetail(campaign)),
+            changes: AuditChanges.Of(before: before, after: MapToDetail(campaign), ApiJsonContext.Default.CampaignDetailDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -193,7 +194,7 @@ internal static class CampaignEndpoints
             new TenantId(tenantId), category: "config", action: "campaign.deleted", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(CultureInfo.InvariantCulture), targetType: "campaign",
-            changes: new AuditChanges(Before: before is null ? null : MapToSummary(before), After: null),
+            changes: AuditChanges.Of(before: before is null ? null : MapToSummary(before), after: null, ApiJsonContext.Default.CampaignSummaryDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

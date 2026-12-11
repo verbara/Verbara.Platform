@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
@@ -471,10 +472,11 @@ public sealed class SkillCatalogTenantScopeTests : IClassFixture<DialerTenantSco
     /// An audited assignment: a JSON string (serialized through the source-generated context, so it survives the
     /// Native AOT image) that parses to an object with the <c>AgentSkillDto</c> fields.
     /// </summary>
-    private static JsonObject AuditedAssignment(object? value)
+    private static JsonObject AuditedAssignment(JsonElement? value)
     {
-        value.Should().BeOfType<string>("an audited assignment is stored as a JSON string, not as a record");
-        var node = JsonNode.Parse((string)value!);
+        value.Should().NotBeNull();
+        value!.Value.ValueKind.Should().Be(JsonValueKind.Object, "an audited assignment is recorded as a JSON object");
+        var node = JsonNode.Parse(value.Value.GetRawText());
         node.Should().BeOfType<JsonObject>();
         var assignment = (JsonObject)node!;
         assignment.Select(kv => kv.Key).Should().Contain(["agentId", "skillName", "proficiency"]);

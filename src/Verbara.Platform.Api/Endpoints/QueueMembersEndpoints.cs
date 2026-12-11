@@ -6,6 +6,7 @@ using Verbara.Platform.Queues;
 using Verbara.Sdk.Pro.Realtime;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -241,11 +242,11 @@ internal static partial class QueueMembersEndpoints
                 tenantId, category: "config", action: "queue.members.updated", severity: "info",
                 actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
                 targetId: $"{queueId}:{agentId}", targetType: "queue_member",
-                changes: new AuditChanges(
-                    Before: new QueueMemberUpdateAudit(existing.Penalty, existing.IsExcluded,
+                changes: AuditChanges.Of(
+                    before: new QueueMemberUpdateAudit(existing.Penalty, existing.IsExcluded,
                         existing.AllowedChannels is null ? "all" : string.Join(",", existing.AllowedChannels)),
-                    After: new QueueMemberUpdateAudit(newPenalty, newExcluded,
-                        newAllowedChannels is null ? "all" : string.Join(",", newAllowedChannels))),
+                    after: new QueueMemberUpdateAudit(newPenalty, newExcluded,
+                        newAllowedChannels is null ? "all" : string.Join(",", newAllowedChannels)), ApiJsonContext.Default.QueueMemberUpdateAudit),
                 metadata: BuildMetadata(context, ("queueId", queueId), ("agentId", agentId)),
                 ct: ct);
         }

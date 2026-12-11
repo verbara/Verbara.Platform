@@ -6,6 +6,7 @@ using Verbara.Sdk.Pro.Dialer.Routing;
 using Verbara.Sdk.Pro.Licensing;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -70,7 +71,7 @@ internal static class CallerIdPoolEndpoints
             new TenantId(tenantId), category: "config", action: "callerid_pool.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "callerid_pool",
-            changes: new AuditChanges(Before: null, After: MapToDto(pool)),
+            changes: AuditChanges.Of(before: null, after: MapToDto(pool), ApiJsonContext.Default.CallerIdPoolDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -101,7 +102,7 @@ internal static class CallerIdPoolEndpoints
             new TenantId(tenantId), category: "config", action: "callerid_pool.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "callerid_pool",
-            changes: new AuditChanges(Before: before, After: MapToDto(existing)),
+            changes: AuditChanges.Of(before: before, after: MapToDto(existing), ApiJsonContext.Default.CallerIdPoolDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -125,7 +126,7 @@ internal static class CallerIdPoolEndpoints
             new TenantId(tenantId), category: "config", action: "callerid_pool.deleted", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "callerid_pool",
-            changes: new AuditChanges(Before: before is null ? null : MapToDto(before), After: null),
+            changes: AuditChanges.Of(before: before is null ? null : MapToDto(before), after: null, ApiJsonContext.Default.CallerIdPoolDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

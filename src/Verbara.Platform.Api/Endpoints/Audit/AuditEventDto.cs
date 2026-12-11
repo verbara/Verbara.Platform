@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints.Audit;
@@ -33,11 +34,13 @@ public sealed record AuditEventDto
     /// a separate column to leave room for the future split.</summary>
     [JsonPropertyName("status")] public required string Status { get; init; }
 
-    /// <summary>Before snapshot for mutation events. <c>null</c> when not a mutation
-    /// or when the storage layer doesn't persist before/after (legacy Postgres rows).</summary>
-    [JsonPropertyName("before")] public object? Before { get; init; }
+    /// <summary>Before snapshot for mutation events: a JSON object or array for an event recorded by this
+    /// version, the stored text as a JSON string for one an earlier version recorded as text. <c>null</c> when not a
+    /// mutation or when the storage layer doesn't persist before/after (legacy Postgres rows).</summary>
+    [JsonPropertyName("before")] public JsonElement? Before { get; init; }
 
-    [JsonPropertyName("after")] public object? After { get; init; }
+    /// <summary>After snapshot for mutation events, of the same form as the before snapshot.</summary>
+    [JsonPropertyName("after")] public JsonElement? After { get; init; }
 
     [JsonPropertyName("metadata")] public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }

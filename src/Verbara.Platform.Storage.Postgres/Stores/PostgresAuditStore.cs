@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using Npgsql;
 using NpgsqlTypes;
@@ -34,8 +33,8 @@ internal sealed class PostgresAuditStore : IAuditStore
             ? JsonSerializer.Serialize(entry.Metadata, PostgresJson.Ctx.IReadOnlyDictionaryStringString)
             : null;
 
-        var beforeJson = SerializeChange(entry.Changes?.Before);
-        var afterJson = SerializeChange(entry.Changes?.After);
+        var beforeJson = entry.Changes?.Before?.GetRawText();
+        var afterJson = entry.Changes?.After?.GetRawText();
 
         p.Add(new NpgsqlParameter("EntryId", entry.EntryId.Value));
         p.Add(new NpgsqlParameter("TenantId", entry.TenantId.Value));
@@ -353,100 +352,6 @@ internal sealed class PostgresAuditStore : IAuditStore
         return redacted;
     }
 
-    /// <summary>
-    /// Serialises an arbitrary <c>object?</c> from <see cref="AuditChanges"/>
-    /// (Before / After) into a JSON string suitable for the <c>jsonb</c>
-    /// column. Returns <c>null</c> when the payload is null or already
-    /// serialised as a JSON string.
-    /// </summary>
-    /// <remarks>
-    /// AOT note: <see cref="AuditChanges"/> is contractually <c>object?</c>
-    /// because audit call sites pass arbitrary anonymous types and DTOs.
-    /// We forward to <see cref="JsonSerializer.Serialize(object?, Type, JsonSerializerOptions?)"/>
-    /// with the runtime type. The trim/AOT analyzers warn here because the
-    /// type is not statically known; the suppression is justified: this is
-    /// the documented audit-trail boundary, and the prior implementation
-    /// silently lost 100 % of <c>Changes</c> — any structured persistence is
-    /// strictly better. Pre-serialised strings are passed through verbatim
-    /// only when they actually parse as JSON; anything else is encoded as a
-    /// JSON string scalar so the <c>::jsonb</c> cast in SaveAsync cannot fail.
-    /// </remarks>
-    [UnconditionalSuppressMessage(
-        "Trimming",
-        "IL2026:RequiresUnreferencedCode",
-        Justification = "Audit-trail boundary — call sites pass arbitrary object?; serialization fallback documented in ADR-0006.")]
-    [UnconditionalSuppressMessage(
-        "AOT",
-        "IL3050:RequiresDynamicCode",
-        Justification = "Audit-trail boundary — call sites pass arbitrary object?; serialization fallback documented in ADR-0006.")]
-    private static string? SerializeChange(object? value)
-    {
-        if (value is null)
-            return null;
-
-        // Pre-serialised JSON passes through unchanged — but ONLY when the string really is JSON.
-        // Call sites also hand us bare identifiers (SkillEndpoints.DeleteSkill passes the deleted
-        // skill's name as `Before`), and a bare identifier reaching the `@BeforeJson::jsonb` cast
-        // in SaveAsync makes Postgres raise 22P02 "invalid input syntax for type json". The row is
-        // already deleted by then, so the caller sees a 500 for an operation that succeeded.
-        // Anything that is not valid JSON is encoded as a JSON string scalar instead — same
-        // never-lose-the-audit-row posture as the two catch blocks below.
-        if (value is string s)
-            return IsJson(s) ? s : JsonSerializer.Serialize(s, PostgresJson.Ctx.String);
-
-        try
-        {
-            return JsonSerializer.Serialize(value, value.GetType(), SerializeChangeOptions);
-        }
-        catch (NotSupportedException)
-        {
-            // Type lacks a serializer in trimmed/AOT image — fall back to
-            // ToString() so the audit row still carries a human-readable
-            // breadcrumb instead of silently dropping the change.
-            return JsonSerializer.Serialize(value.ToString(), PostgresJson.Ctx.String);
-        }
-        catch (InvalidOperationException)
-        {
-            // ADR-0026 Phase A.2 — under AOT with
-            // JsonSerializerIsReflectionEnabledByDefault=false, the runtime
-            // throws InvalidOperationException (not NotSupportedException)
-            // when a type isn't in any registered TypeInfoResolver. Fall
-            // back the same way so audit records survive missing source-gen.
-            return JsonSerializer.Serialize(value.ToString(), PostgresJson.Ctx.String);
-        }
-    }
-
-    /// <summary>
-    /// True when <paramref name="candidate"/> parses as a JSON value (object, array or scalar) —
-    /// i.e. when it is safe to hand straight to a <c>::jsonb</c> cast.
-    /// </summary>
-    /// <remarks>
-    /// AOT-safe: <see cref="JsonDocument.Parse(string, JsonDocumentOptions)"/> is a reflection-free
-    /// reader over the raw text, so no <c>JsonTypeInfo</c> is involved.
-    /// </remarks>
-    private static bool IsJson(string candidate)
-    {
-        if (string.IsNullOrWhiteSpace(candidate))
-            return false;
-
-        try
-        {
-            using var _ = JsonDocument.Parse(candidate);
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
-
-    private static readonly JsonSerializerOptions SerializeChangeOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-        WriteIndented = false,
-    };
-
     private sealed class AuditRow
     {
         public string entry_id { get; init; } = null!;
@@ -496,10 +401,9 @@ internal sealed class PostgresAuditStore : IAuditStore
 
             // Hydrate Changes from the typed before_json / after_json columns
             // (R5.3 A.1 / ADR-0006). Pre-R5.3 rows have NULL for both columns
-            // and surface as `Changes = null`. Post-R5.3 rows populate either
-            // or both via SerializeChange() — we round-trip through JsonElement
-            // so the consumer sees a queryable structure rather than an
-            // opaque string.
+            // and surface as `Changes = null`. Each column is read back as the
+            // JSON it holds: an object or array, or, for a snapshot an earlier
+            // version stored as text, a JSON string returned unchanged.
             AuditChanges? changes = null;
             if (!string.IsNullOrEmpty(before_json) || !string.IsNullOrEmpty(after_json))
             {

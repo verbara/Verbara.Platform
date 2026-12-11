@@ -8,6 +8,7 @@ using Verbara.Sdk.Pro.MultiTenant;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -189,7 +190,7 @@ internal static class ManagementTenantEndpoints
             new TenantId(tenant.TenantId), category: "admin", action: "tenant.created", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: tenant.TenantId, targetType: "tenant",
-            changes: new AuditChanges(Before: null, After: new { tenant.TenantId, tenant.Name, tenant.Type }),
+            changes: AuditChanges.Of(before: null, after: new TenantAudit(TenantId: tenant.TenantId, Name: tenant.Name, Type: tenant.Type.ToString()), ApiJsonContext.Default.TenantAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -229,7 +230,7 @@ internal static class ManagementTenantEndpoints
             metadata = new Dictionary<string, string>(metadata) { ["Plan"] = requestedPlan.ToString() };
         }
 
-        var before = new { existing.TenantId, existing.Name };
+        var before = new TenantAudit(TenantId: existing.TenantId, Name: existing.Name);
 
         var newStatus = existing.Status;
         if (body.Status is not null
@@ -263,7 +264,7 @@ internal static class ManagementTenantEndpoints
             new TenantId(id), category: "admin", action: "tenant.updated", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "tenant",
-            changes: new AuditChanges(Before: before, After: new { updated.TenantId, updated.Name }),
+            changes: AuditChanges.Of(before: before, after: new TenantAudit(TenantId: updated.TenantId, Name: updated.Name), ApiJsonContext.Default.TenantAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -292,7 +293,7 @@ internal static class ManagementTenantEndpoints
             new TenantId(id), category: "admin", action: "tenant.suspended", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "tenant",
-            changes: new AuditChanges(Before: new { Status = "Active" }, After: new { Status = "Suspended" }),
+            changes: AuditChanges.Of(before: new TenantAudit(Status: "Active"), after: new TenantAudit(Status: "Suspended"), ApiJsonContext.Default.TenantAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -317,7 +318,7 @@ internal static class ManagementTenantEndpoints
             new TenantId(id), category: "admin", action: "tenant.activated", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "tenant",
-            changes: new AuditChanges(Before: new { tenant.Status }, After: new { Status = TenantStatus.Active }),
+            changes: AuditChanges.Of(before: new TenantAudit(Status: tenant.Status.ToString()), after: new TenantAudit(Status: TenantStatus.Active.ToString()), ApiJsonContext.Default.TenantAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -363,7 +364,7 @@ internal static class ManagementTenantEndpoints
             new TenantId(id), category: "admin", action: "tenant.deleted", severity: "critical",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "tenant",
-            changes: new AuditChanges(Before: new { tenant.TenantId, tenant.Name, tenant.Status }, After: null),
+            changes: AuditChanges.Of(before: new TenantAudit(TenantId: tenant.TenantId, Name: tenant.Name, Status: tenant.Status.ToString()), after: null, ApiJsonContext.Default.TenantAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

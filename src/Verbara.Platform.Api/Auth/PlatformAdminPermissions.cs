@@ -1,16 +1,17 @@
 namespace Verbara.Platform.Api.Auth;
 
 /// <summary>
-/// The permission ids named by the <see cref="PlatformAdminRequirement"/> gates wired in
-/// <c>Program.cs</c>.
+/// The permission ids of the admin permission gates wired in <c>Program.cs</c>: the
+/// <see cref="PlatformAdminRequirement"/> (host-tenant) gates, and the two audit gates, which are
+/// <see cref="TenantPermissionRequirement"/> gates any tenant type may pass.
 /// </summary>
 /// <remarks>
 /// <para>
 /// ADR-0037 — <c>PermissionResolver.HasPermission</c> is an exact set-membership test: there is no
 /// alias, prefix or implication layer at check time. A gate that names an id absent from the
 /// permission catalog can therefore never be satisfied on its permission, and the surface stays
-/// reachable only through the <c>Admin</c>/<c>SystemAdmin</c> role shortcut in
-/// <see cref="PlatformAdminAuthorizationHandler"/> — which is exactly how six admin surfaces went
+/// reachable only through the <c>Admin</c>/<c>SystemAdmin</c> role shortcut of the gate's
+/// handler — which is exactly how six admin surfaces went
 /// weeks with an unsatisfiable gate.
 /// </para>
 /// <para>
@@ -26,12 +27,18 @@ public static class PlatformAdminPermissions
     /// </summary>
     public const string MfaManage = "system:mfa:manage";
 
-    /// <summary>Query the audit log — <c>GET /api/v1/admin/audit/events</c>.</summary>
+    /// <summary>
+    /// Query the audit log — <c>GET /api/v1/admin/audit/events</c>. A tenant gate: a caller of any
+    /// tenant holding it reads its own tenant's audit; reading another tenant's is the host's alone,
+    /// decided in the endpoint.
+    /// </summary>
     public const string AuditView = "system:audit:view";
 
     /// <summary>
-    /// Bulk-export the audit log — <c>GET /api/v1/admin/audit/export</c>. Separate from
-    /// <see cref="AuditView"/> so a mass extract can be revoked while in-app viewing stays open.
+    /// Bulk-export the audit log — <c>GET /api/v1/admin/audit/export</c>. A tenant gate, as
+    /// <see cref="AuditView"/>: each tenant exports its own audit, only the host another tenant's.
+    /// Separate from <see cref="AuditView"/> so a role's mass extract can be revoked while in-app
+    /// viewing stays open.
     /// </summary>
     public const string AuditExport = "system:audit:export";
 
@@ -89,8 +96,10 @@ public static class PlatformAdminPermissions
     public const string AgentAssistConfigManage = "agentassist:config:manage";
 
     /// <summary>
-    /// Every permission id named by a <see cref="PlatformAdminRequirement"/> gate. Each MUST be a
-    /// member of the permission catalog (ADR-0037).
+    /// Every permission id named by an admin permission gate: a <see cref="PlatformAdminRequirement"/>
+    /// gate, or for <see cref="AuditView"/> and <see cref="AuditExport"/> a
+    /// <see cref="TenantPermissionRequirement"/> gate. Each MUST be a member of the permission catalog
+    /// (ADR-0037).
     /// </summary>
     public static IReadOnlyList<string> All { get; } =
     [

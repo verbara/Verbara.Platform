@@ -6,6 +6,7 @@ using Verbara.Platform.Queues;
 using Verbara.Platform.Routing.Inbound;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -132,7 +133,7 @@ internal static partial class DidRouteEndpoints
             new TenantId(tenantId), category: "config", action: "didroute.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: created.RouteId.Value, targetType: "did_route",
-            changes: new AuditChanges(Before: null, After: dto),
+            changes: AuditChanges.Of(before: null, after: dto, ApiJsonContext.Default.DidRouteDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -195,7 +196,7 @@ internal static partial class DidRouteEndpoints
             new TenantId(tenantId), category: "config", action: "didroute.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: route.RouteId.Value, targetType: "did_route",
-            changes: new AuditChanges(Before: before, After: after),
+            changes: AuditChanges.Of(before: before, after: after, ApiJsonContext.Default.DidRouteDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -226,7 +227,7 @@ internal static partial class DidRouteEndpoints
             new TenantId(tenantId), category: "config", action: "didroute.deleted", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: routeId.Value, targetType: "did_route",
-            changes: new AuditChanges(Before: MapToDto(before), After: null),
+            changes: AuditChanges.Of(before: MapToDto(before), after: null, ApiJsonContext.Default.DidRouteDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

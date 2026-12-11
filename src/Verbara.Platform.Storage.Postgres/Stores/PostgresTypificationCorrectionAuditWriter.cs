@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using Npgsql;
 using NpgsqlTypes;
@@ -138,8 +137,8 @@ internal sealed class PostgresTypificationCorrectionAuditWriter : ITypificationC
             ? JsonSerializer.Serialize(entry.Metadata, PostgresJson.Ctx.IReadOnlyDictionaryStringString)
             : null;
 
-        var beforeJson = SerializeChange(entry.Changes?.Before);
-        var afterJson = SerializeChange(entry.Changes?.After);
+        var beforeJson = entry.Changes?.Before?.GetRawText();
+        var afterJson = entry.Changes?.After?.GetRawText();
 
         await conn.ExecuteAsync(
             "INSERT INTO audit_entries (entry_id, tenant_id, action, entity_type, entity_id, " +
@@ -169,44 +168,4 @@ internal sealed class PostgresTypificationCorrectionAuditWriter : ITypificationC
             },
             tx, ct);
     }
-
-    // Mirrors PostgresAuditStore.SerializeChange exactly (including the AOT-diagnostic
-    // suppressions and fallback path) — the correction endpoint's audit entry never actually sets
-    // Changes today, but the writer stays faithful to the general IAuditService contract.
-    [UnconditionalSuppressMessage(
-        "Trimming",
-        "IL2026:RequiresUnreferencedCode",
-        Justification = "Audit-trail boundary — call sites pass arbitrary object?; serialization fallback documented in ADR-0006.")]
-    [UnconditionalSuppressMessage(
-        "AOT",
-        "IL3050:RequiresDynamicCode",
-        Justification = "Audit-trail boundary — call sites pass arbitrary object?; serialization fallback documented in ADR-0006.")]
-    private static string? SerializeChange(object? value)
-    {
-        if (value is null)
-            return null;
-
-        if (value is string s)
-            return s;
-
-        try
-        {
-            return JsonSerializer.Serialize(value, value.GetType(), SerializeChangeOptions);
-        }
-        catch (NotSupportedException)
-        {
-            return JsonSerializer.Serialize(value.ToString(), PostgresJson.Ctx.String);
-        }
-        catch (InvalidOperationException)
-        {
-            return JsonSerializer.Serialize(value.ToString(), PostgresJson.Ctx.String);
-        }
-    }
-
-    private static readonly JsonSerializerOptions SerializeChangeOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-        WriteIndented = false,
-    };
 }

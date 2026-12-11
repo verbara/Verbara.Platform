@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
@@ -18,11 +17,6 @@ namespace Verbara.Platform.Api.Tests.Audit;
 /// </summary>
 public sealed class AuditEndpointsFilterTests : IClassFixture<PlatformAdminApiFactory>
 {
-    private static readonly JsonSerializerOptions s_jsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-    };
-
     private readonly PlatformAdminApiFactory _factory;
     private readonly HttpClient _client;
 
@@ -43,7 +37,7 @@ public sealed class AuditEndpointsFilterTests : IClassFixture<PlatformAdminApiFa
         var response = await _client.GetAsync("/api/v1/admin/audit/events?actionPrefix=mfa.admin.&pageSize=200");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var paged = await response.Content.ReadFromJsonAsync<PagedDto<AuditEventDtoLite>>(s_jsonOptions);
+        var paged = await PagedAsync(response);
         paged.Should().NotBeNull();
         paged!.Items.Should().Contain(e => e.Action == "mfa.admin.reset");
         paged.Items.Should().Contain(e => e.Action == "mfa.admin.sessions_revoked");
@@ -63,7 +57,7 @@ public sealed class AuditEndpointsFilterTests : IClassFixture<PlatformAdminApiFa
             "/api/v1/admin/audit/events?actor=alice&pageSize=200");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var paged = await response.Content.ReadFromJsonAsync<PagedDto<AuditEventDtoLite>>(s_jsonOptions);
+        var paged = await PagedAsync(response);
         paged!.Items.Should().Contain(e => e.ActorId == "alice@actor.test");
         paged.Items.Should().NotContain(e => e.ActorId == "bob@actor.test");
     }
@@ -93,7 +87,7 @@ public sealed class AuditEndpointsFilterTests : IClassFixture<PlatformAdminApiFa
             $"/api/v1/admin/audit/events?actionPrefix=range.&from={from}&to={to}&pageSize=200");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var paged = await response.Content.ReadFromJsonAsync<PagedDto<AuditEventDtoLite>>(s_jsonOptions);
+        var paged = await PagedAsync(response);
         paged!.Items.Should().Contain(e => e.Action == "range.middle");
         paged.Items.Should().NotContain(e => e.Action == "range.before");
         paged.Items.Should().NotContain(e => e.Action == "range.after");
@@ -107,8 +101,8 @@ public sealed class AuditEndpointsFilterTests : IClassFixture<PlatformAdminApiFa
 
         var response = await nonAdminClient.GetAsync("/api/v1/admin/audit/events");
 
-        // PlatformAdminAuthorizationHandler refuses (Agent role + non-host tenant
-        // lacking system:audit:view), surfacing as 403 from the authorization pipeline.
+        // TenantPermissionRequirement refuses: the Agent role does not hold
+        // system:audit:view, surfacing as 403 from the authorization pipeline.
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
@@ -167,6 +161,26 @@ public sealed class AuditEndpointsFilterTests : IClassFixture<PlatformAdminApiFa
             ActorType = "user",
             OccurredAt = occurredAt ?? DateTimeOffset.UtcNow,
         }, CancellationToken.None);
+    }
+
+    // Read through JsonDocument, not reflection, so the class also runs with AOT_JSON_STRICT=true.
+    private static async Task<PagedDto<AuditEventDtoLite>> PagedAsync(HttpResponseMessage response)
+    {
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = doc.RootElement;
+        var items = AuditBodies.Member(root, "items").EnumerateArray()
+            .Select(e => new AuditEventDtoLite(
+                AuditBodies.StringOf(e, "entryId")!,
+                AuditBodies.StringOf(e, "action")!,
+                AuditBodies.StringOf(e, "actorId")!,
+                AuditBodies.StringOf(e, "severity")!,
+                AuditBodies.StringOf(e, "status")!))
+            .ToList();
+        return new PagedDto<AuditEventDtoLite>(
+            items,
+            AuditBodies.Member(root, "totalCount").GetInt32(),
+            AuditBodies.Member(root, "page").GetInt32(),
+            AuditBodies.Member(root, "pageSize").GetInt32());
     }
 
     private sealed record PagedDto<T>(IReadOnlyList<T> Items, int TotalCount, int Page, int PageSize);

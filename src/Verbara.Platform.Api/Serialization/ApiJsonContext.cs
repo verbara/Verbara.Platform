@@ -740,6 +740,26 @@ namespace Verbara.Platform.Api.Serialization;
 [JsonSerializable(typeof(PauseResultDto))]
 [JsonSerializable(typeof(SurveyScoreSummary))]
 [JsonSerializable(typeof(UserPurgePreview))]
+// tenants-read-their-own-audit (design D12): the audit snapshots of the routes that return no DTO of their own.
+[JsonSerializable(typeof(TenantAudit))]
+[JsonSerializable(typeof(ApiKeyAudit))]
+[JsonSerializable(typeof(RateCardAudit))]
+[JsonSerializable(typeof(InvoiceAudit))]
+[JsonSerializable(typeof(TenantQuotaAudit))]
+[JsonSerializable(typeof(DunningAudit))]
+[JsonSerializable(typeof(PaymentRecoveryAudit))]
+[JsonSerializable(typeof(SystemSettingsAudit))]
+[JsonSerializable(typeof(SurveyAudit))]
+[JsonSerializable(typeof(AgentAssistFeatureAudit))]
+[JsonSerializable(typeof(CsatTemplateAudit))]
+[JsonSerializable(typeof(FlowAudit))]
+[JsonSerializable(typeof(RoleAudit))]
+[JsonSerializable(typeof(UserRoleAudit))]
+[JsonSerializable(typeof(BotAudit))]
+[JsonSerializable(typeof(TypificationGateAudit))]
+[JsonSerializable(typeof(TypificationSchemaAudit))]
+[JsonSerializable(typeof(TypificationBindingAudit))]
+[JsonSerializable(typeof(SkillDeletedAudit))]
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,

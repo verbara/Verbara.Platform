@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using Verbara.Platform.Core;
 
 namespace Verbara.Platform.Audit;
@@ -146,6 +148,53 @@ public sealed class AuditEntry : ITenantScoped
 }
 
 /// <summary>
-/// Captures before/after state for mutation audit events.
+/// Captures before/after state for mutation audit events, each side a JSON value (an object or an array for an event
+/// recorded by this version; a string for a snapshot an earlier version stored as text) or null.
 /// </summary>
-public sealed record AuditChanges(object? Before, object? After);
+/// <remarks>
+/// A writer builds it with <see cref="Of{T}(T, T, JsonTypeInfo{T})"/> or
+/// <see cref="Of{TBefore, TAfter}(TBefore, TAfter, JsonTypeInfo{TBefore}, JsonTypeInfo{TAfter})"/> and the
+/// source-generated metadata of a named snapshot type, so the snapshot is serialized the same way in every build of the
+/// Api, the Native AOT image included, and no overload takes <see cref="object"/>. The stores write and read the JSON
+/// as it is. A side that holds no JSON value (<c>default(JsonElement)</c>) is refused with
+/// <see cref="ArgumentException"/> when the record is built, so it never reaches the store's insert.
+/// </remarks>
+public sealed record AuditChanges(JsonElement? Before, JsonElement? After)
+{
+    private readonly JsonElement? _before = Defined(Before, nameof(Before));
+    private readonly JsonElement? _after = Defined(After, nameof(After));
+
+    /// <summary>The state before the change, or null.</summary>
+    public JsonElement? Before
+    {
+        get => _before;
+        init => _before = Defined(value, nameof(Before));
+    }
+
+    /// <summary>The state after the change, or null.</summary>
+    public JsonElement? After
+    {
+        get => _after;
+        init => _after = Defined(value, nameof(After));
+    }
+
+    private static JsonElement? Defined(JsonElement? side, string name) =>
+        side is { ValueKind: JsonValueKind.Undefined }
+            ? throw new ArgumentException("An audit snapshot side must be null or hold a JSON value.", name)
+            : side;
+
+    /// <summary>The snapshots <paramref name="before"/> and <paramref name="after"/> of one type; a null side stays null.</summary>
+    public static AuditChanges Of<T>(T? before, T? after, JsonTypeInfo<T> typeInfo) =>
+        Of(before, after, typeInfo, typeInfo);
+
+    /// <summary>The snapshots <paramref name="before"/> and <paramref name="after"/> of two types; a null side stays null.</summary>
+    public static AuditChanges Of<TBefore, TAfter>(
+        TBefore? before, TAfter? after, JsonTypeInfo<TBefore> beforeTypeInfo, JsonTypeInfo<TAfter> afterTypeInfo)
+    {
+        ArgumentNullException.ThrowIfNull(beforeTypeInfo);
+        ArgumentNullException.ThrowIfNull(afterTypeInfo);
+        return new AuditChanges(
+            before is null ? null : JsonSerializer.SerializeToElement(before, beforeTypeInfo),
+            after is null ? null : JsonSerializer.SerializeToElement(after, afterTypeInfo));
+    }
+}

@@ -61,7 +61,7 @@ internal static class ContactAuditRecord
 
     /// <summary>
     /// The record of a change of the two members, <paramref name="action"/> being <see cref="ConsentChangedAction"/> or
-    /// <see cref="OptedOutAction"/>. The before and after are JSON written through <see cref="ApiJsonContext"/>.
+    /// <see cref="OptedOutAction"/>. The before and after are JSON objects written through <see cref="ApiJsonContext"/>.
     /// </summary>
     public static AuditEntry Change(
         TenantId tenantId,
@@ -72,9 +72,7 @@ internal static class ContactAuditRecord
         ContactConsentAuditState after,
         DateTimeOffset now) =>
         Build(tenantId, action, actor, contactId, now,
-            new AuditChanges(
-                JsonSerializer.Serialize(before, ApiJsonContext.Default.ContactConsentAuditState),
-                JsonSerializer.Serialize(after, ApiJsonContext.Default.ContactConsentAuditState)),
+            AuditChanges.Of(before, after, ApiJsonContext.Default.ContactConsentAuditState),
             metadata: null);
 
     /// <summary>The record of a delete: the contact's do-not-contact flag in <c>metadata</c>, no name and no address.</summary>

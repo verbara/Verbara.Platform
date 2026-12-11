@@ -4,6 +4,7 @@ using Verbara.Platform.Core;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Verbara.Sdk.Pro.MultiTenant;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -35,12 +36,18 @@ internal static class GdprEndpoints
         [FromBody] GdprExportRequest body,
         [FromQuery] string? format,
         [FromServices] IGdprExportService exportService,
+        [FromServices] ITenantStore tenants,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(body.ContactId))
             return Results.BadRequest(new ErrorResponse("contactId is required"));
 
-        var tenantId = GetTenantId(context);
+        // Another tenant's contact only for the host tenant (CallerTenantScope), decided before anything is read.
+        var caller = await CallerTenantScope.ResolveAsync(context, tenants, ct);
+        if (caller is null)
+            return CallerTenantScope.Refusal();
+
+        var tenantId = caller.Resolved;
         var result = await exportService.ExportContactDataAsync(tenantId.Value, body.ContactId, ct);
 
         var normalizedFormat = string.IsNullOrWhiteSpace(format) ? "json" : format.ToLowerInvariant();
@@ -75,10 +82,11 @@ internal static class GdprEndpoints
 
     // --- Purge (contact) ------------------------------------------------------
 
-    private static async Task<Results<Ok<PurgeResult>, BadRequest<ErrorResponse>>> PurgeContactData(
+    private static async Task<Results<Ok<PurgeResult>, BadRequest<ErrorResponse>, JsonHttpResult<ErrorResponse>>> PurgeContactData(
         HttpContext context,
         [FromBody] GdprPurgeRequest body,
         [FromServices] IGdprPurgeService purgeService,
+        [FromServices] ITenantStore tenants,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(body.ContactId))
@@ -86,7 +94,12 @@ internal static class GdprEndpoints
         if (string.IsNullOrWhiteSpace(body.Reason))
             return TypedResults.BadRequest(new ErrorResponse("reason is required"));
 
-        var tenantId = GetTenantId(context);
+        // Another tenant's data only for the host tenant (CallerTenantScope), decided before anything is deleted.
+        var caller = await CallerTenantScope.ResolveAsync(context, tenants, ct);
+        if (caller is null)
+            return CallerTenantScope.Refusal();
+
+        var tenantId = caller.Resolved;
         var userId = context.User.FindFirst("sub")?.Value ?? "unknown";
 
         var result = await purgeService.PurgeContactDataAsync(
@@ -108,12 +121,13 @@ internal static class GdprEndpoints
 
     // --- Purge (user) ---------------------------------------------------------
 
-    private static async Task<Results<Ok<PurgeResult>, BadRequest<ErrorResponse>>> PurgeUserData(
+    private static async Task<Results<Ok<PurgeResult>, BadRequest<ErrorResponse>, JsonHttpResult<ErrorResponse>>> PurgeUserData(
         HttpContext context,
         [FromBody] GdprUserPurgeRequest body,
         [FromServices] IGdprPurgeService purgeService,
         [FromServices] PlatformEventBus eventBus,
         [FromServices] IAuditService audit,
+        [FromServices] ITenantStore tenants,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(body.UserId))
@@ -125,7 +139,12 @@ internal static class GdprEndpoints
         if (!string.Equals(confirmHeader, "true", StringComparison.OrdinalIgnoreCase))
             return TypedResults.BadRequest(new ErrorResponse("X-Confirm-Purge: true header is required to confirm destructive operation"));
 
-        var tenantId = GetTenantId(context);
+        // Before the purge, the revocation event and the audit entry: a refusal changes nothing.
+        var caller = await CallerTenantScope.ResolveAsync(context, tenants, ct);
+        if (caller is null)
+            return CallerTenantScope.Refusal();
+
+        var tenantId = caller.Resolved;
         var performedBy = context.User.FindFirst("sub")?.Value ?? "unknown";
 
         var result = await purgeService.PurgeUserDataAsync(
@@ -163,17 +182,21 @@ internal static class GdprEndpoints
 
     // --- Purge Preview --------------------------------------------------------
 
-    private static async Task<Results<Ok<UserPurgePreview>, BadRequest<ErrorResponse>>> PurgePreview(
+    private static async Task<Results<Ok<UserPurgePreview>, BadRequest<ErrorResponse>, JsonHttpResult<ErrorResponse>>> PurgePreview(
         HttpContext context,
         [FromQuery] string userId,
         [FromServices] IGdprPurgeService purgeService,
+        [FromServices] ITenantStore tenants,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(userId))
             return TypedResults.BadRequest(new ErrorResponse("userId query parameter is required"));
 
-        var tenantId = GetTenantId(context);
-        var preview = await purgeService.PreviewUserPurgeAsync(tenantId.Value, userId, ct);
+        var caller = await CallerTenantScope.ResolveAsync(context, tenants, ct);
+        if (caller is null)
+            return CallerTenantScope.Refusal();
+
+        var preview = await purgeService.PreviewUserPurgeAsync(caller.Resolved.Value, userId, ct);
         return TypedResults.Ok(preview);
     }
 
@@ -234,13 +257,6 @@ internal static class GdprEndpoints
     }
 
     // --- Helpers --------------------------------------------------------------
-
-    private static TenantId GetTenantId(HttpContext context)
-    {
-        if (context.Items.TryGetValue("TenantId", out var val) && val is TenantId tid)
-            return tid;
-        throw new InvalidOperationException("Tenant ID not resolved");
-    }
 
     /// <summary>
     /// Adapts a <see cref="GdprExportResult"/> (the rich service result) into the

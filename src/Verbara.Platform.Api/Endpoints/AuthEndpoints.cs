@@ -576,17 +576,17 @@ internal static class AuthEndpoints
         var features = new Dictionary<string, bool>(featureRegistry?.GetFeatures() ?? new Dictionary<string, bool>());
 
         var idleMinutes = (await configStore.GetAsync(user.TenantId.Value, ct))?.SessionIdleTimeoutMinutes ?? 30;
+        var tenantType = await TenantTypeOfAsync(tenantStore, user.TenantId, ct);
 
         return Results.Ok(new TokenResponse(
             accessToken,
             expiresAt,
             new TokenUserDto(user.UserId.Value, user.Email, user.DisplayName, user.Role.ToString().ToLowerInvariant()),
             user.TenantId.Value,
-            ReportedPermissions(
-                EffectivePermissions(permissions, user.Role),
-                await IsPlatformTenantAsync(tenantStore, user.TenantId, ct)),
+            ReportedPermissions(EffectivePermissions(permissions, user.Role), tenantType == TenantType.Platform),
             features,
-            idleMinutes));
+            idleMinutes,
+            TenantTypeName(tenantType)));
     }
 
     /// <summary>
@@ -639,10 +639,24 @@ internal static class AuthEndpoints
         isPlatformTenant ? effective : [.. effective.Where(p => !HostOnlyPermissions.Contains(p))];
 
     /// <summary>
-    /// Whether <paramref name="tenantId"/> is the Platform tenant. A tenant the store does not know is not.
+    /// The type of <paramref name="tenantId"/>, or <see langword="null"/> when the store does not know it: the one
+    /// tenant read a token response makes, for both the host-only filter and the reported <c>tenantType</c>.
     /// </summary>
-    private static async Task<bool> IsPlatformTenantAsync(ITenantStore tenantStore, TenantId tenantId, CancellationToken ct) =>
-        (await tenantStore.GetAsync(tenantId.Value, ct))?.Type == TenantType.Platform;
+    private static async Task<TenantType?> TenantTypeOfAsync(ITenantStore tenantStore, TenantId tenantId, CancellationToken ct) =>
+        (await tenantStore.GetAsync(tenantId.Value, ct))?.Type;
+
+    /// <summary>
+    /// The <c>tenantType</c> a token response reports: <c>platform</c>, <c>partner</c> or <c>customer</c>, or
+    /// <see langword="null"/> (omitted) for a tenant the store does not know. It informs the client only and changes
+    /// no authorization decision.
+    /// </summary>
+    internal static string? TenantTypeName(TenantType? type) => type switch
+    {
+        TenantType.Platform => "platform",
+        TenantType.Partner => "partner",
+        TenantType.Customer => "customer",
+        _ => null,
+    };
 
     // ─── Logout ─────────────────────────────────────────────────────────────────
 
@@ -1361,9 +1375,10 @@ internal static class AuthEndpoints
         // Fallback: if RBAC store returned empty and user has a privileged role,
         // grant role-based default permissions so the frontend can render correctly.
         // The body then leaves out the host-only ids outside the Platform tenant; the token below is unfiltered.
+        var tenantType = await TenantTypeOfAsync(tenantStore, user.TenantId, ct);
         var effectivePermissions = ReportedPermissions(
             EffectivePermissions(permissions, user.Role),
-            await IsPlatformTenantAsync(tenantStore, user.TenantId, ct));
+            tenantType == TenantType.Platform);
 
         var (accessToken, expiresAt) = await jwtService.GenerateAccessTokenAsync(user, permissions, ct);
 
@@ -1393,7 +1408,8 @@ internal static class AuthEndpoints
             user.TenantId.Value,
             effectivePermissions,
             features,
-            idleMinutes));
+            idleMinutes,
+            TenantTypeName(tenantType)));
     }
 
     // Thin wrappers over the shared RefreshTokenCookie source of truth so call
@@ -1488,7 +1504,8 @@ internal sealed record TokenResponse(
     string? TenantId = null,
     string[]? Permissions = null,
     Dictionary<string, bool>? Features = null,
-    int? SessionIdleTimeoutMinutes = null);
+    int? SessionIdleTimeoutMinutes = null,
+    string? TenantType = null);
 
 internal sealed record TokenUserDto(string Id, string Email, string DisplayName, string Role);
 

@@ -3,6 +3,7 @@ using Verbara.Platform.Bot;
 using Verbara.Platform.Core;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -59,7 +60,7 @@ internal static class BotEndpoints
             tenantId, category: "config", action: "bot.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: config.BotId.Value, targetType: "bot",
-            changes: new AuditChanges(Before: null, After: new { config.BotId, config.Name, config.IsActive }),
+            changes: AuditChanges.Of(before: null, after: new BotAudit(BotId: config.BotId, Name: config.Name, IsActive: config.IsActive), ApiJsonContext.Default.BotAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -93,7 +94,7 @@ internal static class BotEndpoints
         if (existing is null)
             return TypedResults.NotFound();
 
-        var before = new { existing.BotId, existing.Name, existing.IsActive };
+        var before = new BotAudit(BotId: existing.BotId, Name: existing.Name, IsActive: existing.IsActive);
 
         if (body.Name is not null) existing.Name = body.Name;
         if (body.DefaultFlowId is not null)
@@ -109,7 +110,7 @@ internal static class BotEndpoints
             tenantId, category: "config", action: "bot.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "bot",
-            changes: new AuditChanges(Before: before, After: new { existing.BotId, existing.Name, existing.IsActive }),
+            changes: AuditChanges.Of(before: before, after: new BotAudit(BotId: existing.BotId, Name: existing.Name, IsActive: existing.IsActive), ApiJsonContext.Default.BotAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -139,7 +140,7 @@ internal static class BotEndpoints
             tenantId, category: "config", action: "bot.deleted", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "bot",
-            changes: new AuditChanges(Before: new { existing.BotId, existing.Name, existing.IsActive }, After: null),
+            changes: AuditChanges.Of(before: new BotAudit(BotId: existing.BotId, Name: existing.Name, IsActive: existing.IsActive), after: null, ApiJsonContext.Default.BotAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

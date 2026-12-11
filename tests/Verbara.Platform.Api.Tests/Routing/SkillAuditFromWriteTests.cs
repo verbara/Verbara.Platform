@@ -1,9 +1,11 @@
+using System.Text.Json;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using FluentAssertions.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Verbara.Platform.Api.Endpoints;
+using Verbara.Platform.Api.Serialization;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 using Verbara.Platform.Queues;
@@ -93,11 +95,12 @@ public sealed class SkillAuditFromWriteTests
     }
 
     [Fact]
-    public void AuditedAssignment_ShouldWriteTheCamelCaseJsonObject_WhenGivenAnAssignment()
+    public void AuditChangesOf_ShouldWriteTheCamelCaseJsonObject_WhenGivenAnAssignment()
     {
         // The Storage.Postgres audit test records this exact text as a literal (that project does not reference the
         // Api), so the two stay tied here.
-        SkillEndpoints.AuditedAssignment(new AgentSkillDto("a-1", "Billing", 5))
+        AuditChanges.Of(null, new AgentSkillDto("a-1", "Billing", 5), ApiJsonContext.Default.AgentSkillDto)
+            .After!.Value.GetRawText()
             .Should().Be("""{"agentId":"a-1","skillName":"Billing","proficiency":5}""");
     }
 
@@ -125,10 +128,11 @@ public sealed class SkillAuditFromWriteTests
         return page.Items;
     }
 
-    private static JsonObject AuditedAssignment(object? value)
+    private static JsonObject AuditedAssignment(JsonElement? value)
     {
-        value.Should().BeOfType<string>("an audited assignment is stored as a JSON string, not as a record");
-        var node = JsonNode.Parse((string)value!);
+        value.Should().NotBeNull();
+        value!.Value.ValueKind.Should().Be(JsonValueKind.Object, "an audited assignment is recorded as a JSON object");
+        var node = JsonNode.Parse(value.Value.GetRawText());
         node.Should().BeOfType<JsonObject>();
         return (JsonObject)node!;
     }
