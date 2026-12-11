@@ -592,6 +592,20 @@ class RealRenderTests(_Base):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("docker/docker-compose.fixture.yml: platform-api, realtime read env_file", r.stderr)
 
+    def test_env_file_probe_failure_exits_2_with_its_error_not_the_callers_file(self):
+        # A render with every profile on fails (a profiled service depends on an undefined one) while the default
+        # render works: the guard reports that error instead of rendering from the operator's own .env.fixture.
+        stack = self._ENV_FILE_STACK + ("  extra:\n    image: example.invalid/extra:render\n    profiles: [extra]\n"
+                                        "    depends_on: [ghost]\n")
+        root, reg = self._git_tree({"docker/docker-compose.fixture.yml": stack,
+                                    "docker/.env.fixture.example": self._ENV_FILE_EXAMPLE},
+                                   {"bases": ["docker/docker-compose.fixture.yml"], "overlays": {}, "exempt": {}})
+        self._write("docker/.env.fixture", self._ENV_FILE_EXAMPLE, root=root)
+        r = self._run("--root", root, "--registry", reg)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("docker/docker-compose.fixture.yml", r.stderr)
+        self.assertIn("ghost", r.stderr)
+
     def test_r5_reads_the_healthcheck_of_a_profiled_redis(self):
         stack = _FIXTURE_STACK.format(api_extra=_POOL_LINE, redis_extra="    profiles: [cluster]")
         stack = stack.replace("    depends_on:\n      redis:\n        condition: service_healthy\n", "")
@@ -614,6 +628,14 @@ class RealRenderTests(_Base):
             if saved is not None:
                 os.environ["PLATFORM_API_IMAGE"] = saved
         self.assertEqual(services["platform-api"]["image"], "render-only.invalid/verbara-platform-api:render")
+
+    def test_production_redis_keeps_its_data_in_a_named_volume(self):
+        # The Api's signing keys live in this Redis: a `down` and `up` without a volume would refuse every token issued.
+        mod = _load_module()
+        with tempfile.NamedTemporaryFile("w", suffix=".env") as empty:
+            services, _ = mod.render(_REPO, ("docker/docker-compose.production.yml",), empty.name)
+        mounts = [(v.get("type"), v.get("target")) for v in services["redis"].get("volumes", [])]
+        self.assertIn(("volume", "/data"), mounts)
 
     def test_every_registered_render_renders_in_a_clean_environment(self):
         # Only PATH and HOME inherited, as on a CI runner without docker/.env*: no render may stop on a variable.

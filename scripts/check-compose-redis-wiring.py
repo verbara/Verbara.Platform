@@ -238,13 +238,14 @@ def env_file_override(root, files, env, empty_env_file, override_path):
 
     A service that reads `env_file:` (production's `.env.production`) is rendered from what an operator who copied the
     example gets, never from a file on the caller's machine (gitignored, absent in CI). The services are listed by a
-    render that does not read env files (`--no-env-resolution`), with every profile on; when that render fails, the
-    default render reports why."""
+    render that does not read env files (`--no-env-resolution`), with every profile on; when that render fails, its
+    error is the guard's (exit 2): rendering on without the override would read the caller's own env file."""
     where = render_name(files)
     probe = _compose(root, files, env, ["--profile", "*", "config", "--format", "json", "--no-env-resolution"],
                      empty_env_file)
     if probe.returncode != 0:
-        return None
+        raise InputError(f"{where}: 'docker compose --profile * config --no-env-resolution' failed to render "
+                         f"(exit {probe.returncode}): {probe.stderr.strip()}")
     readers = sorted(name for name, svc in parse(probe.stdout, where).items()
                      if isinstance(svc, dict) and svc.get("env_file"))
     if not readers:
