@@ -157,7 +157,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the stack with a `redis-cli ping` health check, platform-api and realtime wait for it to be healthy, and the example
   sets `ConnectionStrings__Redis`, `ConnectionStrings__IdentityRedis` and
   `Identity__JwtKeyRotation__UseRotationPool=true`. The compose Redis check now covers the production stack, rendered
-  with each `env_file` read from the stack's example (#PR2).
+  with each `env_file` read from the stack's example (#793).
 - **The demo seed creates working agents and reports every refused call.** `docker/demo/demo-reset.sh` linked its
   agents to user ids it chose itself, which no user has, so the Api refused every agent; it now uses the id the Api
   returns for each user, and each seeded agent can sign in and connect to the hub. Every Api call of the seed goes through one helper:
@@ -211,7 +211,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ConnectionStrings__IdentityRedis=redis:6379` and `Identity__JwtKeyRotation__UseRotationPool=true`, or the console
   still signs in without going live. `redis` now starts without `--profile cluster`. Access tokens issued before are
   refused after the first start; the refresh token renews them. Details:
-  `docs/operations/upgrade-identity-key-prefix.md`, section 3 (#PR2).
+  `docs/operations/upgrade-identity-key-prefix.md`, section 3 (#793).
 
 ## [2.44.0] - 2026-12-09
 
