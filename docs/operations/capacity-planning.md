@@ -55,6 +55,10 @@ production.
 A single Platform.Api + Postgres instance on dev hardware (AMD Ryzen 9 9900X /
 60 GB RAM / docker-compose) was measured against `scripts/jwt-sweep.sh`:
 
+> **Note (v2.45.0):** `docker-compose.full.yml` now signs access tokens from the shared Redis key pool (#791). The
+> `jwt-sweep.sh` / `load-test.sh` figures in this table were taken on `full.yml` before that change; do not compare
+> them with a run on v2.45.0 or later.
+
 | JWT login rate (req/s) | OK %    | p99 ms   | Verdict on this instance |
 |------------------------|---------|---------:|--------------------------|
 | 10                     | 100.0   |     189  | comfortable              |
