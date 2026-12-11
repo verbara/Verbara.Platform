@@ -150,7 +150,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Redis__ConnectionString` and `docker-compose.full.yml`'s commented identity Redis block are gone. CI renders every
   compose stack under `docker/` and fails when one leaves the two hosts on different Redis settings or prefixes, keeps
   Redis behind a profile or without a health check, sets `Redis__ConnectionString`, or is not registered with the
-  check (`scripts/check-compose-redis-wiring.py`, formerly `check-scale-backplane.py`).
+  check (`scripts/check-compose-redis-wiring.py`, formerly `check-scale-backplane.py`) (#791).
 - **The demo seed creates working agents and reports every refused call.** `docker/demo/demo-reset.sh` linked its
   agents to user ids it chose itself, which no user has, so the Api refused every agent; it now uses the id the Api
   returns for each user, and each seeded agent can sign in and connect to the hub. Every Api call of the seed goes through one helper:
@@ -158,7 +158,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the script exits 1 when there is one. The seed no longer sends the calls the Api refuses on a fresh demo stack
   (objects in the `platform` tenant, the tenant and admin setup already creates, dispositions, the scheduled report),
   sends its rate card with the Api's usage types and rate fields, names only what it created, and ends with a
-  community-mode notice.
+  community-mode notice (#791).
 
 ### Upgrading
 
@@ -193,12 +193,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `null` instead, run `UPDATE agents SET state_changed_at = NULL;` before upgrading again.
 - **Realtime defaults to the Api's identity key prefix (`asterisk:identity:`).** Nothing to do unless a deployment
   sets `Identity__Redis__KeyPrefix` on the Api only: then set the same value on Realtime before upgrading. The Helm
-  chart and `docker-compose.reference-smb.yml` keep setting it on Realtime, which older Realtime images still need.
+  chart and `docker-compose.reference-smb.yml` keep setting it on Realtime, which older Realtime images still need (#791).
 - **`docker-compose.full.yml` and demo installations move the Api to the signing-key pool on their first start.**
   Access tokens issued before the upgrade are refused after it; on `docker-compose.full.yml` the session's refresh
   token still renews them, and the console requests that renewal when a request is refused. A demo reset
   (`demo-reset.sh`) starts from empty volumes, so users sign in again with the accounts it prints. Details:
-  `docs/operations/upgrade-identity-key-prefix.md`.
+  `docs/operations/upgrade-identity-key-prefix.md` (#791).
 
 ## [2.44.0] - 2026-12-09
 
