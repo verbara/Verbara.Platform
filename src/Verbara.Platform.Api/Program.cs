@@ -1320,9 +1320,9 @@ builder.Services.AddAuthorization(options =>
         p.AddRequirements(new PlatformAdminRequirement(allowPartnerDelegation: true)));
 
     // ─── Permission-gated admin surfaces (ADR-0037) ──────────────────────────
-    // Each of these double-locks a surface: PlatformAdminRequirement combines the
-    // host-tenant gate with an explicit RBAC permission, so only platform admins
-    // holding that permission get through. The ids come from PlatformAdminPermissions
+    // Each PlatformAdminRequirement below double-locks a surface: the host-tenant gate
+    // plus an explicit RBAC permission, so only platform admins holding that permission
+    // get through. The audit pair is not host-only (see there). The ids come from PlatformAdminPermissions
     // rather than string literals: PermissionResolver.HasPermission is an exact
     // set-membership test, so a gate naming an id that PermissionSeeder does not
     // catalogue can never be satisfied on its permission — a guard test asserts every
@@ -1343,9 +1343,9 @@ builder.Services.AddAuthorization(options =>
         Verbara.Platform.Api.Endpoints.CreditLedgerEndpoints.GrantPolicy,
         p => p.AddRequirements(new PlatformAdminRequirement(PlatformAdminPermissions.CreditsGrant)));
 
-    // R5.2 PB.1 — audit log viewer + export. Two policies so the export surface
-    // can be revoked independently of read access (compliance scenarios where
-    // viewing in-app is fine but mass extract requires extra approval).
+    // R5.2 PB.1 — audit log viewer + export: any tenant, on the permission; each reads its
+    // own tenant, another tenant's is host-only and decided in AuditAdminEndpoints.
+    // Two policies so export can be revoked from a role independently of read access.
     options.AddPolicy(
         Verbara.Platform.Api.Endpoints.Audit.AuditAdminEndpoints.QueryPolicy,
         p => p.AddRequirements(new TenantPermissionRequirement(PlatformAdminPermissions.AuditView)));

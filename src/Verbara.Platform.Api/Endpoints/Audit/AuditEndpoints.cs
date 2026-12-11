@@ -23,18 +23,14 @@ namespace Verbara.Platform.Api.Endpoints.Audit;
 ///   <item><description><c>GET /admin/audit/events</c> — paginated query with rich filters.</description></item>
 ///   <item><description><c>GET /admin/audit/export</c> — streaming CSV / JSON export of the same filter shape.</description></item>
 /// </list>
-/// Both endpoints scope to the caller's tenant unless an explicit
-/// <c>tenantId</c> override is provided AND the caller passes the
-/// PlatformAdmin gate (handled by the <c>AuditAdminGate</c> /
-/// <c>AuditAdminExportGate</c> policies wired in <c>Program.cs</c>).
-///
-/// Wired in <c>Program.cs</c> via:
-/// <code>
-/// options.AddPolicy(AuditAdminEndpoints.QueryPolicy,
-///     p => p.AddRequirements(new PlatformAdminRequirement(PlatformAdminPermissions.AuditView)));
-/// options.AddPolicy(AuditAdminEndpoints.ExportPolicy,
-///     p => p.AddRequirements(new PlatformAdminRequirement(PlatformAdminPermissions.AuditExport)));
-/// </code>
+/// A caller of any tenant type (Platform, Partner or Customer) that holds the
+/// permission passes the gate (<c>TenantPermissionRequirement</c>, the
+/// <c>AuditAdminGate</c> / <c>AuditAdminExportGate</c> policies wired in
+/// <c>Program.cs</c>), and both endpoints read the tenant of the caller's
+/// credential, never the tenant header. Another tenant's audit, named by the
+/// <c>tenantId</c> parameter, is read only by an <c>Admin</c>-role caller of the
+/// host tenant; that decision is made here, in <see cref="ResolveTenantScopeAsync"/>,
+/// not by the gate.
 ///
 /// The legacy <c>/admin/audit</c> endpoints in <see cref="AuditEndpoints"/>
 /// (root namespace) remain wired with the <c>AdminOnly</c> policy for
@@ -220,6 +216,10 @@ internal static class AuditAdminEndpoints
     private static async Task<(TenantId Tenant, ForbidHttpResult? Error)> ResolveTenantScopeAsync(
         HttpContext context, ITenantStore tenants, string? requestedTenant, CancellationToken ct)
     {
+        // The credential's tenant, never the header: no tenant claim, a non-host impersonator, or a
+        // non-host caller whose header names another tenant is refused (CallerTenantScope). A tenantId
+        // naming another tenant is honoured only for an Admin-role caller of the host tenant; anyone
+        // else is refused rather than silently scoped back to its own tenant.
         var caller = await CallerTenantScope.ResolveAsync(context, tenants, ct);
         if (caller is null)
             return (default, TypedResults.Forbid());
