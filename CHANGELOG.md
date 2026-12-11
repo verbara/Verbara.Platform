@@ -34,6 +34,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   parameter of the audit viewer routes, are honoured only for the host tenant; a credential without a tenant answers
   403. A tenant's own administrator, and the host, still do all of this. See **Upgrading**. (#792)
 
+- **An audit event's `before` and `after` snapshots are recorded as JSON objects.** Events recorded from this version
+  on carry each snapshot as a JSON object of its named fields (an array for a list, such as a user's roles) in
+  `GET /admin/audit/events`, `GET /admin/audit`, `GET /admin/audit/{entityType}/{entityId}` and the JSON export,
+  in every build of the Api. Before, the published image recorded most snapshots as the text of a runtime object
+  (for example `"{ TenantId = tenant-a, Name = TENANT-A, Type = Customer }"`), and a skill deletion recorded the bare
+  skill name; it is now `{"name":"<skill>"}`. Events recorded by earlier versions keep their snapshot as stored: a
+  text snapshot is still served as that JSON string. The CSV export is unchanged. See **Upgrading**. (#792)
+
 ### Removed
 
 - **A queue's CSAT settings no longer have a template choice.** The `csat` object of the admin queue API (create,
@@ -205,6 +213,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sign-in events while impersonating it. No configuration, schema or seed step is needed. A Partner that needs any of
   these asks the installation operator, or the child's own administrator does it. To keep a tenant role from
   exporting its audit, remove `system:audit:export` from that role (the `Admin` role passes every permission check). (#792)
+- **Audit snapshots: no schema step, and stored events are not rewritten.** A consumer of an audit event's `before` or
+  `after` accepts both a JSON object (or array) and a JSON string: the string is the text an earlier version stored.
+  (#792)
 
 ## [2.44.0] - 2026-12-09
 
