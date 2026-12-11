@@ -318,7 +318,10 @@ services:
       ConnectionStrings__Redis: "redis:6379${REDIS_PASSWORD:+,password=${REDIS_PASSWORD}}"
       ConnectionStrings__IdentityRedis: "redis:6379${REDIS_PASSWORD:+,password=${REDIS_PASSWORD}}"
       # MUST equal the API's key prefix (the API sets none and uses this default
-      # of RedisIdentityOptions; realtime's own fallback differs).
+      # of RedisIdentityOptions). Realtime images of v2.44.0 and older fall back to
+      # verbara:platform:identity:; from the release whose CHANGELOG says Realtime
+      # defaults to the Api's identity key prefix, both fall back to this value. Keep
+      # the pin while PLATFORM_API_TAG may name an older image.
       Identity__Redis__KeyPrefix: "asterisk:identity:"
     depends_on:
       connection-settings:

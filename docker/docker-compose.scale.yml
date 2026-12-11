@@ -11,19 +11,19 @@
 #    bind would conflict (only one container can own host:5000). Each
 #    replica still listens on its container-local 5000 — accessed via
 #    the nginx LB.
-# 2. Activates the rotation pool + Redis-backed JWT key store via the
-#    flags `Identity:JwtKeyRotation:UseRotationPool=true` +
-#    `RequireRedisStore=true`. Without these, replicas would generate
-#    per-replica RSA keys → tokens issued by replica A would reject on
-#    replica B.
-# 3. Activates the cross-replica auth cache pubsub via
-#    `ConnectionStrings:IdentityRedis=redis:6379`, and puts every replica
-#    on the push backplane via `ConnectionStrings:Redis=redis:6379` (the
-#    Redis Realtime uses): the cross-replica push relay, the Agent Assist
+# 2. Requires the rotation pool's Redis-backed JWT key store
+#    (`RequireRedisStore=true`, with `Identity:JwtKeyRotation:UseRotationPool=true`,
+#    which full.yml already sets). Without the shared store, replicas would
+#    generate per-replica RSA keys → tokens issued by replica A would reject
+#    on replica B.
+# 3. Keeps the cross-replica auth cache pubsub
+#    (`ConnectionStrings:IdentityRedis=redis:6379`) and the push backplane
+#    (`ConnectionStrings:Redis=redis:6379`, the Redis Realtime uses) that
+#    full.yml already sets: the cross-replica push relay, the Agent Assist
 #    stream events served from any replica, and the shared Agent Assist
 #    live-session list. scripts/check-compose-redis-wiring.py keeps it so.
-# 4. Drops the profile gate on the redis service so it runs by default
-#    with this override applied.
+# 4. Keeps the redis service without a profile (full.yml starts it by
+#    default; the reset holds should a profile come back there).
 # 5. Adds an nginx round-robin LB owning 127.0.0.1:5000 (host loopback
 #    only) → platform-api:5000. nginx resolves platform-api at startup,
 #    picks up all replica IPs via Docker embedded DNS, and round-robins
@@ -105,8 +105,7 @@ services:
       - effective_cache_size=2GB
 
   redis:
-    # full.yml gates redis on the `cluster` / `identity-redis` profiles.
-    # Reset that gating so this override turns it on unconditionally.
+    # full.yml starts redis without a profile; the reset keeps it so should a profile come back there.
     profiles: !reset []
 
   nginx-lb:
