@@ -5,6 +5,7 @@ using Verbara.Platform.Core;
 using Verbara.Platform.Identity;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Sdk.Pro.MultiTenant;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -81,9 +82,10 @@ internal static class AuthAdminEndpoints
         return TypedResults.Ok(TenantAuthConfigResponse.FromConfig(config));
     }
 
-    private static async Task<Results<Ok<PagedResult<AuthEvent>>, UnauthorizedHttpResult>> ListEvents(
+    private static async Task<Results<Ok<PagedResult<AuthEvent>>, JsonHttpResult<ErrorResponse>>> ListEvents(
         HttpContext context,
         [FromServices] AuthEventService authEvents,
+        [FromServices] ITenantStore tenants,
         int page = 1,
         int pageSize = 50,
         string? userId = null,
@@ -92,10 +94,14 @@ internal static class AuthAdminEndpoints
         DateRangeEnd? endDate = null,
         CancellationToken ct = default)
     {
-        var tenantId = GetTenantId(context);
-        if (tenantId is null)
-            return TypedResults.Unauthorized();
+        // Refused to a credential without a tenant, a non-host impersonator (a Partner impersonating its child) and a
+        // non-host caller whose header names another tenant (CallerTenantScope). When admitted, the read stays the
+        // credential's own tenant: the header is never followed here, not even for the host.
+        var caller = await CallerTenantScope.ResolveAsync(context, tenants, ct);
+        if (caller is null)
+            return CallerTenantScope.Refusal();
 
+        var tenantId = caller.Credential.Value;
         var query = new AuthEventQuery(
             UserId: userId,
             EventType: eventType,
