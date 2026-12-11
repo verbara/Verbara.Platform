@@ -62,10 +62,11 @@ docker compose -f docker/docker-compose.full.yml up -d
 
 First boot pulls + builds images (~3-5 min). Subsequent starts are seconds.
 
-> **Optional profiles.** Add `--profile cluster` (Redis backplane for
-> multi-node), `--profile identity-redis` (Redis-backed JTI revocation +
-> MFA caches), or `--profile s3` (MinIO at `:9000` / console `:9001`).
-> Default profile is single-node, in-memory caches, local-disk recordings.
+> **Redis starts with the stack.** The Api and Realtime share it: the Api's
+> events reach the console through it, and the Api signs sign-in tokens with
+> keys it keeps there, which Realtime reads to accept them.
+> **Optional profile.** Add `--profile s3` (MinIO at `:9000` / console
+> `:9001`); without it recordings stay on local disk.
 
 ---
 

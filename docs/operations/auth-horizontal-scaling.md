@@ -25,10 +25,12 @@ Before flipping the deployment to N>1 replicas:
       `IJtiRevocationCache` holds revoked impersonation tokens (an impersonation session that is
       ended, revoked or timed out revokes its token); with the in-memory default a revocation holds
       only on the replica that wrote it and is lost when that replica restarts
-- [ ] Platform.Realtime: `ConnectionStrings:IdentityRedis` and `Identity:Redis:KeyPrefix` set to the
-      same values as the Api. Realtime validates Api tokens with the shared key pool and refuses, at
-      connect, an impersonation token revoked in the shared `IJtiRevocationCache`; without the shared
-      store only the Api refuses it
+- [ ] Platform.Realtime: `ConnectionStrings:IdentityRedis` set to the same Redis as the Api. Both
+      hosts default to the same `Identity:Redis:KeyPrefix` (`asterisk:identity:`), so Realtime needs no
+      prefix; when one is set, it must be the same value on both (Realtime images of v2.44.0 and older
+      default to `verbara:platform:identity:` and need the Api's prefix set explicitly). Realtime
+      validates Api tokens with the shared key pool and refuses, at connect, an impersonation token
+      revoked in the shared `IJtiRevocationCache`; without the shared store only the Api refuses it
 - [ ] `RedisAuthCacheInvalidator` listening on `asterisk:auth:invalidate` (ADR-0010)
 - [ ] AuthWriteQueue registered as `IHostedService` (ADR-0011)
 - [ ] Server GC enabled in `Verbara.Platform.Api.csproj`:
