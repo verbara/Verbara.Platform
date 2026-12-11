@@ -4,7 +4,8 @@ What an operator meets when moving a Platform installation to the first release 
 `CHANGELOG.md` **Fixed** and **Upgrading**). The Api and Realtime keep the signing keys of sign-in tokens, and the
 revoked impersonation tokens, in one Redis under one key prefix. Before this release Realtime defaulted to a different
 prefix than the Api, and `docker-compose.full.yml` and the demo stack did not put the Api on that Redis at all, so on
-those stacks the console signed in but the hub refused every token and no live event reached it.
+those stacks the console signed in but the hub refused every token and no live event reached it. The production
+stack had the same fault for another reason (section 3) and needs one edit to `docker/.env.production`.
 
 ## 1. Realtime defaults to the Api's key prefix
 
@@ -47,7 +48,37 @@ The `Redis__ConnectionString` the demo stack used to set on the Api is gone; no 
 these files should make the same three additions to `platform-api`, with the values Realtime already uses.
 `scripts/check-compose-redis-wiring.py` checks every shipped stack this way in CI.
 
-## 3. The demo seed reports what the Api refuses
+## 3. The production stack starts Redis and puts both hosts on it
+
+`docker/docker-compose.production.yml` used to start `redis` only under the `cluster` profile, and
+`docker/.env.production.example` gave the services only `Redis__ConnectionString`, which no host reads. So a production
+stack set up from the example ran no Redis, the Api signed with a key Realtime never saw, and the console signed in
+but the hub refused every token. Now `redis` starts with the stack, has a `redis-cli ping` health check, and
+platform-api and realtime wait for it to be healthy.
+
+**Your `docker/.env.production` is yours: the upgrade does not change it.** Before you start the new compose file,
+edit it as the example now reads:
+
+1. Delete the `Redis__ConnectionString=...` line.
+2. Add these three lines:
+
+   ```sh
+   ConnectionStrings__Redis=redis:6379
+   ConnectionStrings__IdentityRedis=redis:6379
+   Identity__JwtKeyRotation__UseRotationPool=true
+   ```
+
+3. Leave `Identity__Redis__KeyPrefix` unset: both services then use the same default prefix.
+
+Without step 2 the stack starts as before, Redis included, and the console still never goes live. If you started the
+old file with `--profile cluster`, drop the flag; Redis starts without it.
+
+On its first start with these lines the Api signs from the signing-key pool in Redis instead of the key file in its
+container, as on `docker-compose.full.yml` (section 2): access tokens issued before are refused, and the refresh token,
+kept in Postgres's `pgdata` volume as on that stack, is expected to renew them (measured on
+`docker-compose.full.yml`; the production stack keeps refresh tokens the same way).
+
+## 4. The demo seed reports what the Api refuses
 
 `docker/demo/demo-reset.sh` sends every Api call through one helper: a call the Api refuses is printed with its method,
 path and status, the seed continues, the summary lists the refused calls and the script exits 1 when there is one.
@@ -56,8 +87,9 @@ connect to the hub. The script no longer seeds what the demo stack refuses: obje
 dispositions (they belong to a campaign) and the scheduled report (it needs a licence the demo stack does not mount).
 It ends with a notice that the stack runs in community mode.
 
-## 4. Rolling back
+## 5. Rolling back
 
-Rolling back the images alone is safe. The compose keys are additive and an older Api reads them too. An older Realtime
+Rolling back the images alone is safe. The compose keys are additive and an older Api reads them too, in
+`docker/.env.production` as well. An older Realtime
 image falls back to `verbara:platform:identity:` again, so after a rollback of Realtime set
 `Identity__Redis__KeyPrefix=asterisk:identity:` on it, or the hub refuses the Api's tokens.

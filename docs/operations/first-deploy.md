@@ -14,6 +14,11 @@ the end of this guide you will have:
 > setup wizard. Keep `docker/.env` with the `SERVICE_KEY` of
 > [Step 2](../getting-started.md#step-2--start-the-full-stack): every
 > `docker compose -f docker/docker-compose.full.yml` command below reads it.
+> On `docker/docker-compose.production.yml` instead, keep the Redis lines of
+> `docker/.env.production.example` in `docker/.env.production`
+> (`ConnectionStrings__Redis`, `ConnectionStrings__IdentityRedis`,
+> `Identity__JwtKeyRotation__UseRotationPool=true`): without them the console
+> signs in but never shows live agent states.
 
 ---
 
