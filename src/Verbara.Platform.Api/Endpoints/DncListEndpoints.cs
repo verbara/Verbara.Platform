@@ -119,7 +119,7 @@ internal static class DncListEndpoints
             new TenantId(tenantId), category: "config", action: "dnc_list.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "dnc_list",
-            changes: new AuditChanges(Before: null, After: MapToDto(list)),
+            changes: AuditChanges.Of(before: null, after: MapToDto(list), ApiJsonContext.Default.DncListDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -156,7 +156,7 @@ internal static class DncListEndpoints
             new TenantId(tenantId), category: "config", action: "dnc_list.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "dnc_list",
-            changes: new AuditChanges(Before: before, After: MapToDto(existing)),
+            changes: AuditChanges.Of(before: before, after: MapToDto(existing), ApiJsonContext.Default.DncListDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -180,7 +180,7 @@ internal static class DncListEndpoints
             new TenantId(tenantId), category: "config", action: "dnc_list.deleted", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "dnc_list",
-            changes: new AuditChanges(Before: before is null ? null : MapToDto(before), After: null),
+            changes: AuditChanges.Of(before: before is null ? null : MapToDto(before), after: null, ApiJsonContext.Default.DncListDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

@@ -46,8 +46,8 @@ public sealed class AuditEntriesNormalizationTests
                 actorType: "user",
                 actorId: "alice",
                 changes: new AuditChanges(
-                    Before: new { Status = "Active" },
-                    After: new { Status = "Suspended" }),
+                    Before: Element("""{"status":"Active"}"""),
+                    After: Element("""{"status":"Suspended"}""")),
                 integrityHash: "sha256:deadbeef");
 
             await store.SaveAsync(entry, CancellationToken.None);
@@ -87,12 +87,10 @@ public sealed class AuditEntriesNormalizationTests
     }
 
     [Fact]
-    public async Task SaveAsync_ShouldEncodeChangeAsJsonScalar_WhenValueIsABareString()
+    public async Task SaveAsync_ShouldStoreAJsonbString_WhenTheChangeIsAStringElement()
     {
-        // Regression: SerializeChange used to pass EVERY string through untouched on the
-        // "pre-serialised JSON" assumption. SkillEndpoints.DeleteSkill passes the deleted skill's
-        // name as `Before`, so a bare identifier reached the `@BeforeJson::jsonb` cast and Postgres
-        // raised 22P02 — DELETE /admin/skills/{name} deleted the row and THEN answered 500.
+        // A String element is what the reader returns for a snapshot an earlier version stored as text
+        // (tenants-read-their-own-audit, design D12 rule 5): written back, it stays a jsonb string.
         await _fixture.ResetAsync();
         var dataSource = NpgsqlDataSource.Create(_fixture.ConnectionString);
         await using (dataSource.ConfigureAwait(false))
@@ -104,8 +102,7 @@ public sealed class AuditEntriesNormalizationTests
                 severity: "info",
                 actorType: "user",
                 actorId: "alice",
-                // Not JSON: unquoted, and the hyphens make it unparseable as a number too.
-                changes: new AuditChanges(Before: "billing-tier-2", After: null));
+                changes: new AuditChanges(Before: Element("\"billing-tier-2\""), After: null));
 
             await store.SaveAsync(entry, CancellationToken.None);
 
@@ -124,10 +121,10 @@ public sealed class AuditEntriesNormalizationTests
     }
 
     [Fact]
-    public async Task SaveAsync_ShouldPassChangeThroughVerbatim_WhenValueIsAlreadyJson()
+    public async Task SaveAsync_ShouldStoreAJsonbObject_WhenTheChangeIsAnObjectElement()
     {
-        // The other half of the contract: a caller that pre-serialises its own payload must still
-        // land as structured jsonb, not as a doubly-encoded string.
+        // tenants-read-their-own-audit, design D12 rule 3: the store writes the element's JSON as it is, so an
+        // object lands as structured jsonb, not as a doubly-encoded string.
         await _fixture.ResetAsync();
         var dataSource = NpgsqlDataSource.Create(_fixture.ConnectionString);
         await using (dataSource.ConfigureAwait(false))
@@ -139,7 +136,7 @@ public sealed class AuditEntriesNormalizationTests
                 severity: "info",
                 actorType: "user",
                 actorId: "alice",
-                changes: new AuditChanges(Before: "{\"status\":\"Active\"}", After: null));
+                changes: new AuditChanges(Before: Element("{\"status\":\"Active\"}"), After: null));
 
             await store.SaveAsync(entry, CancellationToken.None);
 
@@ -317,6 +314,58 @@ public sealed class AuditEntriesNormalizationTests
     }
 
     [Fact]
+    public async Task Reader_ShouldReturnAnEarlierTextSnapshotAsThatString_AndNeverRewriteIt()
+    {
+        // tenants-read-their-own-audit, design D12 rule 5: an earlier version stored a snapshot as the text of a
+        // runtime object, a jsonb string. It is read back as a String element holding that text, and writing other
+        // entries leaves its row byte for byte as it was. The text is the one run 2026-12-11-3f1536a9 read on v2.44.0.
+        const string earlierText = "{ TenantId = tenant-a, Name = TENANT-A, Type = Customer }";
+        await _fixture.ResetAsync();
+        var dataSource = NpgsqlDataSource.Create(_fixture.ConnectionString);
+        await using (dataSource.ConfigureAwait(false))
+        {
+            var entryId = EntityId.New().Value;
+            await using var conn = new NpgsqlConnection(_fixture.ConnectionString);
+            await conn.OpenAsync();
+            await using (var insert = new NpgsqlCommand(
+                "INSERT INTO audit_entries (entry_id, tenant_id, action, entity_type, entity_id, occurred_at, " +
+                "category, severity, actor_type, after_json) VALUES (@EntryId, 'tenant-a', 'tenant.created', " +
+                "'tenant', 'tenant-a', now(), 'admin', 'warning', 'user', " +
+                "'\"{ TenantId = tenant-a, Name = TENANT-A, Type = Customer }\"'::jsonb)", conn))
+            {
+                insert.Parameters.Add(new NpgsqlParameter("EntryId", entryId));
+                await insert.ExecuteNonQueryAsync();
+            }
+            var stored = await AfterJsonTextAsync(conn, entryId);
+
+            var store = new PostgresAuditStore(dataSource);
+            var read = (await store.GetByEntityAsync(new TenantId("tenant-a"), "tenant", "tenant-a", CancellationToken.None))
+                .Should().ContainSingle().Subject;
+            read.Changes!.Before.Should().BeNull();
+            read.Changes.After!.Value.ValueKind.Should().Be(JsonValueKind.String);
+            read.Changes.After.Value.GetString().Should().Be(earlierText);
+
+            var structured = NewEntry(
+                tenantId: "tenant-a", category: "admin", severity: "warning", actorType: "user", actorId: "alice",
+                changes: new AuditChanges(null, Element("""{"tenantId":"tenant-a","name":"TENANT-A","type":"Customer"}""")));
+            await store.SaveAsync(structured, CancellationToken.None);
+
+            (await AfterJsonTextAsync(conn, entryId)).Should().Be(stored, "a stored snapshot is never rewritten");
+            await using var typeOf = new NpgsqlCommand(
+                "SELECT jsonb_typeof(after_json) FROM audit_entries WHERE entry_id = @EntryId", conn);
+            typeOf.Parameters.Add(new NpgsqlParameter("EntryId", structured.EntryId.Value));
+            (await typeOf.ExecuteScalarAsync()).Should().Be("object");
+        }
+    }
+
+    private static async Task<string> AfterJsonTextAsync(NpgsqlConnection conn, string entryId)
+    {
+        await using var cmd = new NpgsqlCommand("SELECT after_json::text FROM audit_entries WHERE entry_id = @EntryId", conn);
+        cmd.Parameters.Add(new NpgsqlParameter("EntryId", entryId));
+        return (string)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    [Fact]
     public async Task Reader_ShouldHydrateChanges_FromBeforeAfterColumns()
     {
         await _fixture.ResetAsync();
@@ -331,8 +380,8 @@ public sealed class AuditEntriesNormalizationTests
                 actorType: "user",
                 actorId: "bob",
                 changes: new AuditChanges(
-                    Before: new { Threshold = 5, Enabled = false },
-                    After: new { Threshold = 10, Enabled = true }));
+                    Before: Element("""{"threshold":5,"enabled":false}"""),
+                    After: Element("""{"threshold":10,"enabled":true}""")));
 
             await store.SaveAsync(entry, CancellationToken.None);
 
@@ -781,6 +830,12 @@ public sealed class AuditEntriesNormalizationTests
     // ─────────────────────────────────────────────────────────────────────
     // Helpers
     // ─────────────────────────────────────────────────────────────────────
+
+    private static JsonElement Element(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
 
     private static AuditEntry NewEntry(
         string tenantId,

@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Verbara.Platform.Api.Serialization;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 using Xunit;
@@ -52,23 +53,48 @@ public sealed class AuditExportSnapshotTests : IClassFixture<PlatformAdminApiFac
         rows.Count.Should().Be(await TotalCountAsync(prefix), because: "the export carries every event the query counts");
     }
 
+    // An earlier version stored a snapshot as the text of a runtime object: a JSON string in the column, which the
+    // store reads back as a String element (design D12 rule 5, spec "A snapshot stored as text SHALL still be read
+    // and exported"). This is the text run 2026-12-11-3f1536a9 read from v2.44.0.
+    private const string EarlierText = "{ TenantId = tenant-a, Name = TENANT-A, Type = Customer }";
+
     [Fact]
-    public async Task Export_ShouldWriteTheSnapshotAsText_WhenItsTypeHasNoMetadata()
+    public async Task Export_ShouldWriteAnEarlierTextSnapshotAsThatString_WhenAStructuredOneIsNextToIt()
     {
         var prefix = NewPrefix();
-        var snapshot = new SnapshotWithoutMetadata("text-after", 2);
-        var id = await SeedAsync(prefix + "no-metadata", changes: new AuditChanges(null, snapshot));
+        var earlier = await SeedAsync(prefix + "earlier", changes: new AuditChanges(null, StringElement(EarlierText)));
+        using var structured = JsonDocument.Parse("""{"tenantId":"tenant-a","name":"TENANT-A","type":"Customer"}""");
+        var later = await SeedAsync(prefix + "later", changes: new AuditChanges(null, structured.RootElement.Clone()));
 
         using var response = await _client.GetAsync($"/api/v1/admin/audit/export?format=json&actionPrefix={prefix}");
+        using var query = await _client.GetAsync($"/api/v1/admin/audit/events?actionPrefix={prefix}");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var rows = AuditBodies.ArrayOf(await response.Content.ReadAsStringAsync());
-        var row = rows.Should().ContainSingle().Subject;
-        AuditBodies.StringOf(row, "entryId").Should().Be(id);
-        var after = AuditBodies.Member(row, "after");
-        after.ValueKind.Should().Be(JsonValueKind.String,
-            because: "a snapshot whose type has no serializer metadata is written as its text, never fails the export");
-        after.GetString().Should().Be(snapshot.ToString());
+        rows.Should().HaveCount(2);
+        foreach (var source in new[] { rows, await AuditBodies.ItemsAsync(query) })
+        {
+            var earlierAfter = AuditBodies.Member(source.Single(r => AuditBodies.StringOf(r, "entryId") == earlier), "after");
+            earlierAfter.ValueKind.Should().Be(JsonValueKind.String, because: "an earlier text snapshot is served as stored");
+            earlierAfter.GetString().Should().Be(EarlierText);
+            var laterAfter = AuditBodies.Member(source.Single(r => AuditBodies.StringOf(r, "entryId") == later), "after");
+            laterAfter.ValueKind.Should().Be(JsonValueKind.Object);
+            AuditBodies.StringOf(laterAfter, "type").Should().Be("Customer");
+        }
+    }
+
+    [Fact]
+    public async Task Export_ShouldCountTheEarlierTextSnapshot_WhenFormatCsv()
+    {
+        var prefix = NewPrefix();
+        var earlier = await SeedAsync(prefix + "earlier", changes: new AuditChanges(null, StringElement(EarlierText)));
+        using var structured = JsonDocument.Parse("""{"name":"TENANT-A"}""");
+        var later = await SeedAsync(prefix + "later", changes: new AuditChanges(null, structured.RootElement.Clone()));
+
+        using var response = await _client.GetAsync($"/api/v1/admin/audit/export?format=csv&actionPrefix={prefix}");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        AuditBodies.CsvEntryIds(await response.Content.ReadAsStringAsync()).Should().BeEquivalentTo([earlier, later]);
     }
 
     [Fact]
@@ -142,6 +168,6 @@ public sealed class AuditExportSnapshotTests : IClassFixture<PlatformAdminApiFac
         return AuditBodies.Member(doc.RootElement, "totalCount").GetInt32();
     }
 
-    /// <summary>A snapshot type the export's serializer context has no metadata for.</summary>
-    private sealed record SnapshotWithoutMetadata(string Name, int Count);
+    private static JsonElement StringElement(string text) =>
+        JsonSerializer.SerializeToElement(text, ApiJsonContext.Default.String);
 }

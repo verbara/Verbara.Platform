@@ -9,6 +9,7 @@ using Verbara.Sdk.Pro.MultiTenant;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -177,7 +178,7 @@ internal static class ManagementSystemEndpoints
                 new TenantId(host.TenantId), category: "admin", action: "system.configured", severity: "critical",
                 actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
                 targetId: host.TenantId, targetType: "system",
-                changes: new AuditChanges(Before: new { before.PlatformName, before.DefaultTimezone, before.DefaultLanguage }, After: new { record.PlatformName, record.DefaultTimezone, record.DefaultLanguage }),
+                changes: AuditChanges.Of(before: new SystemSettingsAudit(PlatformName: before.PlatformName, DefaultTimezone: before.DefaultTimezone, DefaultLanguage: before.DefaultLanguage), after: new SystemSettingsAudit(PlatformName: record.PlatformName, DefaultTimezone: record.DefaultTimezone, DefaultLanguage: record.DefaultLanguage), ApiJsonContext.Default.SystemSettingsAudit),
                 metadata: new Dictionary<string, string>
                 {
                     ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

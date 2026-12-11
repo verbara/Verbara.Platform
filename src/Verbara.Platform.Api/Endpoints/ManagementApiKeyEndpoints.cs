@@ -7,6 +7,7 @@ using Verbara.Platform.Identity;
 using Verbara.Sdk.Pro.MultiTenant;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -80,7 +81,7 @@ internal static class ManagementApiKeyEndpoints
             new TenantId(host.TenantId), category: "admin", action: "api_key.created", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: apiKey.KeyId.Value, targetType: "api_key",
-            changes: new AuditChanges(Before: null, After: new { apiKey.KeyId, apiKey.Name, apiKey.ExpiresAt }),
+            changes: AuditChanges.Of(before: null, after: new ApiKeyAudit(KeyId: apiKey.KeyId, Name: apiKey.Name, ExpiresAt: apiKey.ExpiresAt), ApiJsonContext.Default.ApiKeyAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -134,7 +135,7 @@ internal static class ManagementApiKeyEndpoints
             tenantId, category: "admin", action: "api_key.rotated", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: newKey.KeyId.Value, targetType: "api_key",
-            changes: new AuditChanges(Before: new { KeyId = id, existing.Name }, After: new { newKey.KeyId, newKey.Name }),
+            changes: AuditChanges.Of(before: new ApiKeyAudit(KeyId: id, Name: existing.Name), after: new ApiKeyAudit(KeyId: newKey.KeyId, Name: newKey.Name), ApiJsonContext.Default.ApiKeyAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -167,7 +168,7 @@ internal static class ManagementApiKeyEndpoints
             tenantId, category: "admin", action: "api_key.revoked", severity: "warning",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "api_key",
-            changes: new AuditChanges(Before: new { existing.KeyId, existing.Name, IsRevoked = false }, After: null),
+            changes: AuditChanges.Of(before: new ApiKeyAudit(KeyId: existing.KeyId, Name: existing.Name, IsRevoked: false), after: null, ApiJsonContext.Default.ApiKeyAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

@@ -6,6 +6,7 @@ using Verbara.Sdk.Audio;
 using Verbara.Sdk.VoiceAi;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -110,9 +111,9 @@ internal static class CsatTemplateAdminEndpoints
             actorType: "user",
             targetId: id,
             targetType: "csat_template",
-            changes: new AuditChanges(
-                Before: existing is null ? null : new { existing.Channel, existing.Locale, existing.IsDefault },
-                After: new { entry.Channel, entry.Locale, entry.IsDefault }),
+            changes: AuditChanges.Of(
+                before: existing is null ? null : new CsatTemplateAudit(Channel: existing.Channel, Locale: existing.Locale, IsDefault: existing.IsDefault),
+                after: new CsatTemplateAudit(Channel: entry.Channel, Locale: entry.Locale, IsDefault: entry.IsDefault), ApiJsonContext.Default.CsatTemplateAudit),
             metadata: new Dictionary<string, string>
             {
                 ["channel"] = entry.Channel,
@@ -154,9 +155,9 @@ internal static class CsatTemplateAdminEndpoints
             actorType: "user",
             targetId: id,
             targetType: "csat_template",
-            changes: new AuditChanges(
-                Before: new { existing.Channel, existing.Locale, existing.IsDefault },
-                After: null),
+            changes: AuditChanges.Of(
+                before: new CsatTemplateAudit(Channel: existing.Channel, Locale: existing.Locale, IsDefault: existing.IsDefault),
+                after: null, ApiJsonContext.Default.CsatTemplateAudit),
             metadata: new Dictionary<string, string>
             {
                 ["channel"] = existing.Channel,

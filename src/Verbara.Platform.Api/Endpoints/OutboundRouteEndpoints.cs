@@ -5,6 +5,7 @@ using Verbara.Sdk.Pro.Dialer.Models;
 using Verbara.Sdk.Pro.Dialer.Routing;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -78,7 +79,7 @@ internal static class OutboundRouteEndpoints
             new TenantId(tenantId), category: "config", action: "outbound_route.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "outbound_route",
-            changes: new AuditChanges(Before: null, After: MapToDto(route)),
+            changes: AuditChanges.Of(before: null, after: MapToDto(route), ApiJsonContext.Default.OutboundRouteDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -137,7 +138,7 @@ internal static class OutboundRouteEndpoints
             new TenantId(tenantId), category: "config", action: "outbound_route.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "outbound_route",
-            changes: new AuditChanges(Before: before, After: MapToDto(route)),
+            changes: AuditChanges.Of(before: before, after: MapToDto(route), ApiJsonContext.Default.OutboundRouteDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -177,7 +178,7 @@ internal static class OutboundRouteEndpoints
             new TenantId(tenantId), category: "config", action: "outbound_route.deleted", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "outbound_route",
-            changes: new AuditChanges(Before: before is null ? null : MapToDto(before), After: null),
+            changes: AuditChanges.Of(before: before is null ? null : MapToDto(before), after: null, ApiJsonContext.Default.OutboundRouteDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

@@ -257,22 +257,9 @@ internal static partial class AuditAdminEndpoints
         CsvEscape(dto.Status),
     });
 
-    /// <summary>
-    /// One JSON export row. A snapshot is written as it is when it is <see langword="null"/>, a
-    /// <see cref="JsonElement"/> (what the Postgres store returns) or a string, and as its text otherwise (what the
-    /// Postgres store persists for a type without serializer metadata), so no snapshot type can fail the export.
-    /// </summary>
+    /// <summary>One JSON export row; its snapshots are the JSON values the store returned.</summary>
     private static string SerializeExportRow(AuditEventDto dto) =>
-        JsonSerializer.Serialize(
-            dto with { Before = ExportSnapshot(dto.Before), After = ExportSnapshot(dto.After) },
-            AuditJsonContext.Default.AuditEventDto);
-
-    private static object? ExportSnapshot(object? snapshot) => snapshot switch
-    {
-        null => null,
-        JsonElement or string => snapshot,
-        _ => snapshot.ToString(),
-    };
+        JsonSerializer.Serialize(dto, AuditJsonContext.Default.AuditEventDto);
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Error,
         Message = "Audit export failed after the response started; connection aborted (tenant {TenantId}, format {Format}, rows written {RowsWritten}, trace {TraceId}).")]

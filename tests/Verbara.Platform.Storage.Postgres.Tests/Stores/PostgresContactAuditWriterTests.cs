@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Npgsql;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Conversations;
@@ -78,8 +79,8 @@ public sealed class PostgresContactAuditWriterTests : IClassFixture<ContactStore
         TargetId = contact.ContactId.Value,
         TargetType = "contact",
         Changes = new AuditChanges(
-            """{"doNotContact":false,"channelConsent":{"Voice":true}}""",
-            """{"doNotContact":true,"channelConsent":{"Voice":true,"Sms":false}}"""),
+            Element("""{"doNotContact":false,"channelConsent":{"Voice":true}}"""),
+            Element("""{"doNotContact":true,"channelConsent":{"Voice":true,"Sms":false}}""")),
         OccurredAt = Now,
         RetainUntil = Now.AddYears(5),
     };
@@ -226,5 +227,11 @@ public sealed class PostgresContactAuditWriterTests : IClassFixture<ContactStore
 
         deleted.Should().BeFalse("nothing was deleted, so nothing is recorded");
         (await RecordsOfAsync(ghost)).Should().BeEmpty();
+    }
+
+    private static JsonElement Element(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
     }
 }

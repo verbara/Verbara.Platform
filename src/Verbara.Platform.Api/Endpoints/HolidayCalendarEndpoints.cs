@@ -7,6 +7,7 @@ using Verbara.Sdk.Pro.Dialer.Scheduling;
 using Verbara.Sdk.Pro.Licensing;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -71,7 +72,7 @@ internal static class HolidayCalendarEndpoints
             new TenantId(tenantId), category: "config", action: "holiday_calendar.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(CultureInfo.InvariantCulture), targetType: "holiday_calendar",
-            changes: new AuditChanges(Before: null, After: MapToDto(calendar)),
+            changes: AuditChanges.Of(before: null, after: MapToDto(calendar), ApiJsonContext.Default.HolidayCalendarDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -102,7 +103,7 @@ internal static class HolidayCalendarEndpoints
             new TenantId(tenantId), category: "config", action: "holiday_calendar.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(CultureInfo.InvariantCulture), targetType: "holiday_calendar",
-            changes: new AuditChanges(Before: before, After: MapToDto(existing)),
+            changes: AuditChanges.Of(before: before, after: MapToDto(existing), ApiJsonContext.Default.HolidayCalendarDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -126,7 +127,7 @@ internal static class HolidayCalendarEndpoints
             new TenantId(tenantId), category: "config", action: "holiday_calendar.deleted", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(CultureInfo.InvariantCulture), targetType: "holiday_calendar",
-            changes: new AuditChanges(Before: before is null ? null : MapToDto(before), After: null),
+            changes: AuditChanges.Of(before: before is null ? null : MapToDto(before), after: null, ApiJsonContext.Default.HolidayCalendarDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

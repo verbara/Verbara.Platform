@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Verbara.Platform.Api.Services;
@@ -51,7 +50,7 @@ public sealed class GdprTenantScopeTests : IClassFixture<TenantAuditAccessApiFac
         var (contactId, entryId) = await _factory.NewContactWithAuditAsync(Acme);
         using var client = _factory.ClientFor(_factory.AcmeAdmin, tenantHeader: Acme);
 
-        using var response = await client.PostAsJsonAsync("/api/v1/admin/gdpr/export", new { contactId });
+        using var response = await client.PostAsync("/api/v1/admin/gdpr/export", JsonBody($$"""{"contactId":"{{contactId}}"}"""));
 
         using var doc = await OkJsonAsync(response);
         AuditBodies.StringOf(AuditBodies.Member(doc.RootElement, "subject"), "tenantId").Should().Be(Acme);
@@ -65,7 +64,7 @@ public sealed class GdprTenantScopeTests : IClassFixture<TenantAuditAccessApiFac
         var (contactId, _) = await _factory.NewContactWithAuditAsync(Acme);
         using var client = _factory.ClientFor(_factory.HostAdmin, tenantHeader: Acme);
 
-        using var response = await client.PostAsJsonAsync("/api/v1/admin/gdpr/export", new { contactId });
+        using var response = await client.PostAsync("/api/v1/admin/gdpr/export", JsonBody($$"""{"contactId":"{{contactId}}"}"""));
 
         using var doc = await OkJsonAsync(response);
         AuditBodies.StringOf(AuditBodies.Member(doc.RootElement, "subject"), "tenantId").Should().Be(Acme);
@@ -140,7 +139,7 @@ public sealed class GdprTenantScopeTests : IClassFixture<TenantAuditAccessApiFac
 
     private static async Task AssertExportRefusedAsync(HttpClient client, string contactId, string entryId)
     {
-        using var response = await client.PostAsJsonAsync("/api/v1/admin/gdpr/export", new { contactId });
+        using var response = await client.PostAsync("/api/v1/admin/gdpr/export", JsonBody($$"""{"contactId":"{{contactId}}"}"""));
 
         var body = await response.Content.ReadAsStringAsync();
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden, because: body);
@@ -203,13 +202,13 @@ public sealed class GdprTenantScopeTests : IClassFixture<TenantAuditAccessApiFac
     }
 
     private static Task<HttpResponseMessage> PurgeContactAsync(HttpClient client, string contactId) =>
-        client.PostAsJsonAsync("/api/v1/admin/gdpr/purge", new { contactId, reason = "tenant audit access test" });
+        client.PostAsync("/api/v1/admin/gdpr/purge", JsonBody($$"""{"contactId":"{{contactId}}","reason":"tenant audit access test"}"""));
 
     private static async Task<HttpResponseMessage> PurgeUserAsync(HttpClient client, User user)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/gdpr/purge-user")
         {
-            Content = JsonContent.Create(new { userId = user.UserId.Value, reason = "tenant audit access test" }),
+            Content = JsonBody($$"""{"userId":"{{user.UserId.Value}}","reason":"tenant audit access test"}"""),
         };
         request.Headers.Add("X-Confirm-Purge", "true");
         return await client.SendAsync(request);
@@ -223,6 +222,9 @@ public sealed class GdprTenantScopeTests : IClassFixture<TenantAuditAccessApiFac
             PartnerChild, _factory.PartnerChildAdmin.UserId.Value, unreadOnly: null, limit: 500, offset: 0, CancellationToken.None);
         return list.Count(n => n.Type == "gdpr.purge_completed");
     }
+
+    // Raw JSON bodies, not reflection, so the class also runs with AOT_JSON_STRICT=true.
+    private static StringContent JsonBody(string json) => new(json, System.Text.Encoding.UTF8, "application/json");
 
     private static async Task<JsonDocument> OkJsonAsync(HttpResponseMessage response)
     {

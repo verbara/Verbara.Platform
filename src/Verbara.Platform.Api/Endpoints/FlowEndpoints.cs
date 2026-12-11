@@ -2,6 +2,7 @@ using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 using Verbara.Platform.Flows;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -78,7 +79,7 @@ internal static class FlowEndpoints
             tenantId, category: "config", action: "flow.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: flow.FlowId.Value, targetType: "flow",
-            changes: new AuditChanges(Before: null, After: new { flow.FlowId, flow.Name }),
+            changes: AuditChanges.Of(before: null, after: new FlowAudit(FlowId: flow.FlowId, Name: flow.Name), ApiJsonContext.Default.FlowAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -101,7 +102,7 @@ internal static class FlowEndpoints
         if (existing is null)
             return Results.NotFound();
 
-        var before = new { existing.FlowId, existing.Name, existing.Version };
+        var before = new FlowAudit(FlowId: existing.FlowId, Name: existing.Name, Version: existing.Version);
 
         if (body.Name is not null) existing.Name = body.Name;
 
@@ -122,7 +123,7 @@ internal static class FlowEndpoints
             tenantId, category: "config", action: "flow.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "flow",
-            changes: new AuditChanges(Before: before, After: new { updated.FlowId, updated.Name, updated.Version }),
+            changes: AuditChanges.Of(before: before, after: new FlowAudit(FlowId: updated.FlowId, Name: updated.Name, Version: updated.Version), ApiJsonContext.Default.FlowAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

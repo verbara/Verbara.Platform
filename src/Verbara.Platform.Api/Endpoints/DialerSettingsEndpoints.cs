@@ -5,6 +5,7 @@ using Verbara.Sdk.Pro.Dialer.Campaign;
 using Verbara.Sdk.Pro.Dialer.Models;
 using Verbara.Sdk.Pro.Licensing;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -60,7 +61,7 @@ internal static class DialerSettingsEndpoints
             new TenantId(tenantId), category: "config", action: "dialer_settings.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: tenantId, targetType: "dialer_settings",
-            changes: new AuditChanges(Before: before, After: MapToDto(settings)),
+            changes: AuditChanges.Of(before: before, after: MapToDto(settings), ApiJsonContext.Default.DialerSettingsDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

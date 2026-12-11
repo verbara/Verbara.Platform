@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -69,10 +70,11 @@ public sealed class ContactOptOutAndAuditTests : IClassFixture<ContactWritesApiF
         return body.Length == 0 ? null : JsonNode.Parse(body);
     }
 
-    private static JsonNode ChangeOf(object? value)
+    private static JsonNode ChangeOf(JsonElement? value)
     {
-        value.Should().BeOfType<string>("the change is pre-serialized JSON, never left to the store's fallback");
-        return JsonNode.Parse((string)value!)!;
+        value.Should().NotBeNull();
+        value!.Value.ValueKind.Should().Be(JsonValueKind.Object, "the change is recorded as a JSON object");
+        return JsonNode.Parse(value.Value.GetRawText())!;
     }
 
     private static void ShouldBeTheRecord(AuditEntry entry, JsonObject expected, string actorId, string actorType, Contact contact)

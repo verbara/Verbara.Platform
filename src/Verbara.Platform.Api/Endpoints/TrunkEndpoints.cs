@@ -6,6 +6,7 @@ using Verbara.Platform.Core;
 using Verbara.Sdk.Pro.Dialer.Models;
 using Verbara.Sdk.Pro.Dialer.Routing;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -99,7 +100,7 @@ internal static class TrunkEndpoints
             new TenantId(tenantId), category: "config", action: "trunk.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "trunk",
-            changes: new AuditChanges(Before: null, After: MapToDto(trunk)),
+            changes: AuditChanges.Of(before: null, after: MapToDto(trunk), ApiJsonContext.Default.TrunkDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -170,7 +171,7 @@ internal static class TrunkEndpoints
             new TenantId(tenantId), category: "config", action: "trunk.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "trunk",
-            changes: new AuditChanges(Before: before, After: MapToDto(trunk)),
+            changes: AuditChanges.Of(before: before, after: MapToDto(trunk), ApiJsonContext.Default.TrunkDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -194,7 +195,7 @@ internal static class TrunkEndpoints
             new TenantId(tenantId), category: "config", action: "trunk.deleted", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id.ToString(System.Globalization.CultureInfo.InvariantCulture), targetType: "trunk",
-            changes: new AuditChanges(Before: before is null ? null : MapToDto(before), After: null),
+            changes: AuditChanges.Of(before: before is null ? null : MapToDto(before), after: null, ApiJsonContext.Default.TrunkDto),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

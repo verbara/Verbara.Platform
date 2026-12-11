@@ -8,6 +8,7 @@ using Verbara.Platform.Typification.Stores;
 using Verbara.Sdk.Pro.Licensing;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -103,7 +104,7 @@ internal static class ReasonHintEndpoints
 
         var dto = MapToDto(hint);
         await RecordAudit(context, audit, tenantId, "reason_hint.created",
-            targetId: hint.HintId.Value, before: null, after: dto, ct);
+            targetId: hint.HintId.Value, AuditChanges.Of(before: null, after: dto, ApiJsonContext.Default.ReasonHintDto), ct);
 
         return Results.Created($"/api/v1/admin/reason-hints/{hint.HintId.Value}", dto);
     }
@@ -159,7 +160,7 @@ internal static class ReasonHintEndpoints
 
         var after = MapToDto(updated);
         await RecordAudit(context, audit, tenantId, "reason_hint.updated",
-            targetId: updated.HintId.Value, before: before, after: after, ct);
+            targetId: updated.HintId.Value, AuditChanges.Of(before: before, after: after, ApiJsonContext.Default.ReasonHintDto), ct);
 
         return TypedResults.Ok(after);
     }
@@ -182,7 +183,7 @@ internal static class ReasonHintEndpoints
 
         await store.DeleteAsync(tenantId, hintId, ct);
         await RecordAudit(context, audit, tenantId, "reason_hint.deleted",
-            targetId: hintId.Value, before: MapToDto(before), after: null, ct);
+            targetId: hintId.Value, AuditChanges.Of(before: MapToDto(before), after: null, ApiJsonContext.Default.ReasonHintDto), ct);
 
         return Results.NoContent();
     }
@@ -239,14 +240,13 @@ internal static class ReasonHintEndpoints
         TenantId tenantId,
         string action,
         string targetId,
-        object? before,
-        object? after,
+        AuditChanges? changes,
         CancellationToken ct) =>
         audit.RecordAsync(
             tenantId, category: "config", action: action, severity: "info",
             actorId: CallerIdentity.ResolveUserIdOrSystem(context.User), actorType: "user",
             targetId: targetId, targetType: "reason_hint",
-            changes: new AuditChanges(Before: before, After: after),
+            changes: changes,
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

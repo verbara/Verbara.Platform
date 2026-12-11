@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -94,9 +95,9 @@ internal static class ManagementBillingEndpoints
             actorType: "user",
             targetId: rateCard.RateCardId.Value,
             targetType: "rate_card",
-            changes: new AuditChanges(
-                Before: null,
-                After: new { rateCard.Name, rateCard.Currency, rateCard.IsDefault, RateCount = rateCard.Rates.Count }),
+            changes: AuditChanges.Of(
+                before: null,
+                after: new RateCardAudit(Name: rateCard.Name, Currency: rateCard.Currency, IsDefault: rateCard.IsDefault, RateCount: rateCard.Rates.Count), ApiJsonContext.Default.RateCardAudit),
             metadata: BuildMetadata(context, tenantId),
             ct: ct);
 
@@ -144,9 +145,9 @@ internal static class ManagementBillingEndpoints
             actorType: "user",
             targetId: id,
             targetType: "rate_card",
-            changes: new AuditChanges(
-                Before: new { existing.Name, existing.Currency, existing.IsDefault, RateCount = existing.Rates.Count },
-                After: new { updated.Name, updated.Currency, updated.IsDefault, RateCount = updated.Rates.Count }),
+            changes: AuditChanges.Of(
+                before: new RateCardAudit(Name: existing.Name, Currency: existing.Currency, IsDefault: existing.IsDefault, RateCount: existing.Rates.Count),
+                after: new RateCardAudit(Name: updated.Name, Currency: updated.Currency, IsDefault: updated.IsDefault, RateCount: updated.Rates.Count), ApiJsonContext.Default.RateCardAudit),
             metadata: BuildMetadata(context, tenantId),
             ct: ct);
 
@@ -178,9 +179,9 @@ internal static class ManagementBillingEndpoints
             targetType: "rate_card",
             changes: existing is null
                 ? null
-                : new AuditChanges(
-                    Before: new { existing.Name, existing.Currency, existing.IsDefault },
-                    After: null),
+                : AuditChanges.Of(
+                    before: new RateCardAudit(Name: existing.Name, Currency: existing.Currency, IsDefault: existing.IsDefault),
+                    after: null, ApiJsonContext.Default.RateCardAudit),
             metadata: BuildMetadata(context, tenantId),
             ct: ct);
 
@@ -233,16 +234,14 @@ internal static class ManagementBillingEndpoints
             actorType: "user",
             targetId: invoice.InvoiceId.Value,
             targetType: "invoice",
-            changes: new AuditChanges(
-                Before: null,
-                After: new
-                {
-                    invoice.PeriodStart,
-                    invoice.PeriodEnd,
-                    invoice.Currency,
-                    invoice.Total,
-                    Status = invoice.Status.ToString(),
-                }),
+            changes: AuditChanges.Of(
+                before: null,
+                after: new InvoiceAudit(
+                    PeriodStart: invoice.PeriodStart,
+                    PeriodEnd: invoice.PeriodEnd,
+                    Currency: invoice.Currency,
+                    Total: invoice.Total,
+                    Status: invoice.Status.ToString()), ApiJsonContext.Default.InvoiceAudit),
             metadata: BuildMetadata(context, tenantId),
             ct: ct);
 
@@ -295,9 +294,9 @@ internal static class ManagementBillingEndpoints
             actorType: "user",
             targetId: id,
             targetType: "invoice",
-            changes: new AuditChanges(
-                Before: new { Status = statusBefore.ToString() },
-                After: new { Status = InvoiceStatus.Issued.ToString() }),
+            changes: AuditChanges.Of(
+                before: new InvoiceAudit(Status: statusBefore.ToString()),
+                after: new InvoiceAudit(Status: InvoiceStatus.Issued.ToString()), ApiJsonContext.Default.InvoiceAudit),
             metadata: BuildMetadata(context, tenantId),
             ct: ct);
 
@@ -404,29 +403,25 @@ internal static class ManagementBillingEndpoints
             actorType: "user",
             targetId: tenantId,
             targetType: "tenant",
-            changes: new AuditChanges(
-                Before: existing is null
+            changes: AuditChanges.Of(
+                before: existing is null
                     ? null
-                    : new
-                    {
-                        existing.MaxConcurrentChannels,
-                        existing.MaxActiveCampaigns,
-                        existing.MaxMonthlyVoiceMinutes,
-                        existing.MaxMonthlyMessages,
-                        existing.MaxStorageBytes,
-                        existing.MaxActiveAgents,
-                        QuotaAction = existing.QuotaAction.ToString(),
-                    },
-                After: new
-                {
-                    quota.MaxConcurrentChannels,
-                    quota.MaxActiveCampaigns,
-                    quota.MaxMonthlyVoiceMinutes,
-                    quota.MaxMonthlyMessages,
-                    quota.MaxStorageBytes,
-                    quota.MaxActiveAgents,
-                    QuotaAction = quota.QuotaAction.ToString(),
-                }),
+                    : new TenantQuotaAudit(
+                        MaxConcurrentChannels: existing.MaxConcurrentChannels,
+                        MaxActiveCampaigns: existing.MaxActiveCampaigns,
+                        MaxMonthlyVoiceMinutes: existing.MaxMonthlyVoiceMinutes,
+                        MaxMonthlyMessages: existing.MaxMonthlyMessages,
+                        MaxStorageBytes: existing.MaxStorageBytes,
+                        MaxActiveAgents: existing.MaxActiveAgents,
+                        QuotaAction: existing.QuotaAction.ToString()),
+                after: new TenantQuotaAudit(
+                    MaxConcurrentChannels: quota.MaxConcurrentChannels,
+                    MaxActiveCampaigns: quota.MaxActiveCampaigns,
+                    MaxMonthlyVoiceMinutes: quota.MaxMonthlyVoiceMinutes,
+                    MaxMonthlyMessages: quota.MaxMonthlyMessages,
+                    MaxStorageBytes: quota.MaxStorageBytes,
+                    MaxActiveAgents: quota.MaxActiveAgents,
+                    QuotaAction: quota.QuotaAction.ToString()), ApiJsonContext.Default.TenantQuotaAudit),
             metadata: BuildMetadata(context, tenantId),
             ct: ct);
 
@@ -500,9 +495,9 @@ internal static class ManagementBillingEndpoints
             actorType: "user",
             targetId: id,
             targetType: "tenant",
-            changes: new AuditChanges(
-                Before: new { IsPaused = wasPaused },
-                After: new { record.IsPaused }),
+            changes: AuditChanges.Of(
+                before: new DunningAudit(IsPaused: wasPaused),
+                after: new DunningAudit(IsPaused: record.IsPaused), ApiJsonContext.Default.DunningAudit),
             metadata: BuildMetadataWithDunning(context, id, record.DunningId),
             ct: ct);
 
@@ -553,9 +548,9 @@ internal static class ManagementBillingEndpoints
             actorType: "user",
             targetId: id,
             targetType: "tenant",
-            changes: new AuditChanges(
-                Before: new { IsPaused = wasPaused },
-                After: new { record.IsPaused }),
+            changes: AuditChanges.Of(
+                before: new DunningAudit(IsPaused: wasPaused),
+                after: new DunningAudit(IsPaused: record.IsPaused), ApiJsonContext.Default.DunningAudit),
             metadata: BuildMetadataWithDunning(context, id, record.DunningId),
             ct: ct);
 
@@ -656,19 +651,15 @@ internal static class ManagementBillingEndpoints
             actorType: "user",
             targetId: invoiceId,
             targetType: "invoice",
-            changes: new AuditChanges(
-                Before: new
-                {
-                    payment_status = paymentStatusBefore.ToString(),
-                    invoice_status = invoiceStatusBefore.ToString(),
-                    tenant_status = tenantStatusBefore?.ToString() ?? "unknown",
-                },
-                After: new
-                {
-                    payment_status = PaymentStatus.Current.ToString(),
-                    invoice_status = InvoiceStatus.Paid.ToString(),
-                    tenant_status = TenantStatus.Active.ToString(),
-                }),
+            changes: AuditChanges.Of(
+                before: new PaymentRecoveryAudit(
+                    PaymentStatus: paymentStatusBefore.ToString(),
+                    InvoiceStatus: invoiceStatusBefore.ToString(),
+                    TenantStatus: tenantStatusBefore?.ToString() ?? "unknown"),
+                after: new PaymentRecoveryAudit(
+                    PaymentStatus: PaymentStatus.Current.ToString(),
+                    InvoiceStatus: InvoiceStatus.Paid.ToString(),
+                    TenantStatus: TenantStatus.Active.ToString()), ApiJsonContext.Default.PaymentRecoveryAudit),
             metadata: BuildMetadataWithExtras(
                 context,
                 dunningRecord.TenantId,

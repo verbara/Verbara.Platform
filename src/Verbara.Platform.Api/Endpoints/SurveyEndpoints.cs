@@ -3,6 +3,7 @@ using Verbara.Platform.Core;
 using Verbara.Platform.Surveys;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Verbara.Platform.Api.Serialization;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -68,7 +69,7 @@ internal static class SurveyEndpoints
             tenantId, category: "config", action: "survey.created", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: survey.SurveyId.Value, targetType: "survey",
-            changes: new AuditChanges(Before: null, After: new { survey.SurveyId, survey.Name, survey.Type }),
+            changes: AuditChanges.Of(before: null, after: new SurveyAudit(SurveyId: survey.SurveyId, Name: survey.Name, Type: survey.Type), ApiJsonContext.Default.SurveyAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -102,7 +103,7 @@ internal static class SurveyEndpoints
         if (existing is null)
             return TypedResults.NotFound();
 
-        var before = new { existing.SurveyId, existing.Name, existing.Type, existing.IsActive };
+        var before = new SurveyAudit(SurveyId: existing.SurveyId, Name: existing.Name, Type: existing.Type, IsActive: existing.IsActive);
 
         var updated = new Survey
         {
@@ -118,7 +119,7 @@ internal static class SurveyEndpoints
             tenantId, category: "config", action: "survey.updated", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "survey",
-            changes: new AuditChanges(Before: before, After: new { updated.SurveyId, updated.Name, updated.Type, updated.IsActive }),
+            changes: AuditChanges.Of(before: before, after: new SurveyAudit(SurveyId: updated.SurveyId, Name: updated.Name, Type: updated.Type, IsActive: updated.IsActive), ApiJsonContext.Default.SurveyAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -142,7 +143,7 @@ internal static class SurveyEndpoints
             tenantId, category: "config", action: "survey.deleted", severity: "info",
             actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
             targetId: id, targetType: "survey",
-            changes: new AuditChanges(Before: before is null ? null : new { before.SurveyId, before.Name }, After: null),
+            changes: AuditChanges.Of(before: before is null ? null : new SurveyAudit(SurveyId: before.SurveyId, Name: before.Name), after: null, ApiJsonContext.Default.SurveyAudit),
             metadata: new Dictionary<string, string>
             {
                 ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 
@@ -146,7 +148,7 @@ public class DefaultAuditServiceTests
     {
         var (service, store) = Build();
         var correlationId = Guid.NewGuid();
-        var changes = new AuditChanges(Before: new { Name = "old" }, After: new { Name = "new" });
+        var changes = AuditChanges.Of(new NameSnapshot("old"), new NameSnapshot("new"), AuditTestJsonContext.Default.NameSnapshot);
         var metadata = new Dictionary<string, string> { ["ip"] = "10.0.0.1" };
 
         await service.RecordAsync(
@@ -236,48 +238,77 @@ public class AuditQueryTests
 public class AuditChangesTests
 {
     [Fact]
-    public void AuditChanges_ShouldStoreBeforeAndAfter()
+    public void AuditChanges_ShouldStoreBeforeAndAfter_AsJsonObjects()
     {
-        var before = new { Name = "old-name" };
-        var after = new { Name = "new-name" };
+        var changes = AuditChanges.Of(
+            new NameSnapshot("old-name"), new NameSnapshot("new-name"), AuditTestJsonContext.Default.NameSnapshot);
 
-        var changes = new AuditChanges(Before: before, After: after);
-
-        changes.Before.Should().Be(before);
-        changes.After.Should().Be(after);
+        changes.Before!.Value.ValueKind.Should().Be(JsonValueKind.Object);
+        changes.Before.Value.GetRawText().Should().Be("""{"name":"old-name"}""");
+        changes.After!.Value.GetRawText().Should().Be("""{"name":"new-name"}""");
     }
 
     [Fact]
     public void AuditChanges_ShouldAllowNullBeforeForCreation()
     {
-        var after = new { Status = "active" };
-
-        var changes = new AuditChanges(Before: null, After: after);
+        var changes = AuditChanges.Of(null, new StatusSnapshot("active"), AuditTestJsonContext.Default.StatusSnapshot);
 
         changes.Before.Should().BeNull();
-        changes.After.Should().Be(after);
+        changes.After!.Value.GetRawText().Should().Be("""{"status":"active"}""");
     }
 
     [Fact]
     public void AuditChanges_ShouldAllowNullAfterForDeletion()
     {
-        var before = new { Status = "active" };
+        var changes = AuditChanges.Of(new StatusSnapshot("active"), null, AuditTestJsonContext.Default.StatusSnapshot);
 
-        var changes = new AuditChanges(Before: before, After: null);
-
-        changes.Before.Should().Be(before);
+        changes.Before!.Value.GetRawText().Should().Be("""{"status":"active"}""");
         changes.After.Should().BeNull();
+    }
+
+    [Fact]
+    public void AuditChanges_ShouldSerializeEachSideWithItsOwnType_WhenTheTypesDiffer()
+    {
+        var changes = AuditChanges.Of(
+            new StatusSnapshot("active"), new NameSnapshot("renamed"),
+            AuditTestJsonContext.Default.StatusSnapshot, AuditTestJsonContext.Default.NameSnapshot);
+
+        changes.Before!.Value.GetRawText().Should().Be("""{"status":"active"}""");
+        changes.After!.Value.GetRawText().Should().Be("""{"name":"renamed"}""");
+    }
+
+    [Fact]
+    public void AuditChanges_ShouldRecordAListAsAnArray()
+    {
+        var changes = AuditChanges.Of(
+            [], (IReadOnlyList<NameSnapshot>)[new NameSnapshot("a"), new NameSnapshot("b")],
+            AuditTestJsonContext.Default.IReadOnlyListNameSnapshot);
+
+        changes.Before!.Value.ValueKind.Should().Be(JsonValueKind.Array);
+        changes.After!.Value.GetRawText().Should().Be("""[{"name":"a"},{"name":"b"}]""");
     }
 
     [Fact]
     public void AuditChanges_ShouldSupportValueEquality()
     {
-        var a = new AuditChanges(Before: "x", After: "y");
-        var b = new AuditChanges(Before: "x", After: "y");
+        var before = JsonDocument.Parse("\"x\"").RootElement.Clone();
+        var after = JsonDocument.Parse("\"y\"").RootElement.Clone();
+        var a = new AuditChanges(Before: before, After: after);
+        var b = new AuditChanges(Before: before, After: after);
 
         a.Should().Be(b);
     }
 }
+
+internal sealed record NameSnapshot(string Name);
+
+internal sealed record StatusSnapshot(string Status);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(NameSnapshot))]
+[JsonSerializable(typeof(StatusSnapshot))]
+[JsonSerializable(typeof(IReadOnlyList<NameSnapshot>))]
+internal sealed partial class AuditTestJsonContext : JsonSerializerContext;
 
 public class AuditEntryBackwardCompatTests
 {
@@ -447,7 +478,7 @@ public class AuditEntryTests
         var now = DateTimeOffset.UtcNow;
         var metadata = new Dictionary<string, string> { ["k"] = "v" };
         var correlationId = Guid.NewGuid();
-        var changes = new AuditChanges(Before: null, After: "x");
+        var changes = AuditChanges.Of(null, new StatusSnapshot("x"), AuditTestJsonContext.Default.StatusSnapshot);
 
         var entry = new AuditEntry
         {
