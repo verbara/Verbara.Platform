@@ -53,8 +53,9 @@ these files should make the same three additions to `platform-api`, with the val
 `docker/docker-compose.production.yml` used to start `redis` only under the `cluster` profile, and
 `docker/.env.production.example` gave the services only `Redis__ConnectionString`, which no host reads. So a production
 stack set up from the example ran no Redis, the Api signed with a key Realtime never saw, and the console signed in
-but the hub refused every token. Now `redis` starts with the stack, has a `redis-cli ping` health check, and
-platform-api and realtime wait for it to be healthy.
+but the hub refused every token. Now `redis` starts with the stack, has a `redis-cli ping` health check, keeps its
+data in the `redisdata` volume (so the signing keys and the list of ended impersonation sessions outlive a
+`docker compose down` and `up`), and platform-api and realtime wait for it to be healthy.
 
 **Your `docker/.env.production` is yours: the upgrade does not change it.** Before you start the new compose file,
 edit it as the example now reads:
@@ -93,3 +94,9 @@ Rolling back the images alone is safe. The compose keys are additive and an olde
 `docker/.env.production` as well. An older Realtime
 image falls back to `verbara:platform:identity:` again, so after a rollback of Realtime set
 `Identity__Redis__KeyPrefix=asterisk:identity:` on it, or the hub refuses the Api's tokens.
+
+Rolling back `docker/docker-compose.production.yml` is not the same: the older file starts `redis` only under the
+`cluster` profile. If you go back to it and keep the three lines of section 3 in `docker/.env.production`, platform-api
+and realtime point at a `redis` that does not run, and the Redis client stops them when it cannot connect, so they
+restart in a loop. Either remove the three lines, or start the older file with `--profile cluster`. The `redisdata` volume is left unused by the older file; remove
+it with `docker volume rm` only when you no longer need its keys.

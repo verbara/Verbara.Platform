@@ -256,10 +256,14 @@ services:
 
   # No profile: platform-api and realtime both depend on it. The Api keeps the keys it signs sign-in
   # tokens with here and realtime validates the hub's tokens with the same keys, so a Redis behind a
-  # profile left the console signed in but never live.
+  # profile left the console signed in but never live. The redisdata volume keeps those keys and the
+  # list of ended impersonation sessions across a `down` and `up`; without it every token issued before
+  # is refused afterwards.
   redis:
     image: redis:8-alpine
     restart: unless-stopped
+    volumes:
+      - redisdata:/data
     logging: *default-logging
     deploy:
       resources:
@@ -307,3 +311,4 @@ networks:
 volumes:
   pgdata:
   miniodata:
+  redisdata:

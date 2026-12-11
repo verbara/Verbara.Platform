@@ -209,9 +209,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`docker/.env.production` needs the Redis lines of the example.** The upgrade does not edit your copy: delete its
   `Redis__ConnectionString` line and add `ConnectionStrings__Redis=redis:6379`,
   `ConnectionStrings__IdentityRedis=redis:6379` and `Identity__JwtKeyRotation__UseRotationPool=true`, or the console
-  still signs in without going live. `redis` now starts without `--profile cluster`. Access tokens issued before are
-  refused after the first start; the refresh token renews them. Details:
-  `docs/operations/upgrade-identity-key-prefix.md`, section 3 (#793).
+  still signs in without going live. `redis` now starts without `--profile cluster` and keeps its data in the new
+  `redisdata` volume. Access tokens issued before are refused after the first start; the refresh token is expected to
+  renew them (measured on `docker-compose.full.yml`, which keeps refresh tokens the same way). Going back to the older
+  compose file means removing those three lines again, or starting it with `--profile cluster`. Details:
+  `docs/operations/upgrade-identity-key-prefix.md`, sections 3 and 5 (#793).
 
 ## [2.44.0] - 2026-12-09
 
