@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
+using Verbara.Sdk.Pro.MultiTenant;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Verbara.Platform.Api.Endpoints.Shared;
@@ -61,6 +62,7 @@ internal static class AuditAdminEndpoints
         HttpContext context,
         [FromServices] IAuditQueryService service,
         [FromServices] IFeatureGateService featureGate,
+        [FromServices] ITenantStore tenants,
         string? actionPrefix = null,
         string? actor = null,
         string? target = null,
@@ -71,7 +73,7 @@ internal static class AuditAdminEndpoints
         int pageSize = 50,
         CancellationToken ct = default)
     {
-        var (effectiveTenant, error) = ResolveTenantScope(context, tenantId);
+        var (effectiveTenant, error) = await ResolveTenantScopeAsync(context, tenants, tenantId, ct);
         if (error is not null)
             return error;
 
@@ -102,6 +104,7 @@ internal static class AuditAdminEndpoints
         HttpContext context,
         [FromServices] IAuditQueryService service,
         [FromServices] IFeatureGateService featureGate,
+        [FromServices] ITenantStore tenants,
         string? format = "csv",
         string? actionPrefix = null,
         string? actor = null,
@@ -111,7 +114,7 @@ internal static class AuditAdminEndpoints
         string? tenantId = null,
         CancellationToken ct = default)
     {
-        var (effectiveTenant, error) = ResolveTenantScope(context, tenantId);
+        var (effectiveTenant, error) = await ResolveTenantScopeAsync(context, tenants, tenantId, ct);
         if (error is not null)
         {
             await error.ExecuteAsync(context);
@@ -214,32 +217,22 @@ internal static class AuditAdminEndpoints
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
 
-    private static (TenantId Tenant, ForbidHttpResult? Error) ResolveTenantScope(
-        HttpContext context, string? requestedTenant)
+    private static async Task<(TenantId Tenant, ForbidHttpResult? Error)> ResolveTenantScopeAsync(
+        HttpContext context, ITenantStore tenants, string? requestedTenant, CancellationToken ct)
     {
-        var actorTenantClaim = context.User.FindFirst("tenant_id")?.Value
-            ?? context.User.FindFirst("tid")?.Value;
-        if (string.IsNullOrEmpty(actorTenantClaim))
-        {
-            // No tenant claim — fall back to the X-Tenant-Id header / Items.
-            if (context.Items.TryGetValue("TenantId", out var val) && val is TenantId tid)
-                return (tid, null);
+        var caller = await CallerTenantScope.ResolveAsync(context, tenants, ct);
+        if (caller is null)
             return (default, TypedResults.Forbid());
+
+        if (string.IsNullOrEmpty(requestedTenant)
+            || string.Equals(requestedTenant, caller.Credential.Value, StringComparison.Ordinal))
+        {
+            return (caller.Credential, null);
         }
-
-        // Cross-tenant query is permitted only for PlatformAdmin / SystemAdmin
-        // roles (the policy already enforced the system:audit:view permission). If the
-        // caller asks for a tenant that isn't theirs but they aren't an admin
-        // role, refuse rather than silently scoping back to actor tenant.
-        if (string.IsNullOrEmpty(requestedTenant))
-            return (new TenantId(actorTenantClaim), null);
-
-        if (string.Equals(requestedTenant, actorTenantClaim, StringComparison.Ordinal))
-            return (new TenantId(actorTenantClaim), null);
 
         var roleClaim = context.User.FindFirst(ClaimTypes.Role)?.Value
             ?? context.User.FindFirst("role")?.Value;
-        if (roleClaim is "Admin" or "SystemAdmin" or "PlatformAdmin")
+        if (caller.IsHost && roleClaim is ("Admin" or "SystemAdmin" or "PlatformAdmin"))
             return (new TenantId(requestedTenant), null);
 
         return (default, TypedResults.Forbid());

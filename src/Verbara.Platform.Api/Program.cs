@@ -1348,10 +1348,10 @@ builder.Services.AddAuthorization(options =>
     // viewing in-app is fine but mass extract requires extra approval).
     options.AddPolicy(
         Verbara.Platform.Api.Endpoints.Audit.AuditAdminEndpoints.QueryPolicy,
-        p => p.AddRequirements(new PlatformAdminRequirement(PlatformAdminPermissions.AuditView)));
+        p => p.AddRequirements(new TenantPermissionRequirement(PlatformAdminPermissions.AuditView)));
     options.AddPolicy(
         Verbara.Platform.Api.Endpoints.Audit.AuditAdminEndpoints.ExportPolicy,
-        p => p.AddRequirements(new PlatformAdminRequirement(PlatformAdminPermissions.AuditExport)));
+        p => p.AddRequirements(new TenantPermissionRequirement(PlatformAdminPermissions.AuditExport)));
 
     // R5.2 PB.2 — impersonation session administration (list active, revoke, read
     // history). Deliberately a different permission from platform:tenant:impersonate,
