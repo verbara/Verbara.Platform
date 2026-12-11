@@ -1,3 +1,4 @@
+using Verbara.Platform.Identity.Redis;
 using Verbara.Platform.Identity.Redis.DependencyInjection;
 using Verbara.Platform.Realtime.Auth;
 using Verbara.Platform.Realtime.Clients;
@@ -120,7 +121,8 @@ if (!string.IsNullOrWhiteSpace(identityRedis))
     builder.Services.AddVerbaraPlatformIdentityRedis(o =>
     {
         o.ConnectionString = identityRedis;
-        o.KeyPrefix = builder.Configuration["Identity:Redis:KeyPrefix"] ?? "verbara:platform:identity:";
+        // The Api's resolver and default: both hosts read one keyring unless a prefix is configured.
+        o.KeyPrefix = RedisIdentityKeyPrefix.Resolve(builder.Configuration);
     });
 }
 else
