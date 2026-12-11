@@ -47,15 +47,54 @@ def _helper_bounds(lines):
     return start, end
 
 
-def _calls():
+def _calls(lines=None):
     out = []
-    for i, line in enumerate(_script_lines()):
+    for i, line in enumerate(_script_lines() if lines is None else lines):
         if line.lstrip().startswith("#"):
             continue
         m = _CALL.search(line)
         if m:
             out.append({"line": i + 1, "method": m.group(1), "path": m.group(2), "token": m.group(3),
                         "tenant": m.group(4).strip("\"'"), "rest": m.group(5), "text": line})
+    return out
+
+
+def _tenant_values(tenant, lines):
+    """Every value the tenant argument of a call can take, or None when one of them is not a literal.
+
+    A literal argument is itself. A `$VAR` / `${VAR}` argument takes every value any `VAR=` assignment of the script
+    gives it (wherever it sits, so a later reassignment counts); it is unresolved when it has no assignment, when an
+    assignment is not a plain literal, or when a `for`/`read` sets it.
+    """
+    m = re.fullmatch(r"\$\{?(\w+)\}?", tenant)
+    if not m:
+        return None if "$" in tenant or "`" in tenant else [tenant]
+    name, values = m.group(1), []
+    for line in lines:
+        code = line.strip()
+        if code.startswith("#"):
+            continue
+        if re.search(rf"\bfor\s+{name}\b|\bread\b[^;|&]*\b{name}\b", code):
+            return None
+        for a in re.finditer(rf"(?:^|[\s;&|(])(?:export\s+|local\s+|readonly\s+)?{name}=(\S*)", code):
+            value = a.group(1).strip("\"'")
+            if not value or "$" in value or "`" in value or "(" in value:
+                return None
+            values.append(value)
+    return values or None
+
+
+def _admin_tenant_violations(lines):
+    """One message per `/admin` call whose tenant is, or may be, the `platform` tenant (the Api answers 409)."""
+    out = []
+    for call in _calls(lines):
+        if not re.match(r"^(/api/v1)?/admin/", call["path"]):
+            continue
+        values = _tenant_values(call["tenant"], lines)
+        if values is None:
+            out.append(f"line {call['line']}: tenant {call['tenant']!r} does not resolve to a literal")
+        elif any(v.lower() == "platform" or not v for v in values):
+            out.append(f"line {call['line']}: /admin call under tenant {call['tenant']!r} = {values} (409 under platform)")
     return out
 
 
@@ -152,10 +191,27 @@ class SeedContractTest(unittest.TestCase):
                             f"line {call['line']}: {call['method']} {call['path']} is mapped by no Map* call of the Api")
 
     def test_no_admin_call_runs_under_the_platform_tenant(self):
-        for call in _calls():
-            if re.match(r"^(/api/v1)?/admin/", call["path"]):
-                self.assertNotEqual(call["tenant"], "platform",
-                                    f"line {call['line']}: /admin calls need an operational tenant (409 under platform)")
+        self.assertTrue(any(re.match(r"^(/api/v1)?/admin/", c["path"]) for c in _calls()), "the seed makes no /admin call")
+        self.assertEqual(_admin_tenant_violations(_script_lines()), [])
+
+    def test_the_tenant_check_resolves_the_variable_an_admin_call_names(self):
+        lines = _script_lines()
+        assign = next(i for i, line in enumerate(lines) if re.match(r"^\s*T=demo\s*$", line))
+        first_admin = next(c["line"] - 1 for c in _calls() if c["tenant"] == "$T" and "/admin/" in c["path"])
+        cases = {
+            "T set to platform": lines[:assign] + ["    T=platform"] + lines[assign + 1:],
+            "T set to platform, quoted": lines[:assign] + ['    T="platform"'] + lines[assign + 1:],
+            "T reassigned to platform after the first call":
+                lines[:first_admin + 1] + ["    T=platform"] + lines[first_admin + 1:],
+            "T taken from a command": lines[:assign] + ["    T=$(cat tenant)"] + lines[assign + 1:],
+            "T never assigned": lines[:assign] + lines[assign + 1:],
+            "T read from a loop": lines[:assign] + ["    for T in demo platform; do :; done"] + lines[assign + 1:],
+            "literal platform tenant":
+                lines[:first_admin] + [lines[first_admin].replace('"$T"', "platform", 1)] + lines[first_admin + 1:],
+        }
+        for name, mutated in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(_admin_tenant_violations(mutated), [], name)
 
     def test_user_and_agent_payloads_carry_no_user_id_literal(self):
         user_id = re.compile(r"\\?\"userId\\?\"\s*:\s*\\?\"([^\"\\]*)")
