@@ -56,8 +56,8 @@ public sealed class AuditExportSnapshotTests : IClassFixture<PlatformAdminApiFac
     public async Task Export_ShouldWriteTheSnapshotAsText_WhenItsTypeHasNoMetadata()
     {
         var prefix = NewPrefix();
-        var snapshot = new { Name = "anonymous-after", Count = 2 };
-        var id = await SeedAsync(prefix + "anonymous", changes: new AuditChanges(null, snapshot));
+        var snapshot = new SnapshotWithoutMetadata("text-after", 2);
+        var id = await SeedAsync(prefix + "no-metadata", changes: new AuditChanges(null, snapshot));
 
         using var response = await _client.GetAsync($"/api/v1/admin/audit/export?format=json&actionPrefix={prefix}");
 
@@ -141,4 +141,7 @@ public sealed class AuditExportSnapshotTests : IClassFixture<PlatformAdminApiFac
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         return AuditBodies.Member(doc.RootElement, "totalCount").GetInt32();
     }
+
+    /// <summary>A snapshot type the export's serializer context has no metadata for.</summary>
+    private sealed record SnapshotWithoutMetadata(string Name, int Count);
 }

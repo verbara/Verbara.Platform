@@ -26,9 +26,8 @@ internal static class ManagementKeyScopes
     internal static bool Grants(ClaimsPrincipal principal, string requiredPermission)
     {
         ArgumentNullException.ThrowIfNull(principal);
-        foreach (var claim in principal.FindAll("scope"))
+        foreach (var scope in principal.FindAll("scope").Select(static claim => claim.Value))
         {
-            var scope = claim.Value;
             if (string.Equals(scope, requiredPermission, StringComparison.Ordinal))
                 return true;
 
