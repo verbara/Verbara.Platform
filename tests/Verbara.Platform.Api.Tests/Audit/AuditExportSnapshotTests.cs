@@ -62,9 +62,12 @@ public sealed class AuditExportSnapshotTests : IClassFixture<PlatformAdminApiFac
     public async Task Export_ShouldWriteAnEarlierTextSnapshotAsThatString_WhenAStructuredOneIsNextToIt()
     {
         var prefix = NewPrefix();
-        var earlier = await SeedAsync(prefix + "earlier", changes: new AuditChanges(null, StringElement(EarlierText)));
+        var targetId = $"snapshot-target-{Guid.NewGuid():N}";
+        var earlier = await SeedAsync(
+            prefix + "earlier", changes: new AuditChanges(null, StringElement(EarlierText)), targetId: targetId);
         using var structured = JsonDocument.Parse("""{"tenantId":"tenant-a","name":"TENANT-A","type":"Customer"}""");
-        var later = await SeedAsync(prefix + "later", changes: new AuditChanges(null, structured.RootElement.Clone()));
+        var later = await SeedAsync(
+            prefix + "later", changes: new AuditChanges(null, structured.RootElement.Clone()), targetId: targetId);
 
         using var response = await _client.GetAsync($"/api/v1/admin/audit/export?format=json&actionPrefix={prefix}");
         using var query = await _client.GetAsync($"/api/v1/admin/audit/events?actionPrefix={prefix}");
@@ -74,13 +77,36 @@ public sealed class AuditExportSnapshotTests : IClassFixture<PlatformAdminApiFac
         rows.Should().HaveCount(2);
         foreach (var source in new[] { rows, await AuditBodies.ItemsAsync(query) })
         {
-            var earlierAfter = AuditBodies.Member(source.Single(r => AuditBodies.StringOf(r, "entryId") == earlier), "after");
-            earlierAfter.ValueKind.Should().Be(JsonValueKind.String, because: "an earlier text snapshot is served as stored");
-            earlierAfter.GetString().Should().Be(EarlierText);
-            var laterAfter = AuditBodies.Member(source.Single(r => AuditBodies.StringOf(r, "entryId") == later), "after");
-            laterAfter.ValueKind.Should().Be(JsonValueKind.Object);
-            AuditBodies.StringOf(laterAfter, "type").Should().Be("Customer");
+            ShouldServeBothSnapshots(
+                AuditBodies.Member(source.Single(r => AuditBodies.StringOf(r, "entryId") == earlier), "after"),
+                AuditBodies.Member(source.Single(r => AuditBodies.StringOf(r, "entryId") == later), "after"));
         }
+
+        // The legacy routes serve the whole entry, its snapshots under "changes".
+        using var search = await _client.GetAsync($"/api/v1/admin/audit?targetId={targetId}&pageSize=50");
+        using var history = await _client.GetAsync($"/api/v1/admin/audit/{SnapshotTargetType}/{targetId}");
+        var historyText = await history.Content.ReadAsStringAsync();
+        history.StatusCode.Should().Be(HttpStatusCode.OK, because: $"the legacy read must succeed ({historyText})");
+        foreach (var source in new[] { await AuditBodies.ItemsAsync(search), AuditBodies.ArrayOf(historyText) })
+        {
+            source.Should().HaveCount(2);
+            ShouldServeBothSnapshots(
+                LegacyAfter(source.Single(r => AuditBodies.StringOf(r, "entryId") == earlier)),
+                LegacyAfter(source.Single(r => AuditBodies.StringOf(r, "entryId") == later)));
+        }
+    }
+
+    private const string SnapshotTargetType = "snapshot";
+
+    private static JsonElement LegacyAfter(JsonElement entry) =>
+        AuditBodies.Member(AuditBodies.Member(entry, "changes"), "after");
+
+    private static void ShouldServeBothSnapshots(JsonElement earlierAfter, JsonElement laterAfter)
+    {
+        earlierAfter.ValueKind.Should().Be(JsonValueKind.String, because: "an earlier text snapshot is served as stored");
+        earlierAfter.GetString().Should().Be(EarlierText);
+        laterAfter.ValueKind.Should().Be(JsonValueKind.Object);
+        AuditBodies.StringOf(laterAfter, "type").Should().Be("Customer");
     }
 
     [Fact]
@@ -141,7 +167,7 @@ public sealed class AuditExportSnapshotTests : IClassFixture<PlatformAdminApiFac
 
     private static string NewPrefix() => $"snap{Guid.NewGuid():N}.";
 
-    private async Task<string> SeedAsync(string action, AuditChanges? changes)
+    private async Task<string> SeedAsync(string action, AuditChanges? changes, string? targetId = null)
     {
         var entryId = EntityId.New();
         using var scope = _factory.Services.CreateScope();
@@ -154,6 +180,8 @@ public sealed class AuditExportSnapshotTests : IClassFixture<PlatformAdminApiFac
             Severity = "info",
             ActorId = "snapshot-actor",
             ActorType = "user",
+            TargetId = targetId,
+            TargetType = targetId is null ? null : SnapshotTargetType,
             Changes = changes,
             OccurredAt = DateTimeOffset.UtcNow,
         }, CancellationToken.None);

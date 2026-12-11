@@ -298,6 +298,34 @@ public class AuditChangesTests
 
         a.Should().Be(b);
     }
+
+    // A side that holds no JSON value (default(JsonElement)) is refused when the record is built, never later in the
+    // store's insert, after the change it records was already saved.
+    [Fact]
+    public void AuditChanges_ShouldThrow_WhenTheBeforeSideHoldsNoJsonValue()
+    {
+        var act = () => new AuditChanges(Before: default(JsonElement), After: null);
+
+        act.Should().Throw<ArgumentException>().WithParameterName("Before");
+    }
+
+    [Fact]
+    public void AuditChanges_ShouldThrow_WhenTheAfterSideHoldsNoJsonValue()
+    {
+        var act = () => new AuditChanges(Before: null, After: default(JsonElement));
+
+        act.Should().Throw<ArgumentException>().WithParameterName("After");
+    }
+
+    [Fact]
+    public void AuditChanges_ShouldThrow_WhenAWithExpressionSetsASideThatHoldsNoJsonValue()
+    {
+        var changes = new AuditChanges(Before: null, After: null);
+
+        var act = () => changes with { After = default(JsonElement) };
+
+        act.Should().Throw<ArgumentException>().WithParameterName("After");
+    }
 }
 
 internal sealed record NameSnapshot(string Name);
