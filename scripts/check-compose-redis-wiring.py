@@ -37,7 +37,8 @@ Render environment. The render does not inherit the caller's environment: it get
 DOCKER_*/COMPOSE_* client variables, every assignment of the env example of each file in the render
 (`.env.<name>.example` beside `docker-compose.<name>.yml`; a non-empty value as written, an empty one a placeholder),
 and RENDER_ENV's render-only values for a `${VAR:?}` no example supplies. No `.env` file is read (`--env-file` points
-at an empty file), so a developer machine renders what CI renders.
+at an empty file), and a service's `env_file:` is pointed at the base's example by a temporary override
+(`env_file: !override`), so a developer machine renders what CI renders.
 
 --root DIR renders and scans another tree (tests). --registry FILE replaces BASES/OVERLAYS/EXEMPT with a JSON object
 {"bases": [...], "overlays": {overlay: [base, ...]}, "exempt": {file: reason}} (tests). --rendered RENDER FILE reads
@@ -68,6 +69,7 @@ BASES = [
     "docker/docker-compose.reference-smb.yml",
     "docker/docker-compose.verified.yml",
     "docker/docker-compose.loadtest.yml",
+    "docker/docker-compose.production.yml",
 ]
 
 # Each overlay, rendered on every base it names.
@@ -83,7 +85,6 @@ OVERLAYS = {
 EXEMPT = {
     "docker/docker-compose.observability.yml": "side stack joining full.yml's network; runs neither platform-api "
                                                "nor realtime",
-    "docker/docker-compose.production.yml": "PR 2 of evaluation-stacks-share-the-identity-keyring",
 }
 
 # Render-only values for variables a registered file requires with `${VAR:?}` and no example supplies. A
@@ -232,14 +233,51 @@ def _compose(root, files, env, extra, empty_env_file):
         raise InputError(f"{render_name(files)}: cannot run '{docker} compose' to render: {e}") from e
 
 
+def env_file_override(root, files, env, empty_env_file, override_path):
+    """Write a Compose override pointing every service's `env_file` at the base's example; return its path, or None.
+
+    A service that reads `env_file:` (production's `.env.production`) is rendered from what an operator who copied the
+    example gets, never from a file on the caller's machine (gitignored, absent in CI). The services are listed by a
+    render that does not read env files (`--no-env-resolution`), with every profile on; when that render fails, the
+    default render reports why."""
+    where = render_name(files)
+    probe = _compose(root, files, env, ["--profile", "*", "config", "--format", "json", "--no-env-resolution"],
+                     empty_env_file)
+    if probe.returncode != 0:
+        return None
+    readers = sorted(name for name, svc in parse(probe.stdout, where).items()
+                     if isinstance(svc, dict) and svc.get("env_file"))
+    if not readers:
+        return None
+    base = files[0]
+    ex = example_of(root, base)
+    if not ex:
+        raise InputError(f"{where}: {', '.join(readers)} read env_file and {base} has no "
+                         f"{os.path.dirname(base) or '.'}/.env.<name>.example to render them with")
+    example = json.dumps(os.path.join(root, ex))
+    lines = ["services:"]
+    for name in readers:
+        lines += [f"  {json.dumps(name)}:", "    env_file: !override", f"      - {example}"]
+    with open(override_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return override_path
+
+
 def render(root, files, empty_env_file):
     """The rendered services, and the profiles that bring `redis` back when the default render has none.
 
     A default render without `redis`, or one that Compose refuses because a service depends on a `redis` kept behind
     a profile, is rendered again with each profile the files declare (`--profile '*' config --profiles`); the first
-    such render that holds `redis` supplies the model when the default render was refused."""
+    such render that holds `redis` supplies the model when the default render was refused. Every `env_file` is read
+    from the base's example (env_file_override)."""
     env = render_env(root, files)
     where = render_name(files)
+    with tempfile.TemporaryDirectory(prefix="compose-env-file-") as tmp:
+        override = env_file_override(root, files, env, empty_env_file, os.path.join(tmp, "env-file.override.yml"))
+        return _render(root, tuple(files) + ((override,) if override else ()), env, where, empty_env_file)
+
+
+def _render(root, files, env, where, empty_env_file):
     r = _compose(root, files, env, ["config", "--format", "json"], empty_env_file)
     default_error = None
     services = None
@@ -262,6 +300,9 @@ def render(root, files, empty_env_file):
                 redis_profiles.append(profile)
                 if services is None:
                     services = profiled
+                elif "redis" not in services:
+                    # R5 still reads the profiled redis's healthcheck.
+                    services = dict(services, redis=profiled["redis"])
     if services is None:
         raise InputError(default_error)
     return services, redis_profiles
