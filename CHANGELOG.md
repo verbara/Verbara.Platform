@@ -9,6 +9,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.45.0] - 2026-12-11
+
+Service routes answer only on the Api's internal port 5001 (#785). Tenant administrators view and export their own
+tenant's audit, only the host tenant acts on another tenant's audit and GDPR data, and audit snapshots are recorded as
+JSON objects (#792). Supervisors and managers read the agent roster (#790). The console goes live on the full, demo
+and production stacks (#791, #793), and a start the Api refuses exits 1 with one log line (#789). Migrations 038 and
+039. Read **Changed — BREAKING** and **Upgrading** first: the internal port 5001 (#785), and the audit scope and the
+before/after snapshot shape (#792).
+
 ### Changed — BREAKING
 
 - **Service routes answer only on the Api's internal port.** The Api listens on 5000 for the public routes and on the
@@ -21,7 +30,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when its addresses do not bind the internal port next to a public one, or bind it on loopback only (a stop after
   start, when the bound addresses fall short, exits with code 1). On a 421, Realtime and the mail service log
   an error that names their address setting and the internal port, and the mail service holds CSAT email replies in
-  the mailbox instead of passing them. See **Upgrading**.
+  the mailbox instead of passing them. See **Upgrading**. (#785)
 
 - **Only the host tenant acts on another tenant's audit and GDPR data.** A Partner administrator's own credential and
   its impersonation token no longer reach a child tenant's data on these routes: `GET /admin/audit` and
@@ -49,7 +58,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `promptTemplateId` is no longer returned. A client that still sends it is not refused: the member is ignored, not
   checked and not stored. The template a survey uses was never taken from the queue; it is still picked by tenant,
   channel and locale. Migration 038 clears the template ids stored on queues and keeps the `csat_prompt_id` column, so
-  an earlier release still runs against the database after a rollback.
+  an earlier release still runs against the database after a rollback. (#781)
 
 ### Changed
 
@@ -67,13 +76,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and manifest-list digest (the Release table and the authorized-digests ledger agree, and both signatures verify), and
   `Chart.yaml` moves to version 0.2.15 with `appVersion` 2.44.0. With the default images the Api now refuses every
   shipped service key at start. Before `helm upgrade`, create the Secrets that v2.44.0's **Upgrading** section names.
+  (#774)
 
 - **The SMB reference stack runs API `v2.44.0` with Web `v3.33.0-web`.** The pair moves together, since
   `v3.33.0-web` requires Platform v2.43.0 or later: `docker/.env.reference-smb.example` and the reference compose
   defaults move from `v2.41.3` and `v3.32.1-web`, the production compose's Web default and the Helm chart's
   `web.image.tag` follow the Web pin, and `Chart.yaml` moves to version 0.2.16. The SMB manuals name the new pair, and
   their upgrade section lists what changes from v2.41.3: a newly generated service key, the Api port answering on the
-  host only in the stacks that publish it, and the required email survey reply secret.
+  host only in the stacks that publish it, and the required email survey reply secret. (#780)
 
 - **The verified stack publishes the Api's own port on the host loopback only.** `docker/docker-compose.verified.yml`
   publishes `platform-api` as `127.0.0.1:5000:5000`, the rule the full, demo and production stacks already follow.
@@ -82,7 +92,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   machine reaches the stack through the console on port 8080, or through the `ports: !override` recipe in
   `docker/README.md`. A `docker-compose.verified.<version>.yml` that `verbara-quickstart.sh` generated earlier keeps the
   old binding until it is generated again. `ComposeApiPortBindingTests` now also covers a stack whose front door is
-  the published Web image, not only one that mounts `nginx-gateway.conf`, so the verified stack is in scope.
+  the published Web image, not only one that mounts `nginx-gateway.conf`, so the verified stack is in scope. (#783)
 
 ### Added
 
@@ -97,11 +107,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `contacts:conversation:monitor` (held by the `supervisor` and `manager` role templates and by administrators, not by
   `agent`), whatever the role claim, and an operational tenant: without the permission it answers 403 with no body,
   and for a Platform or Partner tenant the 409 `TenantTypeMismatchProblem`. An impersonation passes only when it was
-  granted the permission. `GET /api/v1/admin/agents` stays administrator-only.
+  granted the permission. `GET /api/v1/admin/agents` stays administrator-only. (#790)
 - **Platform records when an agent's state last changed.** Every write that changes an agent's stored state, by any
   path (the agent's own state change, the liveness reaper, the pending-pause drain, a forced offline, a call), stamps
   the time; a write that keeps the state (a rename, a team change) does not. A new agent carries its creation time.
-  Migration 039 adds the column `agents.state_changed_at`. See **Upgrading**.
+  Migration 039 adds the column `agents.state_changed_at`. See **Upgrading**. (#790)
 - **CI checks where Realtime and the mail service call the Api.** `scripts/check-service-caller-routing.py` (in the
   Invariant Gates job) fails when Realtime's `Services__PlatformApi__BaseUrl` or the mail service's
   `CsatCapture__ApiBaseAddress` names anything but `http://platform-api:5001` in a compose file or a tracked `.env*`
@@ -109,17 +119,19 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Helm render, when a caller's host has a dot, and when Realtime's own fallback address changes. It also fails a
   compose service that runs the Api (found by its image or a build of the Api's Dockerfile, whatever its name) without
   the internal port in its `ASPNETCORE_URLS`. A caller pointed at a front door would get 404 from the service routes.
+  (#779, #785)
 
 - **CI checks that the Api's internal port stays inside.** `scripts/check-internal-port-exposure.py` (Invariant Gates)
   fails when any service of a tracked compose file publishes port 5001, when a Helm render routes to
   `platform-api-internal` or the internal port, lets another Service resolve a `targetPort` to it, or makes
   `platform-api-internal` reachable from outside the cluster, and when NetworkPolicy rule 13c (`allow-api-internal`)
-  admits anything but TCP 5001 from labelled pods of the same namespace.
+  admits anything but TCP 5001 from labelled pods of the same namespace. (#785)
 
 - **CI checks that the Helm chart reads the CSAT email reply secret from a Secret.**
   `scripts/check-helm-service-key.py` now also fails when a template sets `Csat__Email__TokenSigningSecret` with
   `value:`, when the `platform-api` Deployment does not read it (or the service key) through
   `valueFrom.secretKeyRef`, or when a values file carries an `emailReplyTokenSecret` or `tokenSigningSecret` scalar.
+  (#779)
 
 ### Fixed
 
@@ -145,7 +157,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stub cosign. The same dead addresses are fixed in `docker/verbara-verify-image.sh`,
   `docker/verbara-smoke-released.sh` (whose ledger fallback also read a `tag` field the ledger does not have and now
   takes the newest api entry), the `docker-compose.verified.yml` header, the authorized-digests runbook and the Helm
-  chart README.
+  chart README. (#788)
 
 - **A start the Api refuses exits with code 1 and one log line.** A configuration refusal (for example no
   `Services:ServiceKey` in Production, the internal-port rule, `CORS_ORIGINS=*`, no `ConnectionStrings:Postgres`, an
@@ -154,11 +166,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Verbara.Platform.Api refused to start: <reason>`, and exits 1, the code the started Api already uses when its bound
   addresses break the internal-port rule. Any other failure before the Api serves (Postgres unreachable, a failed
   migration, a hosted service that fails to start) also exits 1, with the exception written in full after
-  `Verbara.Platform.Api failed to start:`. Nothing the Api refuses has changed.
+  `Verbara.Platform.Api failed to start:`. Nothing the Api refuses has changed. (#789)
 
 - **Restore works again: `Microsoft.Bcl.Cryptography` is pinned to `10.0.16`.** NuGet audit (NU1903) started flagging
   the transitive `10.0.2` on 2026-12-10, which turned every restore of `main` into an error. The pin follows the other
-  transitive crypto pins in `Directory.Packages.props`.
+  transitive crypto pins in `Directory.Packages.props`. (#784)
 
 - **The verified, load-test and root Docker stacks set the service key.** `docker/docker-compose.verified.yml`,
   `docker/docker-compose.loadtest.yml` and the root `docker-compose.yml` run the Api in Production, which refuses to
@@ -166,16 +178,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the stack without it, with a message that says how to generate one (`openssl rand -hex 32`); the new
   `docker/.env.verified.example`, `docker/.env.loadtest.example` and `.env.example` list it, and the root `.env` is
   ignored by git. `scripts/load-test.sh` generates the key when it is unset, as `demo-reset.sh` does. The root stack's
-  Postgres healthcheck now uses a valid `CMD` form, so `docker compose config` accepts the file.
+  Postgres healthcheck now uses a valid `CMD` form, so `docker compose config` accepts the file. (#779)
 
 - **The scaling overlay's balancer reports healthy.** The `nginx-lb` healthcheck in `docker/docker-compose.scale.yml`
   asked `http://localhost/health`, which resolves to the IPv6 loopback first while the balancer listens on IPv4 only,
-  so the container stayed `unhealthy`. It now asks `http://127.0.0.1/health`.
+  so the container stayed `unhealthy`. It now asks `http://127.0.0.1/health`. (#779)
 
 - **CI sees a stack that never sets the service key.** `scripts/check-env-example-startup-settings.py` now fails
   when an Api service that passes its settings inline runs in Production and does not set `Services__ServiceKey` at
   all (and the Api's `appsettings.json` gives it none): before, such a stack was left to the Api's defaults and only
-  failed at start.
+  failed at start. (#779)
 - **The console goes live on `docker-compose.full.yml` and the demo stack.** On both stacks the hub refused every
   token the Api issued and no Api event reached it: Realtime looked for the Api's signing keys under a different
   default key prefix (`verbara:platform:identity:` against the Api's `asterisk:identity:`), and the Api was not on
@@ -209,30 +221,30 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `http://platform-api-internal:5001` with Helm, a host with no dot. Left on `:5000`, Realtime logs a 421 error naming
   its setting, and the mail service holds CSAT email replies. A held reply is recorded once the address is fixed only
   while its reply token is within its life (7 days by default) or its `In-Reply-To` still matches, so fix the address
-  within that time. The shipped stacks and the chart already set the new addresses.
+  within that time. The shipped stacks and the chart already set the new addresses. (#785)
 
 - **An Api `ASPNETCORE_URLS` with one address must add the internal port**, or the Api refuses to start in Production:
-  `http://+:5000;http://+:5001`.
+  `http://+:5000;http://+:5001`. (#785)
 
 - **Helm: apply the updated `infra/k8s/manifests/network-policies.yaml` with the chart.** Its rule 13c admits the
   internal port only from same-namespace pods labelled `verbara.io/service-caller: "true"` (the chart labels
-  Realtime). A mail service outside the cluster needs its own exposure of `platform-api-internal` and owns it.
+  Realtime). A mail service outside the cluster needs its own exposure of `platform-api-internal` and owns it. (#785)
 
-- **Never publish port 5001 or route a front door to it.**
+- **Never publish port 5001 or route a front door to it.** (#785)
 
 - **When it applies.** The rule comes with this release's Api image; a stack pinned to an older Api keeps working on
   `:5001` without it. Rolling back the images alone keeps the shipped stacks and the chart working. Details:
-  `docs/operations/upgrade-service-routes-and-service-key.md`, section 5.
+  `docs/operations/upgrade-service-routes-and-service-key.md`, section 5. (#785)
 - **Migration 039 waits for open transactions on `agents`.** It adds a nullable column with no default, which rewrites
   no row, but it takes an exclusive lock on the table: it waits for any open transaction that holds a lock on `agents`,
   and the agent writes that arrive meanwhile (state changes, heartbeats, calls) wait behind it. Upgrade with no long
-  transaction open on `agents`.
+  transaction open on `agents`. (#790)
 - **Every `stateChangedAt` reads `null` after the upgrade** until that agent's state next changes (for an active agent,
   its next sign-in or pause). The creation and update times do not stand in for it. Rolling back is safe: an older Api
-  neither reads nor writes the column.
+  neither reads nor writes the column. (#790)
 - **Upgrading again after a rollback can leave an old `stateChangedAt`.** The older Api changes states without
   touching the column, so a stored value can predate those changes until the agent's next change. To start from
-  `null` instead, run `UPDATE agents SET state_changed_at = NULL;` before upgrading again.
+  `null` instead, run `UPDATE agents SET state_changed_at = NULL;` before upgrading again. (#790)
 - **Partner administrators lose their reach into child tenants' audit and GDPR data.** Their own credential and
   their impersonation no longer read a child's audit, export, purge or preview a child's GDPR data, or read a child's
   sign-in events while impersonating it. No configuration, schema or seed step is needed. A Partner that needs any of
