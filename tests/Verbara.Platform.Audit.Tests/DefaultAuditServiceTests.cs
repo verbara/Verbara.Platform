@@ -281,7 +281,7 @@ public class AuditChangesTests
     public void AuditChanges_ShouldRecordAListAsAnArray()
     {
         var changes = AuditChanges.Of(
-            [], (IReadOnlyList<NameSnapshot>)[new NameSnapshot("a"), new NameSnapshot("b")],
+            [], [new NameSnapshot("a"), new NameSnapshot("b")],
             AuditTestJsonContext.Default.IReadOnlyListNameSnapshot);
 
         changes.Before!.Value.ValueKind.Should().Be(JsonValueKind.Array);
