@@ -658,11 +658,14 @@ jobs:
         uses: actions/checkout@v7
       - name: Endpoint invariant gates (empty-catch + LOC budgets)
         run: python3 scripts/check-endpoint-invariants.py
-      # Every compose pair that runs more than one platform-api replica puts each replica on the Redis push
-      # backplane (the same ConnectionStrings__Redis as realtime, a healthy redis dependency, redis not behind a
-      # profile). Reads the rendered merge (`docker compose config`), so an edit to either file is seen.
-      - name: Scale overlay backplane
-        run: python3 scripts/check-scale-backplane.py
+      # Every tracked compose file under docker/ is registered as a base, an overlay or exempt-with-reason; every
+      # stack that runs platform-api and realtime gives both one Redis: the same ConnectionStrings__Redis, the Api on
+      # the signing-key pool Realtime reads (ConnectionStrings__IdentityRedis, UseRotationPool), one effective
+      # identity key prefix, and a redis with no profile and an enabled healthcheck that the Api waits for; no
+      # stack sets the unread Redis__ConnectionString. Reads each rendered merge (`docker compose config`), so an
+      # edit to any file of a render is seen.
+      - name: Compose Redis wiring
+        run: python3 scripts/check-compose-redis-wiring.py
       - name: Install PyYAML (pinned)
         run: pip install --disable-pip-version-check pyyaml==6.0.2
       # Every compose file under docker/ that builds Asterisk next to a postgres service points Asterisk's realtime

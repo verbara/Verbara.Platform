@@ -28,6 +28,13 @@
          against a Testcontainers Postgres: the host runs its cluster-lock migration at startup. -->
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Testcontainers" />
+    <!-- The shared identity keyring suites read and write the pool the Api writes, in a real Redis. -->
+    <PackageReference Include="StackExchange.Redis" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The Testcontainers Redis fixture, linked (not referenced) from the Identity Redis suite. -->
+    <Compile Include="..\Verbara.Platform.Identity.Redis.Tests\RedisFixture.cs" Link="RedisFixture.cs" />
   </ItemGroup>
 
   <ItemGroup>

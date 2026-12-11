@@ -70,31 +70,59 @@ done
 
 API_BASE="http://localhost:5000"
 
+# Every Api call goes through api(): it records method, path and status, prints a call the Api refuses (any non-2xx)
+# and carries on; the summary lists the refused calls and the run exits 1 when there is one. No call is swallowed.
+#   api METHOD PATH TOKEN TENANT [JSON]   TOKEN and TENANT may be "" (none). Prints the response body.
+SEED_LOG_DIR="$(mktemp -d)"
+trap 'rm -rf "$SEED_LOG_DIR"' EXIT
+CALL_LOG="$SEED_LOG_DIR/calls.tsv"
+ACCOUNTS="$SEED_LOG_DIR/accounts.txt"
+: > "$CALL_LOG"
+: > "$ACCOUNTS"
+api() {
+    local method="$1" path="$2" token="$3" tenant="$4" data="${5-}"
+    local body="$SEED_LOG_DIR/body" status
+    local args=(-s -o "$body" -w '%{http_code}' -X "$method" "$API_BASE$path")
+    [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
+    [ -n "$tenant" ] && args+=(-H "X-Tenant-Id: $tenant")
+    [ -n "$data" ] && args+=(-H "Content-Type: application/json" -d "$data")
+    : > "$body"
+    status="$(curl "${args[@]}" 2>/dev/null)" || true
+    status="${status:-000}"
+    printf '%s\t%s\t%s\n' "$method" "${path%%\?*}" "$status" >> "$CALL_LOG"
+    case "$status" in
+        2??) ;;
+        *) echo "  REFUSED: $method ${path%%\?*} -> $status" >&2 ;;
+    esac
+    cat "$body"
+}
+# Number of calls METHOD PATH (query string ignored) the Api accepted so far.
+accepted() {
+    awk -F'\t' -v m="$1" -v p="$2" '$1 == m && $2 == p && $3 ~ /^2/ { n++ } END { print n + 0 }' "$CALL_LOG"
+}
+# The value of KEY in a JSON response body (empty when absent or not JSON).
+json_field() {
+    python3 -c "import sys,json
+try: print(json.load(sys.stdin).get('$1') or '')
+except Exception: print('')" 2>/dev/null || true
+}
+
 # 6. Initialize platform via setup wizard. Since v2.6.0 the setup endpoint
 # creates BOTH the host "platform" tenant (admin) AND a first operational
 # "Customer" tenant (admin) in one call — Platform is administrative-only and
-# cannot hold agents/queues (ADR-0027), so a Customer is mandatory. We make
-# that first Customer the "demo" tenant the rest of this script seeds into;
-# step 7 below then becomes an idempotent no-op (the tenant already exists).
+# cannot hold agents/queues (ADR-0027), so a Customer is mandatory. That first
+# Customer is the "demo" tenant the rest of this script seeds into, and its
+# admin is admin@demo.local.
 echo "[6/10] Inicializando plataforma (platform + customer 'demo')..."
-SETUP_RESPONSE=$(curl -sf -X POST "$API_BASE/api/v1/setup" \
-    -H "Content-Type: application/json" \
-    -d '{
-        "email": "platform@admin.local",
-        "password": "PlatformAdmin2026!",
-        "displayName": "Platform Admin",
-        "platformName": "Verbara Platform",
-        "customerTenantId": "demo",
-        "customerName": "Demo Contact Center",
-        "customerAdminEmail": "admin@demo.local",
-        "customerAdminPassword": "DemoAdmin2026!",
-        "customerAdminDisplayName": "Demo Admin"
-    }' 2>/dev/null || echo '{"error":"setup failed or already initialized"}')
-MGMT_KEY=$(echo "$SETUP_RESPONSE" | python3 -c "import sys,json; print(json.load(sys.stdin).get('managementApiKey',''))" 2>/dev/null || echo "")
+SETUP_BODY='{"email":"platform@admin.local","password":"PlatformAdmin2026!","displayName":"Platform Admin","platformName":"Verbara Platform","customerTenantId":"demo","customerName":"Demo Contact Center","customerAdminEmail":"admin@demo.local","customerAdminPassword":"DemoAdmin2026!","customerAdminDisplayName":"Demo Admin"}'
+SETUP_RESPONSE=$(api POST /api/v1/setup "" "" "$SETUP_BODY")
+MGMT_KEY=$(echo "$SETUP_RESPONSE" | json_field managementApiKey)
 if [ -n "$MGMT_KEY" ]; then
     echo "  OK (management key: ${MGMT_KEY:0:20}...)"
+    echo "platform@admin.local         / PlatformAdmin2026!  (Platform Admin)|platform" >> "$ACCOUNTS"
+    echo "admin@demo.local             / DemoAdmin2026!      (System Admin)|demo" >> "$ACCOUNTS"
 else
-    echo "  SKIP (platform already initialized or setup failed)"
+    echo "  FAILED (setup returned no management key)"
 fi
 
 # 7.5. Ensure platform admin user has the `platform_admin` role assigned.
@@ -137,115 +165,65 @@ docker exec -i demo-postgres-1 psql -U platform -d platform >/dev/null 2>&1 <<'S
 SQL
 echo "  OK"
 
-# 7. Ensure demo customer tenant exists (idempotent). Since v2.6.0 step 6's
-# setup already creates "demo" as the first Customer; this POST is a no-op
-# safety net (409 swallowed by `|| true`) for re-runs where setup returned 409.
-echo "[7/10] Asegurando tenant demo (idempotente)..."
-if [ -n "$MGMT_KEY" ]; then
-    curl -sf -X POST "$API_BASE/api/v1/management/tenants" \
-        -H "Content-Type: application/json" \
-        -H "Authorization: Bearer $MGMT_KEY" \
-        -d '{"tenantId":"demo","name":"Demo Contact Center","type":2}' > /dev/null 2>&1 || true
-    echo "  OK (tenant 'demo' present as child of platform)"
-else
-    echo "  SKIP (no management key)"
-fi
-
-# 8.5. Set tenant plans (platform=Enterprise, demo=Pro) to enable feature-gated endpoints
+# 8.5. Set tenant plans (platform=Enterprise, demo=Pro). The plan alone opens the routes gated only by a plan
+# feature that the seed uses (Webhooks, KnowledgeBase) and Flows; routes that also need a licence feature stay
+# closed on this stack, which mounts no licence (see the closing notice).
 echo "[8.5/11] Configurando planes (platform=Enterprise, demo=Pro)..."
 if [ -n "$MGMT_KEY" ]; then
-    curl -sf -X PUT "$API_BASE/api/v1/management/tenants/platform/settings" \
-        -H "Content-Type: application/json" \
-        -H "Authorization: Bearer $MGMT_KEY" \
-        -d '{"plan":"Enterprise"}' > /dev/null 2>&1 || true
-    curl -sf -X PUT "$API_BASE/api/v1/management/tenants/demo/settings" \
-        -H "Content-Type: application/json" \
-        -H "Authorization: Bearer $MGMT_KEY" \
-        -d '{"plan":"Pro"}' > /dev/null 2>&1 || true
-    echo "  OK (platform=Enterprise all features, demo=Pro: Dialer, BotBasic, AnalyticsExport, Flows, Webhooks, ScheduledReports, KnowledgeBase, Recordings)"
+    api PUT /api/v1/management/tenants/platform/settings "$MGMT_KEY" "" '{"plan":"Enterprise"}' > /dev/null
+    api PUT /api/v1/management/tenants/demo/settings "$MGMT_KEY" "" '{"plan":"Pro"}' > /dev/null
+    if [ "$(accepted PUT /api/v1/management/tenants/demo/settings)" -eq 1 ]; then
+        echo "  OK (demo=Pro opens Webhooks, KnowledgeBase, Flows)"
+    else
+        echo "  FAILED (demo plan not set)"
+    fi
 else
     echo "  SKIP (no management key)"
 fi
 
-# 8. Seed demo data via API (persisted to Postgres when connection string is configured)
+# 8. Seed demo data via API, in the demo tenant (the /admin routes need an operational tenant).
 echo "[8/10] Creando datos demo via API..."
 
-# Get a JWT for the platform admin to use admin endpoints
-PLATFORM_JWT=$(curl -sf -X POST "$API_BASE/api/v1/auth/login" \
-    -H "Content-Type: application/json" \
-    -d '{"tenantId":"platform","email":"platform@admin.local","password":"PlatformAdmin2026!"}' \
-    | python3 -c "import sys,json; print(json.load(sys.stdin).get('accessToken',''))" 2>/dev/null || echo "")
+PLATFORM_JWT=$(api POST /api/v1/auth/login "" "" '{"tenantId":"platform","email":"platform@admin.local","password":"PlatformAdmin2026!"}' | json_field accessToken)
 
 if [ -z "$PLATFORM_JWT" ]; then
     echo "  ERROR: Could not obtain platform JWT"
 else
-    AUTH="Authorization: Bearer $PLATFORM_JWT"
-    CT="Content-Type: application/json"
+    T=demo
 
-    # ── Platform tenant baseline ─────────────────────────────────────────
-    # Seed at least one agent in the platform tenant so the platform-admin
-    # UI (and E2E tests that operate as platform admin) have data to render.
-    PLATFORM_TENANT="X-Tenant-Id: platform"
-    curl -sf -X POST "$API_BASE/api/v1/admin/users" -H "$CT" -H "$AUTH" -H "$PLATFORM_TENANT" \
-        -d '{"userId":"platform-user-ops","email":"ops@platform.local","displayName":"Platform Ops","role":"Agent","password":"PlatformOps2026!"}' > /dev/null 2>&1 || true
-    curl -sf -X POST "$API_BASE/api/v1/admin/agents" -H "$CT" -H "$AUTH" -H "$PLATFORM_TENANT" \
-        -d '{"agentId":"platform-agent-ops","userId":"platform-user-ops","displayName":"Platform Ops","extension":"1001","sipPassword":"platform1001","skills":["support"]}' > /dev/null 2>&1 || true
-    # Seed at least one queue + bot on platform tenant so platformAdmin E2E
-    # listing tests render DataTable instead of EmptyState (fail loud on contract drift).
-    curl -fsS -X POST "$API_BASE/api/v1/admin/queues" -H "$CT" -H "$AUTH" -H "$PLATFORM_TENANT" \
-        -d '{"name":"Platform Ops","isActive":true}' > /dev/null
-    curl -fsS -X POST "$API_BASE/api/v1/admin/bots" -H "$CT" -H "$AUTH" -H "$PLATFORM_TENANT" \
-        -d '{"name":"Platform Bot","confidenceThreshold":0.7,"maxTurns":20,"isActive":true}' > /dev/null
+    # Supervisor (setup already created the demo admin, admin@demo.local)
+    if [ -n "$(api POST /api/v1/admin/users "$PLATFORM_JWT" "$T" '{"email":"supervisor@demo.local","displayName":"Demo Supervisor","role":"Supervisor","password":"DemoSupervisor2026!"}' | json_field id)" ]; then
+        echo "supervisor@demo.local        / DemoSupervisor2026! (Supervisor)|demo" >> "$ACCOUNTS"
+    fi
 
-    # ── Demo tenant seed (unchanged below) ───────────────────────────────
-    TENANT="X-Tenant-Id: demo"
-
-    # Create demo admin user
-    curl -sf -X POST "$API_BASE/api/v1/admin/users" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"userId":"demo-user-admin","email":"admin@demo.local","displayName":"Demo Admin","role":"Admin","password":"DemoAdmin2026!"}' > /dev/null 2>&1 || true
-    # Create demo supervisor
-    curl -sf -X POST "$API_BASE/api/v1/admin/users" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"userId":"demo-user-supervisor","email":"supervisor@demo.local","displayName":"Demo Supervisor","role":"Supervisor","password":"DemoSupervisor2026!"}' > /dev/null 2>&1 || true
-
-    # Create 6 agent users + agent records
+    # 6 agent users, each with its agent: the agent names the id the Api returned for its user.
     for agent in \
-        'demo-user-maria|maria.garcia@demo.local|Maria Garcia|demo-agent-maria|2001|demo2001|sales' \
-        'demo-user-carlos|carlos.lopez@demo.local|Carlos Lopez|demo-agent-carlos|2002|demo2002|sales' \
-        'demo-user-ana|ana.martinez@demo.local|Ana Martinez|demo-agent-ana|2003|demo2003|sales' \
-        'demo-user-pedro|pedro.ruiz@demo.local|Pedro Ruiz|demo-agent-pedro|3001|demo3001|support' \
-        'demo-user-lucia|lucia.fernandez@demo.local|Lucia Fernandez|demo-agent-lucia|3002|demo3002|support' \
-        'demo-user-demo|demo.agent@demo.local|Demo Agent|demo-agent-demo|3003|demo3003|support'
+        'maria.garcia@demo.local|Maria Garcia|2001|demo2001|sales' \
+        'carlos.lopez@demo.local|Carlos Lopez|2002|demo2002|sales' \
+        'ana.martinez@demo.local|Ana Martinez|2003|demo2003|sales' \
+        'pedro.ruiz@demo.local|Pedro Ruiz|3001|demo3001|support' \
+        'lucia.fernandez@demo.local|Lucia Fernandez|3002|demo3002|support' \
+        'demo.agent@demo.local|Demo Agent|3003|demo3003|support'
     do
-        IFS='|' read -r uid email name aid ext sippwd skill <<< "$agent"
-        # Create user
-        curl -sf -X POST "$API_BASE/api/v1/admin/users" -H "$CT" -H "$AUTH" -H "$TENANT" \
-            -d "{\"userId\":\"$uid\",\"email\":\"$email\",\"displayName\":\"$name\",\"role\":\"Agent\",\"password\":\"DemoAgent2026!\"}" > /dev/null 2>&1 || true
-        # Create agent
-        curl -sf -X POST "$API_BASE/api/v1/admin/agents" -H "$CT" -H "$AUTH" -H "$TENANT" \
-            -d "{\"agentId\":\"$aid\",\"userId\":\"$uid\",\"displayName\":\"$name\",\"extension\":\"$ext\",\"sipPassword\":\"$sippwd\",\"skills\":[\"$skill\"]}" > /dev/null 2>&1 || true
+        IFS='|' read -r email name ext sippwd skill <<< "$agent"
+        uid=$(api POST /api/v1/admin/users "$PLATFORM_JWT" "$T" "{\"email\":\"$email\",\"displayName\":\"$name\",\"role\":\"Agent\",\"password\":\"DemoAgent2026!\"}" | json_field id)
+        if [ -z "$uid" ]; then
+            echo "  SKIP agent $email (its user was not created)" >&2
+            continue
+        fi
+        aid=$(api POST /api/v1/admin/agents "$PLATFORM_JWT" "$T" "{\"userId\":\"$uid\",\"displayName\":\"$name\",\"extension\":\"$ext\",\"sipPassword\":\"$sippwd\"}" | json_field agentId)
+        if [ -n "$aid" ]; then
+            printf '%-28s / DemoAgent2026!      (Agent — ext %s, %s)|demo\n' "$email" "$ext" "$skill" >> "$ACCOUNTS"
+        fi
     done
 
-    # Create queues (fail loud: contract changed to drop client-supplied queueId)
-    curl -fsS -X POST "$API_BASE/api/v1/admin/queues" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"name":"Sales","isActive":true}' > /dev/null
-    curl -fsS -X POST "$API_BASE/api/v1/admin/queues" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"name":"Support","isActive":true}' > /dev/null
+    api POST /api/v1/admin/queues "$PLATFORM_JWT" "$T" '{"name":"Sales","isActive":true}' > /dev/null
+    api POST /api/v1/admin/queues "$PLATFORM_JWT" "$T" '{"name":"Support","isActive":true}' > /dev/null
+    api POST /api/v1/admin/bots "$PLATFORM_JWT" "$T" '{"name":"Demo Bot","confidenceThreshold":0.7,"maxTurns":20,"isActive":true}' > /dev/null
+    api PUT /api/v1/admin/channels/webchat "$PLATFORM_JWT" "$T" '{"isActive":true,"credentials":{}}' > /dev/null
+    api POST /api/v1/admin/teams "$PLATFORM_JWT" "$T" '{"name":"Sales Team"}' > /dev/null
+    api POST /api/v1/admin/teams "$PLATFORM_JWT" "$T" '{"name":"Support Team"}' > /dev/null
 
-    # Create demo bot (fail loud: bots are now multi-bot CRUD as of v1.6.x)
-    curl -fsS -X POST "$API_BASE/api/v1/admin/bots" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"name":"Demo Bot","confidenceThreshold":0.7,"maxTurns":20,"isActive":true}' > /dev/null
-
-    # Activate WebChat channel
-    curl -sf -X PUT "$API_BASE/api/v1/admin/channels/webchat" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"isActive":true,"credentials":{}}' > /dev/null 2>&1 || true
-
-    # Create teams
-    curl -sf -X POST "$API_BASE/api/v1/admin/teams" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"name":"Sales Team"}' > /dev/null 2>&1 || true
-    curl -sf -X POST "$API_BASE/api/v1/admin/teams" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"name":"Support Team"}' > /dev/null 2>&1 || true
-
-    # Create contacts
     for contact in \
         'Juan|Perez|Acme Corp|enterprise|es' \
         'Laura|Gomez|TechStart|startup|es' \
@@ -254,65 +232,36 @@ else
         'Miguel|Diaz|EduPlus|education|es'
     do
         IFS='|' read -r fn ln company segment lang <<< "$contact"
-        curl -sf -X POST "$API_BASE/api/v1/contacts" -H "$CT" -H "$AUTH" -H "$TENANT" \
-            -d "{\"firstName\":\"$fn\",\"lastName\":\"$ln\",\"company\":\"$company\",\"segment\":\"$segment\",\"preferredLanguage\":\"$lang\"}" > /dev/null 2>&1 || true
+        api POST /api/v1/contacts "$PLATFORM_JWT" "$T" "{\"firstName\":\"$fn\",\"lastName\":\"$ln\",\"company\":\"$company\",\"segment\":\"$segment\",\"preferredLanguage\":\"$lang\"}" > /dev/null
     done
 
-    # Create canned responses
-    curl -sf -X POST "$API_BASE/api/v1/admin/canned-responses" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"shortcut":"/saludo","title":"Saludo inicial","body":"Gracias por comunicarse con nosotros. En que puedo ayudarle?","category":"general"}' > /dev/null 2>&1 || true
-    curl -sf -X POST "$API_BASE/api/v1/admin/canned-responses" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"shortcut":"/espera","title":"Solicitar espera","body":"Un momento mientras verifico la informacion. Podria esperar?","category":"general"}' > /dev/null 2>&1 || true
-    curl -sf -X POST "$API_BASE/api/v1/admin/canned-responses" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"shortcut":"/transfer","title":"Transferencia","body":"Voy a transferirlo con un especialista. Un momento por favor.","category":"general"}' > /dev/null 2>&1 || true
-    curl -sf -X POST "$API_BASE/api/v1/admin/canned-responses" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"shortcut":"/cierre","title":"Cierre","body":"Hay algo mas en que pueda ayudarle? Gracias por contactarnos.","category":"general"}' > /dev/null 2>&1 || true
-    curl -sf -X POST "$API_BASE/api/v1/admin/canned-responses" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"shortcut":"/escalar","title":"Escalacion","body":"Voy a escalar su caso a un supervisor para una mejor solucion.","category":"support"}' > /dev/null 2>&1 || true
+    api POST /api/v1/admin/canned-responses "$PLATFORM_JWT" "$T" '{"shortcut":"/saludo","title":"Saludo inicial","body":"Gracias por comunicarse con nosotros. En que puedo ayudarle?","category":"general"}' > /dev/null
+    api POST /api/v1/admin/canned-responses "$PLATFORM_JWT" "$T" '{"shortcut":"/espera","title":"Solicitar espera","body":"Un momento mientras verifico la informacion. Podria esperar?","category":"general"}' > /dev/null
+    api POST /api/v1/admin/canned-responses "$PLATFORM_JWT" "$T" '{"shortcut":"/transfer","title":"Transferencia","body":"Voy a transferirlo con un especialista. Un momento por favor.","category":"general"}' > /dev/null
+    api POST /api/v1/admin/canned-responses "$PLATFORM_JWT" "$T" '{"shortcut":"/cierre","title":"Cierre","body":"Hay algo mas en que pueda ayudarle? Gracias por contactarnos.","category":"general"}' > /dev/null
+    api POST /api/v1/admin/canned-responses "$PLATFORM_JWT" "$T" '{"shortcut":"/escalar","title":"Escalacion","body":"Voy a escalar su caso a un supervisor para una mejor solucion.","category":"support"}' > /dev/null
 
-    # Create dispositions
-    for disp in 'Resuelto|0' 'Venta completada|0' 'Seguimiento requerido|2' 'Sin respuesta|1' 'Numero equivocado|1' 'Spam|1'; do
-        IFS='|' read -r name cat <<< "$disp"
-        curl -sf -X POST "$API_BASE/api/v1/admin/dispositions" -H "$CT" -H "$AUTH" -H "$TENANT" \
-            -d "{\"name\":\"$name\",\"category\":$cat}" > /dev/null 2>&1 || true
-    done
+    # Webhook subscription (valid types: conversation.assigned, conversation.message, conversation.state_changed, agent.state_changed, campaign.*)
+    api POST /api/v1/webhooks/subscriptions "$PLATFORM_JWT" "$T" '{"name":"Demo Events","endpointUrl":"https://webhook.example.com/demo","eventTypes":["conversation.assigned","conversation.message","agent.state_changed"]}' > /dev/null
+    api POST /api/v1/admin/surveys "$PLATFORM_JWT" "$T" '{"name":"Satisfaccion del cliente","type":"Csat","questions":[{"text":"Como calificaria el servicio recibido?","type":"Scale"}],"isActive":true}' > /dev/null
+    api POST /api/v1/admin/articles "$PLATFORM_JWT" "$T" '{"title":"Horarios de atencion","content":"Nuestro horario es de lunes a viernes 8:00-18:00. Sabados 9:00-13:00.","tags":["horarios","general"],"isPublished":true,"language":"es"}' > /dev/null
 
-    # Create scheduled report (valid types: agent_performance, queue_analytics, conversation_summary)
-    curl -sf -X POST "$API_BASE/api/v1/admin/reports" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"name":"Daily Queue Summary","reportType":"queue_analytics","schedule":"0 8 * * *","recipients":"admin@demo.local","format":"pdf","isActive":true}' > /dev/null 2>&1 || true
-
-    # Create webhook subscription (valid types: conversation.assigned, conversation.message, conversation.state_changed, agent.state_changed, campaign.*)
-    curl -sf -X POST "$API_BASE/api/v1/webhooks/subscriptions" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"name":"Demo Events","endpointUrl":"https://webhook.example.com/demo","eventTypes":["conversation.assigned","conversation.message","agent.state_changed"]}' > /dev/null 2>&1 || true
-
-    # Create survey (CSAT)
-    curl -sf -X POST "$API_BASE/api/v1/admin/surveys" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"name":"Satisfaccion del cliente","type":"Csat","questions":[{"text":"Como calificaria el servicio recibido?","type":"Scale"}],"isActive":true}' > /dev/null 2>&1 || true
-
-    # Create KB article
-    curl -sf -X POST "$API_BASE/api/v1/admin/articles" -H "$CT" -H "$AUTH" -H "$TENANT" \
-        -d '{"title":"Horarios de atencion","content":"Nuestro horario es de lunes a viernes 8:00-18:00. Sabados 9:00-13:00.","tags":["horarios","general"],"isPublished":true,"language":"es"}' > /dev/null 2>&1 || true
-
-    echo "  OK (admin, supervisor, 6 agents, 2 queues, 1 bot, webchat, 2 teams, 5 contacts, 5 canned responses, 6 dispositions, 1 report, 1 webhook, 1 survey, 1 article)"
+    echo "  OK ($(accepted POST /api/v1/admin/users) users, $(accepted POST /api/v1/admin/agents) agents," \
+        "$(accepted POST /api/v1/admin/queues) queues, $(accepted POST /api/v1/admin/bots) bots," \
+        "$(accepted PUT /api/v1/admin/channels/webchat) webchat channels, $(accepted POST /api/v1/admin/teams) teams," \
+        "$(accepted POST /api/v1/contacts) contacts, $(accepted POST /api/v1/admin/canned-responses) canned responses," \
+        "$(accepted POST /api/v1/webhooks/subscriptions) webhooks, $(accepted POST /api/v1/admin/surveys) surveys," \
+        "$(accepted POST /api/v1/admin/articles) articles)"
 fi
 
 # 9.5. Seed billing data via Management API (requires mgmt key, not JWT)
 echo "[9.5/11] Configurando billing..."
 if [ -n "$MGMT_KEY" ]; then
-    MGMT_AUTH="Authorization: Bearer $MGMT_KEY"
-    CT="Content-Type: application/json"
-
-    # Rate card
-    curl -sf -X POST "$API_BASE/api/v1/management/rate-cards?tenantId=demo" \
-        -H "$CT" -H "$MGMT_AUTH" \
-        -d '{"name":"Standard 2026","currency":"USD","effectiveFrom":"2026-01-01T00:00:00Z","isDefault":true,"rates":[{"usageType":"VoiceInbound","unitPrice":0.02,"unit":"Minute","includedQuantity":1000},{"usageType":"VoiceOutbound","unitPrice":0.03,"unit":"Minute","includedQuantity":500},{"usageType":"Message","unitPrice":0.005,"unit":"Message","includedQuantity":5000},{"usageType":"ActiveAgent","unitPrice":25.00,"unit":"Agent","includedQuantity":5}]}' > /dev/null 2>&1 || true
-
-    # Quota
-    curl -sf -X PUT "$API_BASE/api/v1/management/tenants/demo/quota" \
-        -H "$CT" -H "$MGMT_AUTH" \
-        -d '{"maxConcurrentChannels":20,"maxActiveCampaigns":5,"maxMonthlyVoiceMinutes":10000,"maxMonthlyMessages":50000,"maxStorageBytes":5368709120,"maxActiveAgents":10}' > /dev/null 2>&1 || true
-
-    echo "  OK (1 rate card, quotas configured)"
+    # A rate reads usageType, unitPrice and includedQuantity; usageType is one of the Api's usage types.
+    RATE_CARD='{"name":"Standard 2026","currency":"USD","effectiveFrom":"2026-01-01T00:00:00Z","isDefault":true,"rates":[{"usageType":"VoiceInbound","unitPrice":0.02,"includedQuantity":1000},{"usageType":"VoiceOutbound","unitPrice":0.03,"includedQuantity":500},{"usageType":"WhatsAppOutbound","unitPrice":0.005,"includedQuantity":5000},{"usageType":"AgentLoginHour","unitPrice":25.00,"includedQuantity":5}]}'
+    api POST "/api/v1/management/rate-cards?tenantId=demo" "$MGMT_KEY" "" "$RATE_CARD" > /dev/null
+    api PUT /api/v1/management/tenants/demo/quota "$MGMT_KEY" "" '{"maxConcurrentChannels":20,"maxActiveCampaigns":5,"maxMonthlyVoiceMinutes":10000,"maxMonthlyMessages":50000,"maxStorageBytes":5368709120,"maxActiveAgents":10}' > /dev/null
+    echo "  OK ($(accepted POST /api/v1/management/rate-cards) rate cards, $(accepted PUT /api/v1/management/tenants/demo/quota) quotas)"
 else
     echo "  SKIP (no management key)"
 fi
@@ -327,16 +276,13 @@ echo "  OK"
 
 # 10. Warmup + Summary
 echo "[10/10] Verificando..."
-LOGIN_RESULT=$(curl -sf -X POST "$API_BASE/api/v1/auth/login" \
-    -H "Content-Type: application/json" \
-    -d '{"tenantId":"demo","email":"admin@demo.local","password":"DemoAdmin2026!"}' 2>/dev/null)
-if echo "$LOGIN_RESULT" | grep -q "accessToken"; then
+if [ -n "$(api POST /api/v1/auth/login "" "" '{"tenantId":"demo","email":"admin@demo.local","password":"DemoAdmin2026!"}' | json_field accessToken)" ]; then
     echo "  Login: OK"
 else
-    echo "  Login: FAILED ($(echo "$LOGIN_RESULT" | head -c 80))"
+    echo "  Login: FAILED"
 fi
-API_STATUS=$(curl -sf "$API_BASE/health" 2>/dev/null | head -c 50 || echo "unreachable")
-echo "  API: $API_STATUS"
+API_STATUS=$(api GET /health "" "")
+echo "  API: ${API_STATUS:0:50}"
 echo ""
 echo "============================================"
 echo "  Demo Ready!"
@@ -348,24 +294,32 @@ echo "  Grafana:       http://localhost:3000"
 echo "  Prometheus:    http://localhost:9090"
 echo ""
 echo "  Platform Admin (host tenant: platform):"
-echo "    platform@admin.local         / PlatformAdmin2026!  (Platform Admin)"
+grep '|platform$' "$ACCOUNTS" | sed 's/|platform$//; s/^/    /' || true
 if [ -n "$MGMT_KEY" ]; then
 echo "    Management API Key:          $MGMT_KEY"
-else
-echo "    Management API Key:          (run POST /api/v1/setup to generate)"
 fi
 echo ""
 echo "  Demo Tenant (customer, child of platform):"
-echo "    admin@demo.local             / DemoAdmin2026!      (System Admin)"
-echo "    supervisor@demo.local        / DemoSupervisor2026! (Supervisor)"
-echo "    maria.garcia@demo.local      / DemoAgent2026!      (Agent — ext 2001, sales)"
-echo "    carlos.lopez@demo.local      / DemoAgent2026!      (Agent — ext 2002, sales)"
-echo "    ana.martinez@demo.local      / DemoAgent2026!      (Agent — ext 2003, sales)"
-echo "    pedro.ruiz@demo.local        / DemoAgent2026!      (Agent — ext 3001, support)"
-echo "    lucia.fernandez@demo.local   / DemoAgent2026!      (Agent — ext 3002, support)"
-echo "    demo.agent@demo.local        / DemoAgent2026!      (Agent — ext 3003, support)"
+grep '|demo$' "$ACCOUNTS" | sed 's/|demo$//; s/^/    /' || true
 echo ""
 echo "  IVR Espanol: marcar 200 desde softphone"
 echo "  PSTN Test:   marcar 1001-1010"
 echo "  Grafana:     admin / demo (o acceso anonimo)"
 echo ""
+
+# Every Api call and the ones refused, then the licence mode. Exit 1 when the Api refused any call.
+TOTAL=$(wc -l < "$CALL_LOG" | tr -d ' ')
+REFUSED=$(awk -F'\t' '$3 !~ /^2/' "$CALL_LOG" | wc -l | tr -d ' ')
+echo "  Api calls: $TOTAL, refused: $REFUSED"
+awk -F'\t' '$3 !~ /^2/ { printf "    %s %s -> %s\n", $1, $2, $3 }' "$CALL_LOG"
+echo ""
+
+# The Api's features whose routes need a licence (RequireLicenseFeature in src/Verbara.Platform.Api/Endpoints;
+# scripts/tests/test_demo_reset_seed.py keeps this list equal to them).
+LICENCE_GATED="AdvancedTypification AgentAssist Analytics CallAnalytics CsatRunner Dialer Realtime Routing TypificationAi"
+echo "  Modo comunidad: este stack no monta licencia. Las secciones de la consola que requieren una"
+echo "  funcion con licencia ($LICENCE_GATED) muestran el dialogo de actualizacion."
+
+if [ "$REFUSED" -gt 0 ]; then
+    exit 1
+fi

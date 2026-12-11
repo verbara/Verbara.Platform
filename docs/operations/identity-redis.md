@@ -49,21 +49,24 @@ Set either environment variable or `appsettings.json`:
 {
   "ConnectionStrings": {
     "IdentityRedis": "redis:6379"
-  },
-  "Identity": {
-    "Redis": {
-      "KeyPrefix": "asterisk:identity:"
-    }
   }
 }
 ```
 
-Environment variable form (used by `docker/docker-compose.full.yml`):
+Environment variable form (used by `docker/docker-compose.full.yml` and the demo stack, on platform-api and on
+realtime alike):
 
 ```sh
 ConnectionStrings__IdentityRedis=redis:6379
-Identity__Redis__KeyPrefix=asterisk:identity:
 ```
+
+**Key prefix.** Every identity key is written under one prefix, `Identity:Redis:KeyPrefix`. The Api and Realtime
+resolve it the same way: a non-blank value is used as given, and an unset, empty or whitespace-only value means the
+default, `asterisk:identity:`. Leave it unset on both. If you set it, set the same value on platform-api and on
+realtime: Realtime validates the Api's tokens with the signing keys the Api writes under that prefix, and refuses
+every token when the two differ. Realtime images of v2.44.0 and older fall back to `verbara:platform:identity:`
+instead; with such an image, set `Identity__Redis__KeyPrefix=asterisk:identity:` on realtime, as
+`docker-compose.reference-smb.yml` and the Helm chart do.
 
 The Platform bootstrap checks `ConnectionStrings:IdentityRedis` on startup. If
 present it calls `AddVerbaraPlatformIdentityRedis(...)` which replaces both

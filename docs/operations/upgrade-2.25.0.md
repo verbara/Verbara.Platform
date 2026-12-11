@@ -75,7 +75,9 @@ removes for roles the user no longer has (see [Role changes move RBAC roles](#ro
    Helm chart sets Realtime's to the API's. `docker-compose.full.yml` and
    `docker-compose.reference-smb.yml` ship the platform-api line commented out and set no prefix.
    Without both, a revoked impersonation token is refused only by the process that revoked it, and
-   the revocation is lost when that process restarts.
+   the revocation is lost when that process restarts. Later releases change this step: both hosts
+   default to `asterisk:identity:`, and `docker-compose.full.yml` and the demo stack wire the Api onto
+   the shared Redis (see [upgrade-identity-key-prefix.md](upgrade-identity-key-prefix.md)).
 8. **Logs:** the per-request lines are gone, the gateway access-log format changes, and the
    gateway's error log no longer records requests (see [Request logging](#request-logging)). Update
    dashboards, alerts and parsers.
