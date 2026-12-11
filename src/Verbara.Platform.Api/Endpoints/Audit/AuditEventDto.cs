@@ -39,7 +39,7 @@ public sealed record AuditEventDto
     /// mutation or when the storage layer doesn't persist before/after (legacy Postgres rows).</summary>
     [JsonPropertyName("before")] public JsonElement? Before { get; init; }
 
-    /// <summary>After snapshot for mutation events, of the same form as <see cref="Before"/>.</summary>
+    /// <summary>After snapshot for mutation events, of the same form as the before snapshot.</summary>
     [JsonPropertyName("after")] public JsonElement? After { get; init; }
 
     [JsonPropertyName("metadata")] public IReadOnlyDictionary<string, string>? Metadata { get; init; }
