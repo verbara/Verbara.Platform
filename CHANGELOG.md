@@ -151,6 +151,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   compose stack under `docker/` and fails when one leaves the two hosts on different Redis settings or prefixes, keeps
   Redis behind a profile or without a health check, sets `Redis__ConnectionString`, or is not registered with the
   check (`scripts/check-compose-redis-wiring.py`, formerly `check-scale-backplane.py`) (#791).
+- **The console goes live on `docker-compose.production.yml`.** The production stack started `redis` only under the
+  `cluster` profile, and `docker/.env.production.example` gave the services only `Redis__ConnectionString`, which no
+  host reads, so the Api signed with a key Realtime never saw and the hub refused every token. `redis` now starts with
+  the stack with a `redis-cli ping` health check, platform-api and realtime wait for it to be healthy, and the example
+  sets `ConnectionStrings__Redis`, `ConnectionStrings__IdentityRedis` and
+  `Identity__JwtKeyRotation__UseRotationPool=true`. The compose Redis check now covers the production stack, rendered
+  with each `env_file` read from the stack's example (#793).
 - **The demo seed creates working agents and reports every refused call.** `docker/demo/demo-reset.sh` linked its
   agents to user ids it chose itself, which no user has, so the Api refused every agent; it now uses the id the Api
   returns for each user, and each seeded agent can sign in and connect to the hub. Every Api call of the seed goes through one helper:
@@ -199,6 +206,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   token still renews them, and the console requests that renewal when a request is refused. A demo reset
   (`demo-reset.sh`) starts from empty volumes, so users sign in again with the accounts it prints. Details:
   `docs/operations/upgrade-identity-key-prefix.md` (#791).
+- **`docker/.env.production` needs the Redis lines of the example.** The upgrade does not edit your copy: delete its
+  `Redis__ConnectionString` line and add `ConnectionStrings__Redis=redis:6379`,
+  `ConnectionStrings__IdentityRedis=redis:6379` and `Identity__JwtKeyRotation__UseRotationPool=true`, or the console
+  still signs in without going live. `redis` now starts without `--profile cluster` and keeps its data in the new
+  `redisdata` volume. Access tokens issued before are refused after the first start; the refresh token is expected to
+  renew them (measured on `docker-compose.full.yml`, which keeps refresh tokens the same way). Going back to the older
+  compose file means removing those three lines again, or starting it with `--profile cluster`. Details:
+  `docs/operations/upgrade-identity-key-prefix.md`, sections 3 and 5 (#793).
 
 ## [2.44.0] - 2026-12-09
 

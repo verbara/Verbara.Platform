@@ -35,6 +35,12 @@
 #     CsatCapture__ApiBaseAddress settings the example lists next to it
 #     (scripts/check-env-example-startup-settings.py checks in CI that the
 #     example lists them)
+#   - ConnectionStrings__Redis, ConnectionStrings__IdentityRedis and
+#     Identity__JwtKeyRotation__UseRotationPool=true, as the example sets them:
+#     platform-api and realtime share the redis service below, the Api signs
+#     sign-in tokens with the keys it keeps there and realtime validates them
+#     with the same keys (scripts/check-compose-redis-wiring.py checks in CI
+#     that the example wires both services to one Redis)
 
 x-logging: &default-logging
   driver: json-file
@@ -68,6 +74,8 @@ services:
       - .env.production
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       renderer:
         condition: service_healthy
@@ -144,6 +152,8 @@ services:
       Services__PlatformApi__BaseUrl: http://platform-api:5001
     depends_on:
       platform-api:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     restart: unless-stopped
     logging: *default-logging
@@ -244,16 +254,26 @@ services:
         limits:
           memory: 2G
 
+  # No profile: platform-api and realtime both depend on it. The Api keeps the keys it signs sign-in
+  # tokens with here and realtime validates the hub's tokens with the same keys, so a Redis behind a
+  # profile left the console signed in but never live. The redisdata volume keeps those keys and the
+  # list of ended impersonation sessions across a `down` and `up`; without it every token issued before
+  # is refused afterwards.
   redis:
     image: redis:8-alpine
     restart: unless-stopped
+    volumes:
+      - redisdata:/data
     logging: *default-logging
     deploy:
       resources:
         limits:
           memory: 512M
-    profiles:
-      - cluster
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   minio:
     image: minio/minio
@@ -291,3 +311,4 @@ networks:
 volumes:
   pgdata:
   miniodata:
+  redisdata:

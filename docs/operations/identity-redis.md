@@ -32,12 +32,8 @@ scripting (`EVAL`/`EVALSHA`).
 
 ### 1. Run Redis
 
-Use the `identity-redis` (or `cluster`) profile in `docker/docker-compose.full.yml`. Like every command on that
-file, this one needs `docker/.env` with `SERVICE_KEY` set ([Step 2 of getting-started.md](../getting-started.md#step-2--start-the-full-stack)):
-
-```sh
-docker compose -f docker/docker-compose.full.yml --profile identity-redis up -d redis
-```
+`docker/docker-compose.full.yml`, the demo stack and `docker/docker-compose.production.yml` start a `redis` service
+with the stack, under no profile, and the Api and Realtime wait for it to be healthy. Nothing to start by hand.
 
 Or point at any existing Redis (managed, self-hosted, etc.).
 
@@ -58,6 +54,15 @@ realtime alike):
 
 ```sh
 ConnectionStrings__IdentityRedis=redis:6379
+```
+
+`docker/docker-compose.production.yml` reads it from `docker/.env.production`, which platform-api and realtime both
+read. Copy these lines from `docker/.env.production.example` as they are:
+
+```sh
+ConnectionStrings__Redis=redis:6379
+ConnectionStrings__IdentityRedis=redis:6379
+Identity__JwtKeyRotation__UseRotationPool=true
 ```
 
 **Key prefix.** Every identity key is written under one prefix, `Identity:Redis:KeyPrefix`. The Api and Realtime
