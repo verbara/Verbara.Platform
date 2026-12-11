@@ -4,6 +4,7 @@ using Verbara.Platform.Core;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Verbara.Sdk.Pro.MultiTenant;
 
 namespace Verbara.Platform.Api.Endpoints;
 
@@ -35,12 +36,18 @@ internal static class GdprEndpoints
         [FromBody] GdprExportRequest body,
         [FromQuery] string? format,
         [FromServices] IGdprExportService exportService,
+        [FromServices] ITenantStore tenants,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(body.ContactId))
             return Results.BadRequest(new ErrorResponse("contactId is required"));
 
-        var tenantId = GetTenantId(context);
+        // Another tenant's contact only for the host tenant (CallerTenantScope), decided before anything is read.
+        var caller = await CallerTenantScope.ResolveAsync(context, tenants, ct);
+        if (caller is null)
+            return CallerTenantScope.Refusal();
+
+        var tenantId = caller.Resolved;
         var result = await exportService.ExportContactDataAsync(tenantId.Value, body.ContactId, ct);
 
         var normalizedFormat = string.IsNullOrWhiteSpace(format) ? "json" : format.ToLowerInvariant();
