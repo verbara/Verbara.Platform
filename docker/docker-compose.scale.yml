@@ -21,7 +21,7 @@
 #    on the push backplane via `ConnectionStrings:Redis=redis:6379` (the
 #    Redis Realtime uses): the cross-replica push relay, the Agent Assist
 #    stream events served from any replica, and the shared Agent Assist
-#    live-session list. scripts/check-scale-backplane.py keeps it so.
+#    live-session list. scripts/check-compose-redis-wiring.py keeps it so.
 # 4. Drops the profile gate on the redis service so it runs by default
 #    with this override applied.
 # 5. Adds an nginx round-robin LB owning 127.0.0.1:5000 (host loopback
