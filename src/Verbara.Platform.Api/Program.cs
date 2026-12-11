@@ -1385,6 +1385,7 @@ builder.Services.AddSingleton<PermissionResolver>();
 builder.Services.AddSingleton<IAuthorizationHandler, PermissionAuthorizationHandler>();
 builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
 builder.Services.AddSingleton<IAuthorizationHandler, PlatformAdminAuthorizationHandler>();
+builder.Services.AddSingleton<IAuthorizationHandler, TenantPermissionAuthorizationHandler>();
 builder.Services.AddSingleton<IAuthorizationHandler, PartnerAdminAuthorizationHandler>();
 
 // ─── Health Checks ───────────────────────────────────────────────────────────
