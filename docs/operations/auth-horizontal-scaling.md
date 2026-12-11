@@ -53,6 +53,10 @@ All numbers measured on **AMD Ryzen 9 9900X (12 cores / 24 threads) ·
 | Post-AHH **v1.14.2** single-replica (Argon2id m=12/t=3 retuned + Postgres pool=100) | **~50 req/s sustained / 100 req/s 82 % OK** | n/a | ✓ at 50 / 100 req/s clean tail | **v1-measured 2026-04-28** |
 | Post-AHH **v1.14.2** 4-replica aggregate (rotation pool + Postgres pool=50/replica + max_connections=220) | ~50 per replica (no linear scaling) | **~50 req/s aggregate** at p99 ≤ 400 ms / **100 req/s 96.8 % OK** | ✓ at 50 / 100 req/s mostly-OK | **v1-measured 2026-04-28** |
 
+> **Note (v2.45.0):** `docker-compose.full.yml` now signs access tokens from the shared Redis key pool (#791). The
+> `jwt-sweep.sh` / `load-test.sh` figures in the knee envelope and the three tables below were taken on `full.yml`
+> before that change; do not compare them with a run on v2.45.0 or later.
+
 ### Empirical single-replica jwt-sweep.sh — v1.14.0/v1.14.1 baseline (Argon2id m=19/t=2)
 
 | Rate | OK | Fail | p50 ms | p95 ms | p99 ms | Verdict |

@@ -4,6 +4,10 @@
 **Hardware:** AMD Ryzen 9 9900X (12 cores / 24 threads) · 60 GB RAM · NVMe SSD · docker-compose.full.yml staging stack (single-instance Postgres 17 + Redis + Asterisk + Platform.Api + Web)
 **Repro:** `LOADTEST_PROFILE=staging ./scripts/load-test.sh`
 
+> **Note (v2.45.0):** `docker-compose.full.yml` now signs access tokens from the shared Redis key pool (#791). The
+> `jwt-sweep.sh` / `load-test.sh` figures in this file were taken on `full.yml` before that change; do not compare
+> them with a run on v2.45.0 or later.
+
 > **Provenance:** R5.4 v1 provisional was unmeasured. R5.5 Phase B-L is the
 > first execution against a real staging stack populated by
 > `scripts/seed-staging.sh` (3 tenants × 25/100/500 agents). The numbers
@@ -58,6 +62,10 @@ First clean v1-measured datapoint. JWT login + /auth/me round-trip,
 sequential steps × 60 s each, fresh login per iteration. Per-step
 NBomber report under `tests/Verbara.Platform.LoadTests/load-test-reports/`.
 Repro: `./scripts/jwt-sweep.sh`.
+
+> **Note (v2.45.0):** `docker-compose.full.yml` now signs access tokens from the shared Redis key pool (#791). The
+> `jwt-sweep.sh` / `load-test.sh` figures in this section were taken on `full.yml` before that change; do not compare
+> them with a run on v2.45.0 or later.
 
 | Rate (req/s) | OK     | Fail   | OK %   | min ms | mean ms | p50 ms | p95 ms  | p99 ms     |
 |--------------|-------:|-------:|-------:|-------:|--------:|-------:|--------:|-----------:|

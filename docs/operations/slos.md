@@ -65,6 +65,10 @@ rate alerts (P1) fire at 50% burn over 6h on Enterprise tier.
 > provisional" (still inferred from architecture). See
 > [`load-test-baseline.md`](load-test-baseline.md) for the full sweep.
 
+> **Note (v2.45.0):** `docker-compose.full.yml` now signs access tokens from the shared Redis key pool (#791). The
+> `jwt-sweep.sh` / `load-test.sh` figures above were taken on `full.yml` before that change; do not compare them with
+> a run on v2.45.0 or later.
+
 | Metric | Target | Status | Source meter / instrument |
 |---|---|---|---|
 | Login latency p99 (single-instance, ≤ 50 req/s) | ≤ 250 ms | 🟢 **measured 213 ms** | Platform API HTTP histogram on `/auth/login` (`http_server_request_duration_seconds_bucket`) |
