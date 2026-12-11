@@ -141,6 +141,24 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when an Api service that passes its settings inline runs in Production and does not set `Services__ServiceKey` at
   all (and the Api's `appsettings.json` gives it none): before, such a stack was left to the Api's defaults and only
   failed at start.
+- **The console goes live on `docker-compose.full.yml` and the demo stack.** On both stacks the hub refused every
+  token the Api issued and no Api event reached it: Realtime looked for the Api's signing keys under a different
+  default key prefix (`verbara:platform:identity:` against the Api's `asterisk:identity:`), and the Api was not on
+  the shared Redis at all. Realtime now defaults to the Api's prefix, both hosts resolve it in one place (an empty or
+  whitespace-only value counts as unset on both), and both stacks give `platform-api` the Redis, the identity Redis
+  and the signing-key pool Realtime reads, with a healthy Redis dependency. The demo stack's unread
+  `Redis__ConnectionString` and `docker-compose.full.yml`'s commented identity Redis block are gone. CI renders every
+  compose stack under `docker/` and fails when one leaves the two hosts on different Redis settings or prefixes, keeps
+  Redis behind a profile or without a health check, sets `Redis__ConnectionString`, or is not registered with the
+  check (`scripts/check-compose-redis-wiring.py`, formerly `check-scale-backplane.py`) (#791).
+- **The demo seed creates working agents and reports every refused call.** `docker/demo/demo-reset.sh` linked its
+  agents to user ids it chose itself, which no user has, so the Api refused every agent; it now uses the id the Api
+  returns for each user, and each seeded agent can sign in and connect to the hub. Every Api call of the seed goes through one helper:
+  a refused call is printed with its method, path and status, the seed carries on, the summary lists the refused calls
+  and the script exits 1 when there is one. The seed no longer sends the calls the Api refuses on a fresh demo stack
+  (objects in the `platform` tenant, the tenant and admin setup already creates, dispositions, the scheduled report),
+  sends its rate card with the Api's usage types and rate fields, names only what it created, and ends with a
+  community-mode notice (#791).
 
 ### Upgrading
 
@@ -173,6 +191,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Upgrading again after a rollback can leave an old `stateChangedAt`.** The older Api changes states without
   touching the column, so a stored value can predate those changes until the agent's next change. To start from
   `null` instead, run `UPDATE agents SET state_changed_at = NULL;` before upgrading again.
+- **Realtime defaults to the Api's identity key prefix (`asterisk:identity:`).** Nothing to do unless a deployment
+  sets `Identity__Redis__KeyPrefix` on the Api only: then set the same value on Realtime before upgrading. The Helm
+  chart and `docker-compose.reference-smb.yml` keep setting it on Realtime, which older Realtime images still need (#791).
+- **`docker-compose.full.yml` and demo installations move the Api to the signing-key pool on their first start.**
+  Access tokens issued before the upgrade are refused after it; on `docker-compose.full.yml` the session's refresh
+  token still renews them, and the console requests that renewal when a request is refused. A demo reset
+  (`demo-reset.sh`) starts from empty volumes, so users sign in again with the accounts it prints. Details:
+  `docs/operations/upgrade-identity-key-prefix.md` (#791).
 
 ## [2.44.0] - 2026-12-09
 

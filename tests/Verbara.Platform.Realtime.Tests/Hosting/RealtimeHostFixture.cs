@@ -178,13 +178,21 @@ public sealed class RealtimeHostFixture : WebApplicationFactory<Program>, IAsync
     /// validates against, expiring at <paramref name="expiresAt"/> (which may already have passed).
     /// </summary>
     internal string MintAccessToken(string tenantId, string userId, DateTimeOffset expiresAt) =>
+        MintAccessToken(tenantId, userId, expiresAt, Signing);
+
+    /// <summary>
+    /// An access token of the same shape signed with <paramref name="signing"/>: a key of a pool other than the
+    /// fixture's (the one the Api writes, on a host that reads it from Redis), or a key absent from every pool.
+    /// </summary>
+    internal static string MintAccessToken(string tenantId, string userId, DateTimeOffset expiresAt, SigningCredentials signing) =>
         MintToken(
             [
                 new Claim("sub", userId),
                 new Claim("tid", tenantId),
                 new Claim("role", "Agent"),
             ],
-            expiresAt);
+            expiresAt,
+            signing);
 
     /// <summary>
     /// An impersonation token shaped like the ones Platform.Api mints — role Admin in
@@ -192,7 +200,13 @@ public sealed class RealtimeHostFixture : WebApplicationFactory<Program>, IAsync
     /// <paramref name="tokenId"/> as its <c>jti</c> (none when null), signed with the pool key.
     /// </summary>
     internal string MintImpersonationToken(
-        string targetTenantId, string impersonatorId, string impersonatorTenantId, string? tokenId, DateTimeOffset expiresAt)
+        string targetTenantId, string impersonatorId, string impersonatorTenantId, string? tokenId, DateTimeOffset expiresAt) =>
+        MintImpersonationToken(targetTenantId, impersonatorId, impersonatorTenantId, tokenId, expiresAt, Signing);
+
+    /// <summary>An impersonation token of the same shape signed with <paramref name="signing"/>.</summary>
+    internal static string MintImpersonationToken(
+        string targetTenantId, string impersonatorId, string impersonatorTenantId, string? tokenId, DateTimeOffset expiresAt,
+        SigningCredentials signing)
     {
         List<Claim> claims =
         [
@@ -205,10 +219,12 @@ public sealed class RealtimeHostFixture : WebApplicationFactory<Program>, IAsync
         ];
         if (tokenId is not null)
             claims.Add(new Claim("jti", tokenId));
-        return MintToken(claims, expiresAt);
+        return MintToken(claims, expiresAt, signing);
     }
 
-    private string MintToken(IEnumerable<Claim> claims, DateTimeOffset expiresAt)
+    private SigningCredentials Signing => _signing ?? throw new InvalidOperationException("The host is not started.");
+
+    private static string MintToken(IEnumerable<Claim> claims, DateTimeOffset expiresAt, SigningCredentials signing)
     {
         var now = DateTime.UtcNow;
         return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
@@ -219,7 +235,7 @@ public sealed class RealtimeHostFixture : WebApplicationFactory<Program>, IAsync
             IssuedAt = now.AddMinutes(-1),
             NotBefore = now.AddMinutes(-1),
             Expires = expiresAt.UtcDateTime,
-            SigningCredentials = _signing ?? throw new InvalidOperationException("The host is not started."),
+            SigningCredentials = signing,
         });
     }
 

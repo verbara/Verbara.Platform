@@ -26,6 +26,7 @@ using Verbara.Platform.Switchboard;
 using Verbara.Platform.Identity;
 using Verbara.Platform.Identity.DependencyInjection;
 using Verbara.Platform.Identity.OidcTokenExchange;
+using Verbara.Platform.Identity.Redis;
 using Verbara.Platform.Identity.Redis.DependencyInjection;
 using Verbara.Platform.Queues;
 using Verbara.Platform.Queues.Services;
@@ -918,9 +919,7 @@ if (!string.IsNullOrWhiteSpace(identityRedisConn))
     builder.Services.AddVerbaraPlatformIdentityRedis(o =>
     {
         o.ConnectionString = identityRedisConn;
-        var prefix = builder.Configuration["Identity:Redis:KeyPrefix"];
-        if (!string.IsNullOrWhiteSpace(prefix))
-            o.KeyPrefix = prefix;
+        o.KeyPrefix = RedisIdentityKeyPrefix.Resolve(builder.Configuration);
     });
     // AHH Phase 1: cluster-wide cache invalidation via Redis pubsub.
     // Engages only when Redis is configured; in single-instance deploys the
@@ -931,7 +930,7 @@ if (!string.IsNullOrWhiteSpace(identityRedisConn))
     // presence keys (and the liveness reaper's view) are shared across replicas.
     // The shared IConnectionMultiplexer is registered (TryAddSingleton) by
     // AddVerbaraPlatformIdentityRedis above.
-    var presencePrefix = builder.Configuration["Identity:Redis:KeyPrefix"] ?? "asterisk:identity:";
+    var presencePrefix = RedisIdentityKeyPrefix.Resolve(builder.Configuration);
     builder.Services.RemoveAll<Verbara.Platform.Queues.Services.IAgentLivenessStore>();
     builder.Services.AddSingleton<Verbara.Platform.Queues.Services.IAgentLivenessStore>(sp =>
         new RedisAgentLivenessStore(sp.GetRequiredService<StackExchange.Redis.IConnectionMultiplexer>(), presencePrefix));

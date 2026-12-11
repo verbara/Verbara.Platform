@@ -6,6 +6,12 @@ namespace Verbara.Platform.Identity.Redis;
 public sealed class RedisIdentityOptions
 {
     /// <summary>
+    /// The key prefix of every identity store when none is configured, on the Api and on Realtime alike:
+    /// <see cref="RedisIdentityKeyPrefix.Resolve"/> is the one place either host reads it.
+    /// </summary>
+    public const string DefaultKeyPrefix = "asterisk:identity:";
+
+    /// <summary>
     /// StackExchange.Redis configuration string (e.g. <c>"localhost:6379"</c>). Required
     /// when no <see cref="StackExchange.Redis.IConnectionMultiplexer"/> has already been
     /// registered by the consumer (e.g. by another Pro.*.Redis package).
@@ -24,5 +30,5 @@ public sealed class RedisIdentityOptions
     /// <c>{prefix}mfa:pending:{challengeToken}</c> and
     /// <c>{prefix}mfa:passwordreset:{resetToken}</c>.
     /// </summary>
-    public string KeyPrefix { get; set; } = "asterisk:identity:";
+    public string KeyPrefix { get; set; } = DefaultKeyPrefix;
 }

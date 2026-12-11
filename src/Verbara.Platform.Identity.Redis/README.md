@@ -31,11 +31,16 @@ if (!string.IsNullOrEmpty(identityRedisConn))
     builder.Services.AddVerbaraPlatformIdentityRedis(o =>
     {
         o.ConnectionString = identityRedisConn;
-        o.KeyPrefix = "asterisk:identity:";
+        o.KeyPrefix = RedisIdentityKeyPrefix.Resolve(builder.Configuration);
     });
 }
 // else: the in-memory caches registered earlier continue to serve traffic.
 ```
+
+`RedisIdentityKeyPrefix.Resolve` is the one place a host reads the prefix: a non-blank
+`Identity:Redis:KeyPrefix` as given, otherwise `RedisIdentityOptions.DefaultKeyPrefix`
+(`asterisk:identity:`). The Api and Realtime both call it, so they share one keyring
+(signing-key pool, jti revocation) unless a deployment configures a prefix.
 
 The `AddVerbaraPlatformIdentityRedis` extension is an opt-in override — it
 replaces any existing `IMfaPendingCache` + `IPasswordResetCache` registrations

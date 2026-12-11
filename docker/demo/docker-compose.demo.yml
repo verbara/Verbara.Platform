@@ -113,9 +113,9 @@ services:
       DOTNET_HOSTBUILDER__RELOADCONFIGONCHANGE: "false"
       HostOptions__BackgroundServiceExceptionBehavior: Ignore
       # Pro v2.5.0-pro: Licensing__EnforcementMode is GONE (ADR-0012). License
-      # presence drives behaviour. Demo has no LicenseFilePath set → community
+      # presence drives behaviour. Demo has no Licensing__FilePath set → community
       # / OSS mode → Pro endpoints return HTTP 402 + ProblemDetails, free
-      # endpoints unaffected. Set Licensing__LicenseFilePath to /etc/verbara/license.lic
+      # endpoints unaffected. Set Licensing__FilePath to /etc/verbara/license.lic
       # + mount the .lic via secret to unlock Pro features.
       ConnectionStrings__Postgres: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
       ConnectionStrings__Cluster: 'Host=postgres;Database="${POSTGRES_DB:-platform}";Username=platform'
@@ -134,7 +134,13 @@ services:
       Asterisk__Ari__Password: ${ARI_PASSWORD:-platform_demo}
       Asterisk__Ari__Application: verbara
       Asterisk__Ari__NodeApplication: verbara-node
-      Redis__ConnectionString: redis:6379
+      # The Redis realtime reads (the same values as realtime's below): ConnectionStrings__Redis carries the Api's
+      # events to the hub; ConnectionStrings__IdentityRedis with UseRotationPool puts the Api's signing keys and
+      # revocations in the pool realtime validates tokens against. Neither host sets Identity__Redis__KeyPrefix:
+      # both default to the same one. scripts/check-compose-redis-wiring.py keeps every stack this way.
+      ConnectionStrings__Redis: redis:6379
+      ConnectionStrings__IdentityRedis: redis:6379
+      Identity__JwtKeyRotation__UseRotationPool: "true"
       Services__ServiceKey: ${SERVICE_KEY:?run demo-reset.sh or set SERVICE_KEY (openssl rand -hex 32)}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
       # The gateway (and any proxy in front of it) puts the visitor's address in X-Forwarded-For;

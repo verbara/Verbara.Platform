@@ -105,7 +105,7 @@ services:
       # Signs the rating token of each webchat CSAT survey (32+ chars; a local default here only).
       Csat__WebChatTokenSecret: ${CSAT_WEBCHAT_TOKEN_SECRET:-local_dev_csat_webchat_token_secret_32b}
       # Pro v2.5.0-pro: Licensing__EnforcementMode is GONE (ADR-0012). License
-      # presence drives behaviour — set Licensing__LicenseFilePath to a mounted
+      # presence drives behaviour — set Licensing__FilePath to a mounted
       # .lic to enable Pro features; leave empty/unset for community / OSS mode
       # where Pro endpoints respond HTTP 402 + RFC 9457 ProblemDetails. Free
       # endpoints (auth, queues, conversations, channels) are unaffected.
@@ -126,17 +126,21 @@ services:
       Services__Renderer__BaseUrl: http://renderer:5010
       Services__Mail__BaseUrl: http://mail:5020
       Services__ServiceKey: ${SERVICE_KEY:?SERVICE_KEY is required - copy docker/.env.full.example to docker/.env and fill it in}
-      # Opt-in Redis-backed MFA + password-reset caches. Uncomment to enable —
-      # requires the `identity-redis` profile (or `cluster` profile) to start the
-      # Redis service. Without this variable the Platform falls back to the
-      # in-memory caches (single-instance safe).
-      # ConnectionStrings__IdentityRedis: redis:6379
+      # The Redis realtime reads (the same values as realtime's below): ConnectionStrings__Redis carries the Api's
+      # events to the hub; ConnectionStrings__IdentityRedis with UseRotationPool puts the Api's signing keys and
+      # revocations in the pool realtime validates tokens against. Neither host sets Identity__Redis__KeyPrefix:
+      # both default to the same one. scripts/check-compose-redis-wiring.py keeps every stack this way.
+      ConnectionStrings__Redis: redis:6379
+      ConnectionStrings__IdentityRedis: redis:6379
+      Identity__JwtKeyRotation__UseRotationPool: "true"
     volumes:
       - recordings:/recordings
     depends_on:
       asterisk:
         condition: service_healthy
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       renderer:
         condition: service_healthy
@@ -319,9 +323,9 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    # No profile: realtime hard-depends on this (StackExchange.Redis aborts on connect failure), and
-    # realtime is in the default set, so gating Redis behind `cluster`/`identity-redis` made the
-    # default `up` crash-loop.
+    # No profile: platform-api and realtime hard-depend on this (StackExchange.Redis aborts on connect
+    # failure), and both are in the default set, so a Redis behind a profile made the default `up`
+    # crash-loop.
 
   minio:
     image: minio/minio
