@@ -32,7 +32,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   session or audit record). `GET /admin/auth/events` answers 403 to a Partner impersonating its child and to a Partner
   whose tenant header names a child. A tenant header naming another tenant on these routes, and the `tenantId`
   parameter of the audit viewer routes, are honoured only for the host tenant; a credential without a tenant answers
-  403. A tenant's own administrator, and the host, still do all of this. See **Upgrading**.
+  403. A tenant's own administrator, and the host, still do all of this. See **Upgrading**. (#792)
 
 ### Removed
 
@@ -50,10 +50,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (held by the `Admin` role, and grantable to other roles), not only the host tenant, and answer with the caller's own
   tenant. The `tenantId` parameter that names another tenant stays with the host administrator; any other caller gets
   403 for a tenant that is not its own. A management key passes on its audit scope as before; an impersonation passes
-  on the permissions it was granted, except one started by a Partner administrator, which is refused.
+  on the permissions it was granted, except one started by a Partner administrator, which is refused. (#792)
 - **Sign-in, MFA verify and refresh report the tenant type.** The responses carry `tenantType` (`platform`, `partner`
   or `customer`), so the console can tell the host tenant apart; it is left out when the tenant is unknown. Sign-in
-  with an API key is unchanged.
+  with an API key is unchanged. (#792)
 
 - **The Helm chart runs `v2.44.0` by default.** `values.yaml` pins the `api` and `realtime` images to `v2.44.0` by tag
   and manifest-list digest (the Release table and the authorized-digests ledger agree, and both signatures verify), and
@@ -119,7 +119,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and ended as a shorter file; it now writes every row, with the snapshot. The JSON export no longer starts with a
   byte-order mark (the CSV keeps it). An export that fails before its first row answers an error with no attachment,
   and one that fails midway aborts the download instead of ending as a shorter file; a JSON export is complete only
-  when its array is closed.
+  when its array is closed. (#792)
 
 - **`docker/verbara-quickstart.sh` runs again, and pins and verifies the Web console too.** The script stopped at its
   first step for every version: the ledger address `https://verbara.io/data/authorized-digests.json` and the key
@@ -204,7 +204,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   their impersonation no longer read a child's audit, export, purge or preview a child's GDPR data, or read a child's
   sign-in events while impersonating it. No configuration, schema or seed step is needed. A Partner that needs any of
   these asks the installation operator, or the child's own administrator does it. To keep a tenant role from
-  exporting its audit, remove `system:audit:export` from that role (the `Admin` role passes every permission check).
+  exporting its audit, remove `system:audit:export` from that role (the `Admin` role passes every permission check). (#792)
 
 ## [2.44.0] - 2026-12-09
 
