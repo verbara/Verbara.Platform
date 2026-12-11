@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Claims;
 using System.Text;
@@ -36,7 +37,7 @@ namespace Verbara.Platform.Api.Endpoints.Audit;
 /// (root namespace) remain wired with the <c>AdminOnly</c> policy for
 /// back-compat with the original audit page.
 /// </remarks>
-internal static class AuditAdminEndpoints
+internal static partial class AuditAdminEndpoints
 {
     public const string QueryPolicy = "AuditAdminGate";
     public const string ExportPolicy = "AuditAdminExportGate";
@@ -96,11 +97,16 @@ internal static class AuditAdminEndpoints
 
     // ─── Export (streaming) ──────────────────────────────────────────────────
 
+    // An export never looks like a complete file when it is not one. The first row is read (and, for JSON,
+    // serialized) before any header is set, so a failure there is an ordinary error response with no
+    // attachment; a failure after rows were sent cannot change the status any more, so it is logged once and
+    // the connection is aborted, leaving the JSON array open. An export with no matching row is still a 200.
     private static async Task ExportEvents(
         HttpContext context,
         [FromServices] IAuditQueryService service,
         [FromServices] IFeatureGateService featureGate,
         [FromServices] ITenantStore tenants,
+        [FromServices] ILoggerFactory loggerFactory,
         string? format = "csv",
         string? actionPrefix = null,
         string? actor = null,
@@ -128,17 +134,34 @@ internal static class AuditAdminEndpoints
         };
 
         var retention = ResolveRetentionDays(featureGate, effectiveTenant.Value);
-        context.Response.Headers[RetentionHeader] =
-            retention.ToString(CultureInfo.InvariantCulture);
-
         var fmt = (format ?? "csv").ToLowerInvariant();
-        if (fmt == "json")
+        var progress = new ExportProgress();
+        try
         {
-            await StreamJsonAsync(context, service, effectiveTenant, filter, ct);
+            if (fmt == "json")
+                await StreamJsonAsync(context, service, effectiveTenant, filter, retention, progress, ct);
+            else
+                await StreamCsvAsync(context, service, effectiveTenant, filter, retention, progress, ct);
         }
-        else
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
-            await StreamCsvAsync(context, service, effectiveTenant, filter, ct);
+            // The caller went away: nothing to report and nobody to report it to.
+        }
+        catch (Exception ex)
+        {
+            // Checked here, not in a filter: the writers' disposal, which runs before this block, flushes what they
+            // buffered and so may be what started the response.
+            if (!context.Response.HasStarted)
+                throw;
+
+            LogExportFailed(
+                loggerFactory.CreateLogger(typeof(AuditAdminEndpoints).FullName!),
+                effectiveTenant.Value,
+                fmt == "json" ? "json" : "csv",
+                progress.Rows,
+                Activity.Current?.Id ?? context.TraceIdentifier,
+                ex);
+            context.Abort();
         }
     }
 
@@ -147,36 +170,27 @@ internal static class AuditAdminEndpoints
         IAuditQueryService service,
         TenantId tenantId,
         AuditQueryFilter filter,
+        int retentionDays,
+        ExportProgress progress,
         CancellationToken ct)
     {
-        context.Response.ContentType = "text/csv; charset=utf-8";
-        context.Response.Headers["Content-Disposition"] =
-            $"attachment; filename=\"audit-export-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.csv\"";
+        await using var rows = service.StreamAsync(tenantId, filter, ct).GetAsyncEnumerator(ct);
+        var hasRow = await rows.MoveNextAsync();
 
+        StartAttachment(context, "text/csv; charset=utf-8", "csv", retentionDays);
+
+        // The CSV keeps its byte-order mark (spreadsheet tools read it as UTF-8).
         await using var writer = new StreamWriter(context.Response.Body, Encoding.UTF8, leaveOpen: true);
 
         await writer.WriteLineAsync(
             "entryId,occurredAt,action,category,severity,actorId,actorType,targetId,targetType,impersonatorId,correlationId,status".AsMemory(),
             ct);
 
-        await foreach (var dto in service.StreamAsync(tenantId, filter, ct).ConfigureAwait(false))
+        while (hasRow)
         {
-            var line = string.Join(',', new[]
-            {
-                CsvEscape(dto.EntryId),
-                CsvEscape(dto.OccurredAt.ToString("O", CultureInfo.InvariantCulture)),
-                CsvEscape(dto.Action),
-                CsvEscape(dto.Category),
-                CsvEscape(dto.Severity),
-                CsvEscape(dto.ActorId),
-                CsvEscape(dto.ActorType),
-                CsvEscape(dto.TargetId ?? string.Empty),
-                CsvEscape(dto.TargetType ?? string.Empty),
-                CsvEscape(dto.ImpersonatorId ?? string.Empty),
-                CsvEscape(dto.CorrelationId ?? string.Empty),
-                CsvEscape(dto.Status),
-            });
-            await writer.WriteLineAsync(line.AsMemory(), ct);
+            await writer.WriteLineAsync(CsvLine(rows.Current).AsMemory(), ct);
+            progress.Rows++;
+            hasRow = await rows.MoveNextAsync();
         }
 
         await writer.FlushAsync(ct);
@@ -187,28 +201,87 @@ internal static class AuditAdminEndpoints
         IAuditQueryService service,
         TenantId tenantId,
         AuditQueryFilter filter,
+        int retentionDays,
+        ExportProgress progress,
         CancellationToken ct)
     {
-        context.Response.ContentType = "application/json; charset=utf-8";
-        context.Response.Headers["Content-Disposition"] =
-            $"attachment; filename=\"audit-export-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.json\"";
+        await using var rows = service.StreamAsync(tenantId, filter, ct).GetAsyncEnumerator(ct);
+        var json = await rows.MoveNextAsync() ? SerializeExportRow(rows.Current) : null;
 
-        await using var writer = new StreamWriter(context.Response.Body, Encoding.UTF8, leaveOpen: true);
+        StartAttachment(context, "application/json; charset=utf-8", "json", retentionDays);
+
+        // No byte-order mark: the body starts with '[', as strict JSON parsers require.
+        await using var writer = new StreamWriter(context.Response.Body, s_utf8NoBom, leaveOpen: true);
         await writer.WriteAsync("[".AsMemory(), ct);
 
         var first = true;
-        await foreach (var dto in service.StreamAsync(tenantId, filter, ct).ConfigureAwait(false))
+        while (json is not null)
         {
             if (!first)
                 await writer.WriteAsync(",\n".AsMemory(), ct);
             first = false;
 
-            var json = JsonSerializer.Serialize(dto, AuditJsonContext.Default.AuditEventDto);
             await writer.WriteAsync(json.AsMemory(), ct);
+            progress.Rows++;
+            json = await rows.MoveNextAsync() ? SerializeExportRow(rows.Current) : null;
         }
 
+        // Closed only on success: a failure above leaves the array open.
         await writer.WriteAsync("]".AsMemory(), ct);
         await writer.FlushAsync(ct);
+    }
+
+    private static readonly UTF8Encoding s_utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static void StartAttachment(HttpContext context, string contentType, string extension, int retentionDays)
+    {
+        context.Response.Headers[RetentionHeader] = retentionDays.ToString(CultureInfo.InvariantCulture);
+        context.Response.ContentType = contentType;
+        context.Response.Headers["Content-Disposition"] =
+            $"attachment; filename=\"audit-export-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.{extension}\"";
+    }
+
+    private static string CsvLine(AuditEventDto dto) => string.Join(',', new[]
+    {
+        CsvEscape(dto.EntryId),
+        CsvEscape(dto.OccurredAt.ToString("O", CultureInfo.InvariantCulture)),
+        CsvEscape(dto.Action),
+        CsvEscape(dto.Category),
+        CsvEscape(dto.Severity),
+        CsvEscape(dto.ActorId),
+        CsvEscape(dto.ActorType),
+        CsvEscape(dto.TargetId ?? string.Empty),
+        CsvEscape(dto.TargetType ?? string.Empty),
+        CsvEscape(dto.ImpersonatorId ?? string.Empty),
+        CsvEscape(dto.CorrelationId ?? string.Empty),
+        CsvEscape(dto.Status),
+    });
+
+    /// <summary>
+    /// One JSON export row. A snapshot is written as it is when it is <see langword="null"/>, a
+    /// <see cref="JsonElement"/> (what the Postgres store returns) or a string, and as its text otherwise (what the
+    /// Postgres store persists for a type without serializer metadata), so no snapshot type can fail the export.
+    /// </summary>
+    private static string SerializeExportRow(AuditEventDto dto) =>
+        JsonSerializer.Serialize(
+            dto with { Before = ExportSnapshot(dto.Before), After = ExportSnapshot(dto.After) },
+            AuditJsonContext.Default.AuditEventDto);
+
+    private static object? ExportSnapshot(object? snapshot) => snapshot switch
+    {
+        null => null,
+        JsonElement or string => snapshot,
+        _ => snapshot.ToString(),
+    };
+
+    [LoggerMessage(EventId = 1, Level = LogLevel.Error,
+        Message = "Audit export failed after the response started; connection aborted (tenant {TenantId}, format {Format}, rows written {RowsWritten}, trace {TraceId}).")]
+    private static partial void LogExportFailed(
+        ILogger logger, string tenantId, string format, int rowsWritten, string traceId, Exception exception);
+
+    private sealed class ExportProgress
+    {
+        public int Rows { get; set; }
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
@@ -278,4 +351,5 @@ internal static class AuditAdminEndpoints
 [JsonSourceGenerationOptions(WriteIndented = false)]
 [JsonSerializable(typeof(AuditEventDto))]
 [JsonSerializable(typeof(PagedResult<AuditEventDto>))]
+[JsonSerializable(typeof(JsonElement))]
 internal partial class AuditJsonContext : JsonSerializerContext;
