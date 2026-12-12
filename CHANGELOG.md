@@ -38,7 +38,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lists it next to `Imap__Enabled`. Realtime used to pass an empty or whitespace-only `ConnectionStrings:Cluster` on to
   the database driver and fail later with `Value cannot be null. (Parameter 'Host')`; it now treats a blank value as
   not set: it falls back to `ConnectionStrings:Postgres`, or refuses to start with one line naming
-  `ConnectionStrings:Cluster` when neither is set.
+  `ConnectionStrings:Cluster` when neither is set. (#804)
 
 ## [2.45.0] - 2026-12-11
 
