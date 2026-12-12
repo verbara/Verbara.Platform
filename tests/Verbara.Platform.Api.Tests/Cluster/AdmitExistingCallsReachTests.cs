@@ -544,7 +544,31 @@ public sealed class AdmitExistingCallsReachTests(ITestOutputHelper output) : IAs
         await WaitAsync(() => leader.IsLeader && Subscribers.All(manager.Recorder.HasSubscribed)
                 && logs.Contains("EventStore acquisition pass started"),
             "readiness: every subscriber recorded, the AmiOwner lease held and the event store's acquisition pass started",
-            onTimeout: () => AdmissionReport.Subscriptions(manager.Recorder) + Environment.NewLine + string.Join(Environment.NewLine, logs.Messages));
+            onTimeout: () => ReadinessReport(sp, manager, leader, logs));
+    }
+
+    /// <summary>
+    /// What a readiness timeout names: each of the three conditions on its own line, then the background services
+    /// that ended (a subscriber whose <c>ExecuteAsync</c> faulted before it subscribed never subscribes), the
+    /// subscriptions and the event store's messages.
+    /// </summary>
+    private static string ReadinessReport(IServiceProvider sp, RecordingSessionManager manager, IClusterLeader leader,
+        RecordingLogs logs)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(CultureInfo.InvariantCulture, $"== readiness: AmiOwner lease held={leader.IsLeader}");
+        sb.AppendLine("== readiness: subscribers missing=" + string.Join(",", Subscribers.Where(s => !manager.Recorder.HasSubscribed(s))));
+        sb.AppendLine(CultureInfo.InvariantCulture, $"== readiness: acquisition pass started={logs.Contains("EventStore acquisition pass started")}");
+        var ended = sp.GetKeyedServices<IHostedService>(AdmissionHostFactory.HostedKey).OfType<BackgroundService>()
+            .Select(s => (Name: s.GetType().Name, Task: s.ExecuteTask))
+            .Where(s => s.Task is { IsCompleted: true });
+        foreach (var (name, task) in ended)
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"== ended: {name} {task!.Status} {task.Exception?.GetBaseException().Message}");
+
+        sb.AppendLine(AdmissionReport.Subscriptions(manager.Recorder));
+        sb.Append(string.Join(Environment.NewLine, logs.Messages));
+        return sb.ToString();
     }
 
     private async Task WaitAsync(Func<bool> condition, string what, TimeSpan? bound = null, Func<string>? onTimeout = null)

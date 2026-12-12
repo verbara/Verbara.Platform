@@ -4,7 +4,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
-using System.Net.Sockets;
 using System.Reactive.Disposables;
 using System.Text;
 using DotNet.Testcontainers.Builders;
@@ -25,9 +24,11 @@ using Verbara.Sdk.Ami.Events;
 using Verbara.Sdk.Ami.Responses;
 using Verbara.Sdk.Enums;
 using Verbara.Sdk.Live.Server;
+using Verbara.Sdk.Pro.AgentAssist.Options;
 using Verbara.Sdk.Push.Events;
 using Verbara.Sdk.Sessions;
 using Verbara.Sdk.Sessions.Manager;
+using Verbara.Sdk.VoiceAi.AudioSocket;
 
 namespace Verbara.Platform.Api.Tests.Cluster;
 
@@ -435,17 +436,6 @@ internal sealed class AdmissionHostFactory(string connectionString) : WebApplica
         builder.UseSetting("Asterisk:Ami:Port", "5038");
         builder.UseSetting("Asterisk:Ami:Username", "admission");
         builder.UseSetting("Asterisk:Ami:Password", "admission");
-        // The Agent Assist engine binds its AudioSocket listener before it subscribes to session events, and a bind that
-        // fails ends the engine without a subscription. The engine's default port (9093) is one machine-wide port that
-        // other Api hosts of this assembly bind too, so the rig takes a port nobody holds.
-        builder.UseSetting("AgentAssist:AudioSocket:Port", FreePort().ToString(CultureInfo.InvariantCulture));
-    }
-
-    private static int FreePort()
-    {
-        using var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        return ((IPEndPoint)probe.LocalEndpoint).Port;
     }
 
     protected override IHost CreateHost(IHostBuilder builder)
@@ -470,6 +460,23 @@ internal sealed class AdmissionHostFactory(string connectionString) : WebApplica
             foreach (var d in services.Where(d => d.ServiceType == typeof(IAmiConnectionFactory)).ToList())
                 services.Remove(d);
             services.AddSingleton<IAmiConnectionFactory>(Asterisk);
+
+            // The Agent Assist engine binds its AudioSocket listener before it subscribes to session events, and a bind
+            // that fails ends the engine without a subscription, so the readiness wait never sees it (PLT-CI-03). The
+            // engine's default port (9093) is one machine-wide port other Api hosts of this assembly bind too, and a port
+            // probed free and released is a race: any ephemeral bind in between (a parallel test's listener, docker-proxy
+            // publishing a Testcontainers port) takes it. The rig's listener binds port 0, so the kernel picks the port
+            // and holds it in the same call.
+            foreach (var d in services.Where(d => d.ServiceType == typeof(AudioSocketServer)).ToList())
+                services.Remove(d);
+            services.AddSingleton(sp => new AudioSocketServer(
+                new AudioSocketOptions
+                {
+                    ListenAddress = IPAddress.Loopback.ToString(),
+                    Port = 0,
+                    ConnectionTimeout = sp.GetRequiredService<AgentAssistOptions>().ConnectionTimeout,
+                },
+                sp.GetRequiredService<ILogger<AudioSocketServer>>()));
 
             services.AddSingleton<ILoggerProvider>(Logs);
             services.AddSingleton(Logs);
