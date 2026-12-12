@@ -26,7 +26,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   alone: no record, no stage change, no status write, no suspension handler. Both tenant stores keep a stored
   `Deleted` status in the write itself, so no other writer, and no rename that read the tenant before a delete,
   moves it out (measured on PostgreSQL 16 and 18 as verbara-lab `PLT-TLC-01`). A client that reactivated a deleted
-  tenant, or set `Deleted` through `PUT`, now gets 409 or 400; the console offers neither. (#PRNUM)
+  tenant, or set `Deleted` through `PUT`, now gets 409 or 400; the console offers neither. (#805)
 
 ### Fixed
 
