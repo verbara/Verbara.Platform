@@ -22,11 +22,17 @@ _REPO = os.path.normpath(os.path.join(_HERE, os.pardir, os.pardir))
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 _DOCKER_STUB = """#!/usr/bin/env bash
+# The call is recorded before anything can stop it. The smoke bounds its refused-start `docker run` with `timeout`,
+# which sends TERM to this stub's whole process group when the bound runs out; a recorder still starting at that
+# moment (a slow CPU) would die and the test would read no `run` call. Ignored, not trapped, so the recorder inherits
+# it; a TERM that lands here is lost, and a bounded run then ends when its sleep does (the harness allows 30 s).
+trap '' TERM
 python3 - "$@" <<'PY'
 import json, os, sys
 with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps({"argv": sys.argv[1:], "service_key": os.environ.get("SERVICE_KEY")}) + "\\n")
 PY
+trap - TERM
 if [ "${1:-}" = "run" ]; then
   if [ -n "${STUB_RUN_SLEEP:-}" ]; then
     # A start that is not refused: the container serves until something stops it. exec, so the smoke's timeout
