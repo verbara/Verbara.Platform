@@ -32,6 +32,8 @@ public sealed class CsatReplyMailboxSettingsTests
         ["Imap:Mailboxes:0:Username"] = "csat@example.test",
         ["Imap:Mailboxes:0:Password"] = "mailbox-password",
         ["Imap:TokenSigningSecret"] = "mail-host-settings-tests-reply-token-secret",
+        // The poller keeps its read position in Postgres; nothing listens on port 1, and nothing here connects.
+        ["ConnectionStrings:Postgres"] = "Host=127.0.0.1;Port=1;Database=mail_tests;Username=mail_tests;Password=mail_tests;Timeout=1",
     };
 
     [Fact]
@@ -65,6 +67,29 @@ public sealed class CsatReplyMailboxSettingsTests
         settings["Imap:TokenSigningSecret"] = "   ";
 
         StartFailure(settings).Should().Contain("Imap__TokenSigningSecret");
+    }
+
+    [Fact]
+    public void Start_ShouldRefuseNamingThePostgresConnection_WhenTheMailboxIsOnWithoutIt()
+    {
+        var settings = MailboxOn();
+        settings.Remove("ConnectionStrings:Postgres");
+
+        var message = StartFailure(settings);
+
+        message.Should().Contain("ConnectionStrings__Postgres");
+        message.Should().Contain("Imap:Enabled");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Start_ShouldRefuseNamingThePostgresConnection_WhenTheMailboxIsOnWithABlankOne(string blank)
+    {
+        var settings = MailboxOn();
+        settings["ConnectionStrings:Postgres"] = blank;
+
+        StartFailure(settings).Should().Contain("ConnectionStrings__Postgres");
     }
 
     [Fact]

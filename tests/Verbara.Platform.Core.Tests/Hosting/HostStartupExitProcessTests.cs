@@ -42,6 +42,28 @@ public sealed class HostStartupExitProcessTests
             .And.NotContain("   at ", "a refusal is one line on either stream");
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Main_ShouldExitOneWithOneLine_WhenRealtimeHasABlankClusterConnectionStringAndNoPostgres(string blank)
+    {
+        // A blank value is no connection string: the host refuses it as it refuses a missing one, instead of passing
+        // it on to NpgsqlDataSource and failing later with "Value cannot be null. (Parameter 'Host')".
+        var run = await RunHostAsync("Verbara.Platform.Realtime", new Dictionary<string, string?>
+        {
+            ["ASPNETCORE_ENVIRONMENT"] = "Production",
+            ["ConnectionStrings__Cluster"] = blank,
+            ["ConnectionStrings__Postgres"] = null,
+        });
+
+        run.ExitCode.Should().Be(1, run.Describe());
+        run.ErrorLines.Should().ContainSingle(run.Describe())
+            .Which.Should().StartWith("Verbara.Platform.Realtime refused to start: ")
+            .And.Contain("ConnectionStrings:Cluster");
+        run.AllOutput.Should().NotContain("Unhandled exception")
+            .And.NotContain("   at ", "a refusal is one line on either stream");
+    }
+
     [Fact]
     public async Task Main_ShouldExitOneWithTheExceptionInFull_WhenRealtimeCannotReachPostgres()
     {
@@ -74,6 +96,34 @@ public sealed class HostStartupExitProcessTests
         run.AllOutput.Should().NotContain("Unhandled exception");
         // The console logger writes to stdout: the host's own start log must not repeat the refusal with its stack.
         run.AllOutput.Should().NotContain("Hosting failed to start", run.Describe())
+            .And.NotContain("   at ", "a refusal is one line on either stream");
+    }
+
+    [Fact]
+    public async Task Main_ShouldExitOneWithOneLine_WhenMailHasTheReplyMailboxOnWithoutAPostgresConnectionString()
+    {
+        // Every reply-mailbox setting but the database the poller keeps its read position in.
+        var run = await RunHostAsync("Verbara.Platform.Mail", new Dictionary<string, string?>
+        {
+            ["ASPNETCORE_ENVIRONMENT"] = "Production",
+            ["ConnectionStrings__Postgres"] = null,
+            ["Imap__Enabled"] = "true",
+            ["Imap__TokenSigningSecret"] = "host-startup-exit-process-tests-reply-secret",
+            ["Imap__Mailboxes__0__TenantId"] = "tenant-1",
+            ["Imap__Mailboxes__0__Host"] = "127.0.0.1",
+            ["Imap__Mailboxes__0__Port"] = "1",
+            ["Imap__Mailboxes__0__Username"] = "csat@example.test",
+            ["Imap__Mailboxes__0__Password"] = "mailbox-password",
+            ["CsatCapture__ApiBaseAddress"] = "http://platform-api:5001",
+            ["Services__ServiceKey"] = "host-startup-exit-process-tests-service-key",
+        });
+
+        run.ExitCode.Should().Be(1, run.Describe());
+        run.ErrorLines.Should().ContainSingle(run.Describe())
+            .Which.Should().StartWith("Verbara.Platform.Mail refused to start: ")
+            .And.Contain("ConnectionStrings__Postgres");
+        run.AllOutput.Should().NotContain("Unhandled exception")
+            .And.NotContain("Hosting failed to start", run.Describe())
             .And.NotContain("   at ", "a refusal is one line on either stream");
     }
 

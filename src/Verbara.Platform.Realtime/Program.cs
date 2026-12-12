@@ -1,5 +1,6 @@
 using Verbara.Platform.Identity.Redis;
 using Verbara.Platform.Identity.Redis.DependencyInjection;
+using Verbara.Platform.Realtime;
 using Verbara.Platform.Realtime.Auth;
 using Verbara.Platform.Realtime.Clients;
 using Verbara.Platform.Realtime.Contracts;
@@ -218,8 +219,7 @@ builder.Services.AddAuthorization(options =>
 // ConnectionStrings:Cluster falls back to :Postgres so SMB / single-DB
 // deployments don't need to split the connection.
 var clusterConnectionString =
-    builder.Configuration.GetConnectionString("Cluster")
-    ?? builder.Configuration.GetConnectionString("Postgres")
+    RealtimeClusterConnection.Find(builder.Configuration)
     ?? throw new StartupRefusalException(
         "ConnectionStrings:Cluster (or :Postgres fallback) is required for leader election.");
 

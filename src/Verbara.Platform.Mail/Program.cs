@@ -67,7 +67,8 @@ builder.Services.AddHttpClient("MicrosoftGraph", client =>
 
 // ── PostgreSQL ──
 var postgresConn = builder.Configuration.GetConnectionString("Postgres");
-if (!string.IsNullOrEmpty(postgresConn))
+// A blank value is no connection string: with the reply mailbox on, the reply-mailbox validator names it.
+if (!string.IsNullOrWhiteSpace(postgresConn))
 {
     var dataSource = NpgsqlDataSource.Create(postgresConn);
     builder.Services.AddSingleton(dataSource);

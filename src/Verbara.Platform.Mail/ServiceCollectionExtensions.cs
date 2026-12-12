@@ -32,7 +32,8 @@ public static class ServiceCollectionExtensions
         });
 
         // With the reply mailbox on, refuse to start without the settings reading and forwarding replies need.
-        services.AddSingleton<IValidateOptions<ImapPollerOptions>, CsatReplyMailboxSettingsValidator>();
+        services.AddSingleton<IValidateOptions<ImapPollerOptions>>(sp => new CsatReplyMailboxSettingsValidator(
+            sp.GetRequiredService<IOptions<CsatCaptureForwardOptions>>(), configuration));
         services.AddOptions<ImapPollerOptions>().ValidateOnStart();
 
         // Pro's HMAC-SHA256 reply-token verifier, built from Imap:TokenSigningSecret at its first use, so the secret
