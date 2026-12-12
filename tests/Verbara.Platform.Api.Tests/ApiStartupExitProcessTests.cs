@@ -60,6 +60,24 @@ public sealed class ApiStartupExitProcessTests : IClassFixture<Routing.SkillCata
     }
 
     [Fact]
+    public async Task Main_ShouldExitOneWithOneLine_WhenWhatsAppBaseUrlIsRefused()
+    {
+        // hosts-refused-start-exit-cleanly: the case of the aot-startup-failure-exit-code backlog stub (v2.28.0 lab).
+        var run = await RunApiAsync(new Dictionary<string, string>
+        {
+            ["ASPNETCORE_ENVIRONMENT"] = "Production",
+            ["WhatsApp__BaseUrl"] = "http://remote-host",
+        });
+
+        run.ExitCode.Should().Be(1, run.Describe());
+        run.ErrorLines.Should().ContainSingle(run.Describe())
+            .Which.Should().StartWith("Verbara.Platform.Api refused to start: ")
+            .And.Contain("WhatsApp:BaseUrl");
+        run.AllOutput.Should().NotContain("Unhandled exception")
+            .And.NotContain("   at ", "a refusal is one line on either stream");
+    }
+
+    [Fact]
     public async Task Main_ShouldExitOneWithTheExceptionInFull_WhenPostgresCannotBeReached()
     {
         var run = await RunApiAsync(new Dictionary<string, string>

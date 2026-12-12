@@ -15,6 +15,11 @@
 #   docker compose stop       stops the api container and reads its exit
 #                              code: only 0 passes.
 #
+# Before the stack starts, one refused-start cell: the same image run on its
+# own with an invalid WhatsApp:BaseUrl must refuse to start with exit code 1
+# and a log naming the key (hosts-refused-start-exit-cleanly; 139 or 134
+# would be the abort() of an unhandled exception).
+#
 # This is the cheapest journey in docker/demo/demo-reset.sh that proves the
 # released api image actually boots, talks to Postgres, and serves a
 # request end-to-end — not just that its signature verifies.
@@ -48,7 +53,8 @@
 # Exit codes:
 #   0  smoke journey passed
 #   1  journey failed (released images boot but the functional check failed,
-#      or the api did not exit 0 on a graceful stop)
+#      the api did not exit 0 on a graceful stop, or it did not refuse an
+#      invalid setting with exit 1)
 #   2  environment/setup error (missing tool, digest resolution failed, etc.)
 #   3  readiness timed out (diagnostic-only outer bound — see WAIT_* below)
 #
@@ -62,6 +68,7 @@ COMPOSE_BASE="$DEMO_DIR/docker-compose.demo.yml"
 COMPOSE_OVERRIDE="$SCRIPT_DIR/smoke/docker-compose.smoke-override.yml"
 ENV_FILE="$DEMO_DIR/.env.demo"
 PROJECT_NAME="verbara-smoke"
+REFUSED_START_CONTAINER="${PROJECT_NAME}-refused-start"
 
 TAG=""
 LOCAL_MODE=false
@@ -81,7 +88,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h|--help)
-      sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,61p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -109,6 +116,7 @@ COMPOSE=(docker compose -p "$PROJECT_NAME" -f "$COMPOSE_BASE" -f "$COMPOSE_OVERR
 teardown() {
   local exit_code=$?
   log "Tearing down smoke stack (exit code so far: $exit_code)..."
+  docker rm -f "$REFUSED_START_CONTAINER" >/dev/null 2>&1 || true
   "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   exit "$exit_code"
 }
@@ -222,6 +230,41 @@ fi
 
 export PLATFORM_API_IMAGE
 log "platform-api image pinned to: ${PLATFORM_API_IMAGE}"
+
+# ─── 1b. Refused start — a setting the image refuses ends it with exit code 1 ───
+# The released image on its own, in Production, with WhatsApp:BaseUrl over plain http to a host that is not loopback:
+# the Api refuses it while composing the host, before it needs Postgres or any other service. Only 1 passes, with a
+# log that names the key and holds no "Unhandled exception": 139 (134 outside PID 1) is the abort() of an unhandled
+# exception, 0 or a timeout a start that did not refuse (hosts-refused-start-exit-cleanly, discharging the
+# aot-startup-failure-exit-code cell). The bound only stops a start that was not refused; the trap removes the
+# container either way. REFUSED_START_TIMEOUT_SECONDS overrides the bound (the script tests shorten it).
+REFUSED_START_TIMEOUT_SECONDS="${REFUSED_START_TIMEOUT_SECONDS:-120}"
+log "Refused-start cell: ${PLATFORM_API_IMAGE} with an invalid WhatsApp:BaseUrl (expects exit 1)..."
+REFUSED_START_EXIT_CODE=0
+REFUSED_START_LOG="$(timeout "$REFUSED_START_TIMEOUT_SECONDS" docker run --rm --name "$REFUSED_START_CONTAINER" \
+  -e ASPNETCORE_ENVIRONMENT=Production -e WhatsApp__BaseUrl=http://remote-host \
+  "$PLATFORM_API_IMAGE" 2>&1)" || REFUSED_START_EXIT_CODE=$?
+if [ "$REFUSED_START_EXIT_CODE" = "124" ]; then
+  fail "platform-api did not exit within ${REFUSED_START_TIMEOUT_SECONDS}s on a refused start (expected exit 1)"
+  printf '%s\n' "$REFUSED_START_LOG" | tail -n 40 >&2
+  exit 1
+fi
+if [ "$REFUSED_START_EXIT_CODE" != "1" ]; then
+  fail "platform-api exited with ${REFUSED_START_EXIT_CODE} on a refused start (expected 1)"
+  printf '%s\n' "$REFUSED_START_LOG" | tail -n 40 >&2
+  exit 1
+fi
+if ! printf '%s' "$REFUSED_START_LOG" | grep -q 'WhatsApp:BaseUrl'; then
+  fail "platform-api exited 1 on a refused start but its log does not name WhatsApp:BaseUrl"
+  printf '%s\n' "$REFUSED_START_LOG" | tail -n 40 >&2
+  exit 1
+fi
+if printf '%s' "$REFUSED_START_LOG" | grep -q 'Unhandled exception'; then
+  fail "platform-api exited 1 on a refused start but logged an unhandled exception"
+  printf '%s\n' "$REFUSED_START_LOG" | tail -n 40 >&2
+  exit 1
+fi
+log "Refused start OK (exit code 1, the log names WhatsApp:BaseUrl)."
 
 # ─── 2. Bring up the minimal substrate (postgres, redis, platform-api) ──────
 

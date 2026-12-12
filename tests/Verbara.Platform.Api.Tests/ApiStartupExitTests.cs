@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Verbara.Platform.Core.Hosting;
 
 namespace Verbara.Platform.Api.Tests;
 

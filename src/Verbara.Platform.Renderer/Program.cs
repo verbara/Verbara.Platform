@@ -1,7 +1,13 @@
 using Verbara.Platform.Core.Reports;
 using Verbara.Platform.Renderer;
 using QuestPDF.Infrastructure;
+using Verbara.Platform.Core.Hosting;
 
+// Everything up to the end of app.StartAsync() runs inside this try, left unindented so the diff and blame stay on what
+// changed: a failure before the host serves exits 1 (HostStartupExit, hosts-refused-start-exit-cleanly).
+WebApplication app;
+try
+{
 // ── QuestPDF license ──
 QuestPDF.Settings.License = LicenseType.Community;
 
@@ -20,7 +26,7 @@ builder.Services.AddKeyedSingleton<IReportRenderer, CsvReportRenderer>("csv");
 // ── Service key validation ──
 var serviceKey = builder.Configuration["Services:ServiceKey"];
 
-var app = builder.Build();
+app = builder.Build();
 
 // ── Service key middleware ──
 if (!string.IsNullOrEmpty(serviceKey))
@@ -54,4 +60,12 @@ app.MapGet("/health", () =>
         new HealthResponse("healthy", RenderEndpoint.ActiveConcurrency, RenderEndpoint.MaxConcurrency),
         RendererJsonContext.Default.HealthResponse));
 
-await app.RunAsync();
+await app.StartAsync(); // the host serves from here on
+}
+catch (Exception startupFailure) when (HostStartupExit.IsProcessEntry(typeof(Program).Assembly))
+{
+    return HostStartupExit.Report("Verbara.Platform.Renderer", startupFailure, Console.Error);
+}
+await app.WaitForShutdownAsync();
+await app.DisposeAsync();
+return Environment.ExitCode;

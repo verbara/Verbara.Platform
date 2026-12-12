@@ -1,3 +1,5 @@
+using Verbara.Platform.Core.Hosting;
+
 namespace Verbara.Platform.Channels.WhatsApp;
 
 /// <summary>
@@ -20,9 +22,10 @@ public static class WhatsAppBaseUrl
     /// Returns the normalized base address for <paramref name="configured"/>: <see cref="Default"/> when it
     /// is null or blank, otherwise the value with surrounding whitespace and trailing <c>/</c> removed.
     /// </summary>
-    /// <exception cref="InvalidOperationException">
-    /// The value is not an absolute <c>https</c> URL (or <c>http</c> to a loopback host), or it carries a
-    /// query, a fragment or user information. The message names <see cref="ConfigurationKey"/> and never
+    /// <exception cref="StartupRefusalException">
+    /// A configuration refusal (an <see cref="InvalidOperationException"/>), so a host start writes it as one line and
+    /// exits 1 (hosts-refused-start-exit-cleanly). The value is not an absolute <c>https</c> URL (or <c>http</c> to a
+    /// loopback host), or it carries a query, a fragment or user information. The message names <see cref="ConfigurationKey"/> and never
     /// repeats the value, which could hold credentials.
     /// </exception>
     public static string Resolve(string? configured)
@@ -51,6 +54,6 @@ public static class WhatsAppBaseUrl
         return value.TrimEnd('/');
     }
 
-    private static InvalidOperationException Invalid(string reason) =>
+    private static StartupRefusalException Invalid(string reason) =>
         new($"The configuration value '{ConfigurationKey}' is invalid: {reason}.");
 }

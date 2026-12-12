@@ -18,7 +18,13 @@ using Verbara.Platform.Core.Push;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.SignalR;
 using Npgsql;
+using Verbara.Platform.Core.Hosting;
 
+// Everything up to the end of app.StartAsync() runs inside this try, left unindented so the diff and blame stay on what
+// changed: a failure before the host serves exits 1 with one line (HostStartupExit, hosts-refused-start-exit-cleanly).
+WebApplication app;
+try
+{
 var builder = WebApplication.CreateBuilder(args);
 
 // No per-request log: ASP.NET Core's "Request starting/finished" lines record the full URL, query
@@ -214,7 +220,7 @@ builder.Services.AddAuthorization(options =>
 var clusterConnectionString =
     builder.Configuration.GetConnectionString("Cluster")
     ?? builder.Configuration.GetConnectionString("Postgres")
-    ?? throw new InvalidOperationException(
+    ?? throw new StartupRefusalException(
         "ConnectionStrings:Cluster (or :Postgres fallback) is required for leader election.");
 
 builder.Services.AddKeyedSingleton<NpgsqlDataSource>("Cluster", (_, _) =>
@@ -266,7 +272,11 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.TypeInfoResolverChain.Insert(0, RealtimeContractsJsonContext.Default);
 });
 
-var app = builder.Build();
+app = builder.Build();
+
+// The options validated at start (ValidateOnStart), checked here so a refusal is the one line below rather than the
+// host's own "Hosting failed to start" log with its stack; StartAsync then passes on the cached values.
+app.Services.GetService<Microsoft.Extensions.Options.IStartupValidator>()?.Validate();
 
 // Phase A.5 Gap-1 (v2.4.3): ensure cluster_distributed_lock table exists at
 // startup. AddVerbaraCluster + AddPostgresDistributedLock register DI for the
@@ -294,4 +304,12 @@ app.MapHealthEndpoint();
 app.MapAdminRealtimeAuditEndpoint();
 app.MapHub<PlatformHub>("/hubs/platform");
 
-await app.RunAsync();
+await app.StartAsync(); // the host serves from here on: a later failure follows ADR-0021 or stays a crash
+}
+catch (Exception startupFailure) when (HostStartupExit.IsProcessEntry(typeof(Program).Assembly))
+{
+    return HostStartupExit.Report("Verbara.Platform.Realtime", startupFailure, Console.Error);
+}
+await app.WaitForShutdownAsync();
+await app.DisposeAsync();
+return Environment.ExitCode;

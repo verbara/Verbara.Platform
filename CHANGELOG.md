@@ -22,6 +22,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and a refused Api start still exits 1. A setup that overrides an image's entrypoint keeps its own; Docker's `--init`
   and Compose's `init: true` are no longer needed for these images. A new Invariant Gates step, `check-image-init.py`,
   fails when any of the four images' entrypoint stops starting the host under tini.
+- **The Realtime, mail and renderer hosts exit 1 when they cannot start.** A start they refuse, such as Realtime
+  without `ConnectionStrings:Cluster` (or `:Postgres`) or the mail service with `Imap:Enabled` and a setting the reply
+  mailbox needs left out, used to end the container by a signal (139 in 2.45.0, 134 once the images run under tini),
+  with a stack trace and an `Unhandled exception` line. It now exits 1 with one line naming the setting, the way the Api has since 2.45.0; any
+  other failure before the host serves, such as Postgres out of reach or an address it cannot bind, also exits 1,
+  written in full. An invalid `WhatsApp:BaseUrl` is now an Api start refusal too: one line instead of the exception
+  with its stack, still exit 1. The post-release smoke now runs the released Api image with an invalid
+  `WhatsApp:BaseUrl` and fails unless it exits 1 with a log naming the key.
 
 ## [2.45.0] - 2026-12-11
 
