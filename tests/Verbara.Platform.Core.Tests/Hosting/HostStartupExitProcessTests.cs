@@ -118,6 +118,8 @@ public sealed class HostStartupExitProcessTests
         using var process = Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
+        // The exit code is read only after this wait: both pipes can reach their end before the process is reaped,
+        // and ExitCode then throws (host-startup-exit-follow-ups item 2, the widened-window control).
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         try
         {
