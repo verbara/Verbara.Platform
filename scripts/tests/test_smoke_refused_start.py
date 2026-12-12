@@ -11,6 +11,7 @@ import unittest
 import test_service_key_entry_points as harness
 
 _REFUSAL = "Verbara.Platform.Api refused to start: The configuration value 'WhatsApp:BaseUrl' is invalid."
+_CONTAINER = "verbara-smoke-refused-start"
 
 
 class SmokeRefusedStartTest(unittest.TestCase):
@@ -18,14 +19,16 @@ class SmokeRefusedStartTest(unittest.TestCase):
     _sandbox = harness.ServiceKeyEntryPointsTest._sandbox
     _run = harness.ServiceKeyEntryPointsTest._run
 
-    def _smoke(self, run_exit, run_out):
-        result, calls = self._run("verbara-smoke-released.sh", ["--local"], "POSTGRES_PASSWORD=x\n",
-                                  {"STUB_RUN_EXIT": str(run_exit), "STUB_RUN_OUT": run_out})
+    def _smoke(self, run_exit, run_out, extra_env=None):
+        env = {"STUB_RUN_EXIT": str(run_exit), "STUB_RUN_OUT": run_out}
+        env.update(extra_env or {})
+        result, calls = self._run("verbara-smoke-released.sh", ["--local"], "POSTGRES_PASSWORD=x\n", env)
         runs = [c for c in calls if c["argv"][:1] == ["run"]]
         self.assertEqual(len(runs), 1, f"one refused-start run: {result.stdout}{result.stderr}")
         argv = runs[0]["argv"]
         self.assertIn("WhatsApp__BaseUrl=http://remote-host", argv)
         self.assertIn("ASPNETCORE_ENVIRONMENT=Production", argv)
+        self.assertIn(_CONTAINER, argv, "the run is named, so the teardown can remove it")
         reached_up = any(c["argv"][:1] == ["compose"] and "up" in c["argv"] for c in calls)
         return result, calls, reached_up
 
@@ -42,11 +45,26 @@ class SmokeRefusedStartTest(unittest.TestCase):
             self.assertIn(f"exited with {code} on a refused start", result.stderr)
             self.assertIn("down", calls[-1]["argv"], "the EXIT trap still tears the stack down")
 
+    def _assert_container_removed(self, calls):
+        run_at = next(i for i, c in enumerate(calls) if c["argv"][:1] == ["run"])
+        removals = [i for i, c in enumerate(calls) if c["argv"] == ["rm", "-f", _CONTAINER]]
+        self.assertTrue(removals and removals[-1] > run_at,
+                        f"the teardown removes the named refused-start container after its run: {calls}")
+
     def test_cell_fails_when_the_image_does_not_refuse(self):
-        result, _calls, reached_up = self._smoke(0, "Now listening on: http://[::]:5000")
+        result, calls, reached_up = self._smoke(0, "Now listening on: http://[::]:5000")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertFalse(reached_up)
         self.assertIn("exited with 0 on a refused start", result.stderr)
+        self._assert_container_removed(calls)
+
+    def test_cell_fails_and_removes_the_container_when_the_run_reaches_its_bound(self):
+        # A start that is not refused and never exits: the stub serves for 10 s; the bound is 1 s.
+        result, calls, reached_up = self._smoke(0, "", {"STUB_RUN_SLEEP": "10", "REFUSED_START_TIMEOUT_SECONDS": "1"})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(reached_up, "compose up never runs")
+        self.assertIn("did not exit within 1s on a refused start", result.stderr)
+        self._assert_container_removed(calls)
 
     def test_cell_fails_when_the_log_does_not_name_the_key(self):
         result, _calls, reached_up = self._smoke(1, "Verbara.Platform.Api refused to start: something else")

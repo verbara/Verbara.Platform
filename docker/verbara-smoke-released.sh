@@ -237,13 +237,18 @@ log "platform-api image pinned to: ${PLATFORM_API_IMAGE}"
 # log that names the key and holds no "Unhandled exception": 139 (134 outside PID 1) is the abort() of an unhandled
 # exception, 0 or a timeout a start that did not refuse (hosts-refused-start-exit-cleanly, discharging the
 # aot-startup-failure-exit-code cell). The bound only stops a start that was not refused; the trap removes the
-# container either way.
-REFUSED_START_TIMEOUT_SECONDS=120
+# container either way. REFUSED_START_TIMEOUT_SECONDS overrides the bound (the script tests shorten it).
+REFUSED_START_TIMEOUT_SECONDS="${REFUSED_START_TIMEOUT_SECONDS:-120}"
 log "Refused-start cell: ${PLATFORM_API_IMAGE} with an invalid WhatsApp:BaseUrl (expects exit 1)..."
 REFUSED_START_EXIT_CODE=0
 REFUSED_START_LOG="$(timeout "$REFUSED_START_TIMEOUT_SECONDS" docker run --rm --name "$REFUSED_START_CONTAINER" \
   -e ASPNETCORE_ENVIRONMENT=Production -e WhatsApp__BaseUrl=http://remote-host \
   "$PLATFORM_API_IMAGE" 2>&1)" || REFUSED_START_EXIT_CODE=$?
+if [ "$REFUSED_START_EXIT_CODE" = "124" ]; then
+  fail "platform-api did not exit within ${REFUSED_START_TIMEOUT_SECONDS}s on a refused start (expected exit 1)"
+  printf '%s\n' "$REFUSED_START_LOG" | tail -n 40 >&2
+  exit 1
+fi
 if [ "$REFUSED_START_EXIT_CODE" != "1" ]; then
   fail "platform-api exited with ${REFUSED_START_EXIT_CODE} on a refused start (expected 1)"
   printf '%s\n' "$REFUSED_START_LOG" | tail -n 40 >&2

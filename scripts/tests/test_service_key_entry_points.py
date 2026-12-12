@@ -28,6 +28,12 @@ with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps({"argv": sys.argv[1:], "service_key": os.environ.get("SERVICE_KEY")}) + "\\n")
 PY
 if [ "${1:-}" = "run" ]; then
+  if [ -n "${STUB_RUN_SLEEP:-}" ]; then
+    # A start that is not refused: the container serves until something stops it. exec, so the smoke's timeout
+    # signals the sleep itself and no orphan holds the command substitution's pipe open.
+    printf '%s\\n' "Now listening on: http://[::]:5000"
+    exec sleep "$STUB_RUN_SLEEP"
+  fi
   # The smoke's refused-start cell: a released image that refuses an invalid WhatsApp:BaseUrl, unless a test says otherwise.
   printf '%s\\n' "${STUB_RUN_OUT-Verbara.Platform.Api refused to start: The configuration value 'WhatsApp:BaseUrl' is invalid.}"
   exit "${STUB_RUN_EXIT:-1}"
