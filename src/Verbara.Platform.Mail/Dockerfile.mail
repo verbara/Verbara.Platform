@@ -20,7 +20,9 @@ RUN --mount=type=secret,id=nuget_auth_token,required=false \
     dotnet publish src/Verbara.Platform.Mail/Verbara.Platform.Mail.csproj -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
-RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+# tini as PID 1, the same as the root Dockerfile: it forwards the stop signal, reaps orphans, and lets a crash that
+# reaches abort() end as 134 instead of PID 1's fall-through to 139.
+RUN apt-get update && apt-get install -y --no-install-recommends curl tini && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app .
 
@@ -38,4 +40,4 @@ LABEL org.opencontainers.image.revision="${VCS_REF}" \
 
 EXPOSE 5020
 ENV ASPNETCORE_URLS=http://+:5020
-ENTRYPOINT ["dotnet", "Verbara.Platform.Mail.dll"]
+ENTRYPOINT ["/usr/bin/tini", "--", "dotnet", "Verbara.Platform.Mail.dll"]

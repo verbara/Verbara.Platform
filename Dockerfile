@@ -51,7 +51,10 @@ RUN --mount=type=secret,id=nuget_auth_token,required=false \
 # runtime-deps carries libc + libssl + (optionally) ICU only — no CLR, no .NET
 # runtime. The published binary is a self-contained native ELF.
 FROM mcr.microsoft.com/dotnet/runtime-deps:10.0 AS final
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
+# tini runs as PID 1 and starts the Api as its child: it forwards the stop signal, reaps orphans, and lets a crash
+# that reaches abort() end as 134 instead of PID 1's fall-through to 139 (change api-and-realtime-run-under-tini).
+# The distribution package (Ubuntu, from Debian) carries its licence in /usr/share/doc/tini/copyright.
+RUN apt-get update && apt-get install -y --no-install-recommends curl tini \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app .
@@ -80,7 +83,7 @@ LABEL org.opencontainers.image.revision="${VCS_REF}" \
 # Realtime and the mail service inside the stack. Never publish 5001 or route a front door to it.
 EXPOSE 5000 5001
 ENV ASPNETCORE_URLS=http://+:5000;http://+:5001
-ENTRYPOINT ["./Verbara.Platform.Api"]
+ENTRYPOINT ["/usr/bin/tini", "--", "./Verbara.Platform.Api"]
 
 # Post-build verification (must hold before tagging + pushing the image):
 #   * `ls /app/*.dll 2>/dev/null | wc -l` == 0   (no managed DLLs)

@@ -408,7 +408,9 @@ fi
 
 log "Login OK (JWT issued for the just-created Postgres-persisted user)."
 
-# ─── 5. Graceful stop — the container's exit code, the only automatic check on PID 1 ───
+# ─── 5. Graceful stop — the container's exit code, the only automatic check of the image's stop path ───
+# tini is the container's PID 1 (since api-and-realtime-run-under-tini): it forwards the stop signal to the Api and
+# exits with the Api's own code, so the code read here is still the Api's.
 # Docker's default 10 s would read a slow stop as 137, so the bound is the chart's own
 # terminationGracePeriodSeconds. Only 0 passes: 137 is a stop past the bound, anything else a stop
 # that did not end clean. The trap's teardown runs afterwards, unchanged.

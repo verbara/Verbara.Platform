@@ -11,10 +11,21 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The Api, Realtime, Mail and Renderer images run their host under tini.** The four images used to run their host
+  as PID 1 of the container. A host that crashed through `abort()` then exited 139, read as a segmentation fault, with
+  a kernel protection-fault line, because the kernel ignores the default action of a signal sent to a container's
+  init: a Realtime start without `ConnectionStrings:Cluster` or `:Postgres` in Production did exactly that, and so did
+  a Mail start with `Imap:Enabled` and its reply settings missing, or a Renderer that could not bind its port. Orphaned
+  child processes were never reaped either. The images now install the base image's `tini` package (Ubuntu 24.04,
+  0.19.0) and start the host as `/usr/bin/tini -- <host>`: the same crash exits 134 and leaves no kernel line, orphans
+  are reaped, and tini forwards the stop signal and exits with the host's own code, so a graceful stop still exits 0
+  and a refused Api start still exits 1. A setup that overrides an image's entrypoint keeps its own; Docker's `--init`
+  and Compose's `init: true` are no longer needed for these images. A new Invariant Gates step, `check-image-init.py`,
+  fails when any of the four images' entrypoint stops starting the host under tini.
 - **The Realtime, mail and renderer hosts exit 1 when they cannot start.** A start they refuse, such as Realtime
   without `ConnectionStrings:Cluster` (or `:Postgres`) or the mail service with `Imap:Enabled` and a setting the reply
-  mailbox needs left out, used to end the container with exit code 139 (134 outside PID 1), a stack trace and an
-  `Unhandled exception` line. It now exits 1 with one line naming the setting, the way the Api has since 2.45.0; any
+  mailbox needs left out, used to end the container by a signal (139 in 2.45.0, 134 once the images run under tini),
+  with a stack trace and an `Unhandled exception` line. It now exits 1 with one line naming the setting, the way the Api has since 2.45.0; any
   other failure before the host serves, such as Postgres out of reach or an address it cannot bind, also exits 1,
   written in full. An invalid `WhatsApp:BaseUrl` is now an Api start refusal too: one line instead of the exception
   with its stack, still exit 1. The post-release smoke now runs the released Api image with an invalid

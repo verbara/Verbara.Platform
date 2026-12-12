@@ -734,3 +734,9 @@ jobs:
       # values*.yaml; needs PyYAML and helm.
       - name: The Api's internal port stays inside
         run: python3 scripts/check-internal-port-exposure.py
+      # The Api, Realtime, Mail and Renderer images start their host under tini (`ENTRYPOINT ["/usr/bin/tini", "--",
+      # ...]` in the final stage, which installs the tini package): as PID 1 a host that reaches abort() exits 139,
+      # read as a segmentation fault, and orphans are never reaped; under tini the same crash exits 134 and the stop
+      # signal and the host's exit code pass through. Offline; standard library only.
+      - name: Images start their host under tini
+        run: python3 scripts/check-image-init.py
