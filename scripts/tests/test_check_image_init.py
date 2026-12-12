@@ -271,6 +271,64 @@ class CheckImageInitTests(unittest.TestCase):
         code, out = self._run()
         self.assertEqual(code, 2, out)
 
+    # Parser paths. Each case below passes only through one path of _instructions or _installs_tini, and the
+    # file under test is the only place that path is exercised in isolation. Not tested, because no test can tell:
+    # the `-`-prefix filter on the words after `install` is an equivalent mutant. It only decides whether the word
+    # "tini" is in the list, and a word that starts with `-` is never equal to "tini", so the filtered and the
+    # unfiltered lists contain "tini" in exactly the same cases.
+
+    def test_main_ShouldSkipAComment_WhenItSitsInsideAContinuedRun(self):
+        # Docker drops a comment line inside a continued instruction. Read as an instruction line, the comment would
+        # end the RUN before `curl tini` (it has no trailing backslash), and the package list would lose tini. The
+        # comment does not name tini, so its own words cannot stand in for the package.
+        mail = _MAIL_OK.replace(
+            "RUN apt-get update && apt-get install -y --no-install-recommends curl tini && rm -rf /var/lib/apt/lists/*",
+            "RUN apt-get update && apt-get install -y --no-install-recommends \\\n"
+            "# the init reaps the host and forwards its stop signal\n"
+            "    curl tini && rm -rf /var/lib/apt/lists/*")
+        self._all_four(mail=mail)
+        code, out = self._run()
+        self.assertEqual(code, 0, out)
+
+    def test_main_ShouldJoinContinuationLines_WhenTheInstallSpansThreeLines(self):
+        # `tini` is on the third physical line and no backslash has a space before it: the RUN counts only when every
+        # line is appended to the pending text and a separator is put where each backslash was.
+        mail = _MAIL_OK.replace(
+            "RUN apt-get update && apt-get install -y --no-install-recommends curl tini && rm -rf /var/lib/apt/lists/*",
+            "RUN apt-get update &&\\\n    apt-get install -y --no-install-recommends curl\\\n    tini")
+        self._all_four(mail=mail)
+        code, out = self._run()
+        self.assertEqual(code, 0, out)
+
+    def test_main_ShouldReadTheLastInstruction_WhenTheFileEndsInAContinuation(self):
+        # The last line of the file ends in a backslash: the RUN that installs tini is still pending when the lines
+        # run out, and only the end-of-file flush adds it.
+        rt = _RT_OK.replace(
+            "RUN apt-get update && apt-get install -y --no-install-recommends curl tini && rm -rf /var/lib/apt/lists/*\n",
+            "").rstrip("\n") + "\nRUN apt-get update && apt-get install -y --no-install-recommends curl tini \\"
+        self._all_four(rt=rt)
+        code, out = self._run()
+        self.assertEqual(code, 0, out)
+
+    def test_main_ShouldSplitOnWhitespace_WhenTheInstallCommandHasAnUnbalancedQuote(self):
+        # shlex cannot split a command with an unterminated quote; the whitespace split still finds tini after
+        # `install`.
+        rt = _RT_OK.replace("curl tini && rm", "curl tini 'unterminated && rm")
+        self._all_four(rt=rt)
+        code, out = self._run()
+        self.assertEqual(code, 0, out)
+
+    def test_main_ShouldExit2_WhenADockerfileIsNotUtf8(self):
+        self._all_four()
+        p = os.path.join(self.root, _RENDERER)
+        with open(p, "wb") as fh:
+            fh.write(_RENDERER_OK.encode("utf-8") + b"# \xff\xfe not UTF-8\n")
+        code, out = self._run()
+        self.assertEqual(code, 2, out)
+        self.assertIn("cannot read", out)
+        self.assertIn("Dockerfile.renderer", out)
+        self.assertNotIn("Traceback", out)
+
     def test_main_ShouldPass_WhenRunOnTheRepositorysOwnDockerfiles(self):
         code, out = self._run(root=_REPO)
         self.assertEqual(code, 0, out)
