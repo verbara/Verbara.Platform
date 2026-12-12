@@ -102,4 +102,13 @@ public sealed class DigitalChannelsRegistrarTests
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*WhatsApp:BaseUrl*");
     }
+
+    [Fact]
+    public void AddDigitalChannels_ShouldThrowAStartupRefusal_WhenWhatsAppBaseUrlInvalid()
+    {
+        // hosts-refused-start-exit-cleanly: a refused setting, so the Api writes it as one line and exits 1.
+        var act = () => Build(new Dictionary<string, string?> { ["WhatsApp:BaseUrl"] = "http://remote-host" }).Dispose();
+
+        act.Should().Throw<Verbara.Platform.Core.Hosting.StartupRefusalException>().WithMessage("*WhatsApp:BaseUrl*");
+    }
 }

@@ -9,6 +9,17 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Realtime, mail and renderer hosts exit 1 when they cannot start.** A start they refuse, such as Realtime
+  without `ConnectionStrings:Cluster` (or `:Postgres`) or the mail service with `Imap:Enabled` and a setting the reply
+  mailbox needs left out, used to end the container with exit code 139 (134 outside PID 1), a stack trace and an
+  `Unhandled exception` line. It now exits 1 with one line naming the setting, the way the Api has since 2.45.0; any
+  other failure before the host serves, such as Postgres out of reach or an address it cannot bind, also exits 1,
+  written in full. An invalid `WhatsApp:BaseUrl` is now an Api start refusal too: one line instead of the exception
+  with its stack, still exit 1. The post-release smoke now runs the released Api image with an invalid
+  `WhatsApp:BaseUrl` and fails unless it exits 1 with a log naming the key.
+
 ## [2.45.0] - 2026-12-11
 
 Service routes answer only on the Api's internal port 5001 (#785). Tenant administrators view and export their own

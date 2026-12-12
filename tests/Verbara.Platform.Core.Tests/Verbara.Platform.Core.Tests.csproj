@@ -2,6 +2,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Verbara.Platform.Core\Verbara.Platform.Core.csproj" />
+    <!-- Built, not loaded: HostStartupExitProcessTests runs each host from its own output folder as its own process
+         (hosts-refused-start-exit-cleanly), so no host assembly is copied here or counted by coverage. -->
+    <ProjectReference Include="..\..\src\Verbara.Platform.Realtime\Verbara.Platform.Realtime.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\Verbara.Platform.Mail\Verbara.Platform.Mail.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\Verbara.Platform.Renderer\Verbara.Platform.Renderer.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>

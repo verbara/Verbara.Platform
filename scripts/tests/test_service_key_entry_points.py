@@ -27,6 +27,11 @@ import json, os, sys
 with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps({"argv": sys.argv[1:], "service_key": os.environ.get("SERVICE_KEY")}) + "\\n")
 PY
+if [ "${1:-}" = "run" ]; then
+  # The smoke's refused-start cell: a released image that refuses an invalid WhatsApp:BaseUrl, unless a test says otherwise.
+  printf '%s\\n' "${STUB_RUN_OUT-Verbara.Platform.Api refused to start: The configuration value 'WhatsApp:BaseUrl' is invalid.}"
+  exit "${STUB_RUN_EXIT:-1}"
+fi
 if [ "${1:-}" = "compose" ]; then
   for a in "$@"; do
     if [ "$a" = "up" ]; then
@@ -63,7 +68,7 @@ class ServiceKeyEntryPointsTest(unittest.TestCase):
             shutil.copy2(os.path.join(_REPO, "docker", rel), os.path.join(tree, rel))
         return root, bin_dir, tree
 
-    def _run(self, script, args, env_demo):
+    def _run(self, script, args, env_demo, extra_env=None):
         root, bin_dir, tree = self._sandbox()
         with open(os.path.join(tree, "demo", ".env.demo"), "w", encoding="utf-8") as fh:
             fh.write(env_demo)
@@ -71,6 +76,7 @@ class ServiceKeyEntryPointsTest(unittest.TestCase):
         marker = os.path.join(root, "curl.log")
         env = {k: v for k, v in os.environ.items() if k != "SERVICE_KEY"}
         env.update(PATH=bin_dir + os.pathsep + env.get("PATH", ""), STUB_LOG=log, CURL_MARKER=marker)
+        env.update(extra_env or {})
         result = subprocess.run(["bash", os.path.join(tree, script), *args], env=env, capture_output=True,
                                 text=True, timeout=30, cwd=root)
         calls = []

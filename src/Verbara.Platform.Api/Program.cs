@@ -731,7 +731,7 @@ builder.Services.AddHttpClient("EmailAttachments", c =>
 if (string.IsNullOrEmpty(coreConnectionString))
 {
     if (!builder.Environment.IsEnvironment("Testing"))
-        throw new Verbara.Platform.Api.StartupRefusalException(
+        throw new Verbara.Platform.Core.Hosting.StartupRefusalException(
             "ConnectionStrings:Postgres is required for DataProtection key persistence (ADR-0003) " +
             "in non-Testing environments. Configure the connection string or run under Environment=Testing.");
 
@@ -781,7 +781,7 @@ var requireRedisStore = builder.Configuration.GetValue<bool>("Identity:JwtKeyRot
 
 if (useRotationPool && requireRedisStore && string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("IdentityRedis")))
 {
-    throw new Verbara.Platform.Api.StartupRefusalException(
+    throw new Verbara.Platform.Core.Hosting.StartupRefusalException(
         "Identity:JwtKeyRotation:RequireRedisStore=true but ConnectionStrings:IdentityRedis is not set. " +
         "Multi-replica deployments require a Redis-backed IJwtKeyStore so the JWT signing key is shared across replicas; " +
         "without it, tokens issued by one replica are rejected by every other replica. " +
@@ -905,7 +905,7 @@ var requireRedisIdentityCaches =
     builder.Configuration.GetValue<bool>("Identity:RequireRedisIdentityCaches");
 if (requireRedisIdentityCaches && string.IsNullOrWhiteSpace(identityRedisConn))
 {
-    throw new Verbara.Platform.Api.StartupRefusalException(
+    throw new Verbara.Platform.Core.Hosting.StartupRefusalException(
         "Identity:RequireRedisIdentityCaches=true but ConnectionStrings:IdentityRedis is not set. " +
         "Multi-replica deployments require Redis-backed IMfaPendingCache + IPasswordResetCache + " +
         "IJtiRevocationCache so MFA challenges and password-reset tokens issued on one replica " +
@@ -1516,7 +1516,7 @@ if (app.Environment.IsProduction())
     }
 
     if (configErrors.Count > 0)
-        throw new Verbara.Platform.Api.StartupRefusalException(
+        throw new Verbara.Platform.Core.Hosting.StartupRefusalException(
             $"Production configuration errors:\n  - {string.Join("\n  - ", configErrors)}");
 }
 
