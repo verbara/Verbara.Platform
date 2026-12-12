@@ -113,7 +113,13 @@ internal static class SetupEndpoints
             if (!hostStored && TenantIdRule.Overlaps(stored.TenantId, HostTenantId))
                 return Results.Conflict(new ErrorResponse(TenantIdRefusal.Unavailable(HostTenantId)));
             if (stored.TenantId == customerTenantIdNormalized)
+            {
+                // deleted-tenant-stays-deleted: a Deleted tenant is terminal, so setup does not adopt it as the
+                // customer (no host, user, key or tenant write).
+                if (stored.Status == TenantStatus.Deleted)
+                    return Results.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
                 continue;
+            }
             if (TenantIdRule.Overlaps(stored.TenantId, customerTenantIdNormalized))
                 return Results.Conflict(new ErrorResponse(TenantIdRefusal.Unavailable(customerTenantIdNormalized)));
         }

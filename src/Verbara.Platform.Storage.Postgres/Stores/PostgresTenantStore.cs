@@ -69,11 +69,14 @@ internal sealed class PostgresTenantStore : ITenantStore
             ? JsonSerializer.Serialize(tenant.Metadata, PostgresJson.Ctx.DictionaryStringString)
             : null;
 
+        // deleted-tenant-stays-deleted (design D3): the conflict branch keeps a stored Deleted status and writes every
+        // other column, so a rename of a deleted tenant still lands and a rename that read the tenant before a DELETE
+        // does not undo it (verbara-lab PLT-TLC-01, this exact text).
         await _dataSource.ExecuteAsync(
             "INSERT INTO tenants (tenant_id, name, status, type, parent_tenant_id, options, metadata, created_at, updated_at) " +
             "VALUES (@TenantId, @Name, @Status, @Type, @ParentTenantId, @Options::jsonb, @Metadata::jsonb, @CreatedAt, @UpdatedAt) " +
             "ON CONFLICT (tenant_id) DO UPDATE SET " +
-            "  name = EXCLUDED.name, status = EXCLUDED.status, options = EXCLUDED.options, " +
+            "  name = EXCLUDED.name, status = CASE WHEN tenants.status = @Deleted THEN tenants.status ELSE EXCLUDED.status END, options = EXCLUDED.options, " +
             "  metadata = EXCLUDED.metadata, updated_at = EXCLUDED.updated_at, " +
             "  type = EXCLUDED.type, parent_tenant_id = EXCLUDED.parent_tenant_id",
             p =>
@@ -87,6 +90,7 @@ internal sealed class PostgresTenantStore : ITenantStore
                 p.Add(new NpgsqlParameter("Metadata", (object?)metadataJson ?? DBNull.Value));
                 p.Add(new NpgsqlParameter("CreatedAt", tenant.CreatedAt.UtcDateTime));
                 p.Add(new NpgsqlParameter("UpdatedAt", tenant.UpdatedAt.UtcDateTime));
+                p.Add(new NpgsqlParameter("Deleted", (object)(int)TenantStatus.Deleted));
             },
             cancellationToken);
     }
@@ -108,13 +112,17 @@ internal sealed class PostgresTenantStore : ITenantStore
                 throw new InvalidOperationException("Cannot delete tenant with active children.");
         }
 
+        // deleted-tenant-stays-deleted (design D3): a Deleted row is terminal, so the write itself skips it — no
+        // writer, a future one or a stale read included, moves it out of Deleted. Measured on PostgreSQL 16 and 18 by
+        // verbara-lab PLT-TLC-01 (this exact text).
         await _dataSource.ExecuteAsync(
-            "UPDATE tenants SET status = @Status, updated_at = @UpdatedAt WHERE tenant_id = @TenantId",
+            "UPDATE tenants SET status = @Status, updated_at = @UpdatedAt WHERE tenant_id = @TenantId AND status <> @Deleted",
             p =>
             {
                 p.Add(new NpgsqlParameter("TenantId", tenantId));
                 p.Add(new NpgsqlParameter("Status", (object)(int)status));
                 p.Add(new NpgsqlParameter("UpdatedAt", DateTime.UtcNow));
+                p.Add(new NpgsqlParameter("Deleted", (object)(int)TenantStatus.Deleted));
             },
             cancellationToken);
     }

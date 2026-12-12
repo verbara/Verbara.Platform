@@ -39,6 +39,8 @@ public sealed partial class TenantCreatePathGuardTests
     private static readonly string[] Copies =
     [
         "src/Verbara.Platform.Storage.Postgres/Stores/PostgresTenantStore.cs:return",
+        // deleted-tenant-stays-deleted (design D3): an upsert over a stored Deleted tenant keeps it Deleted in a copy.
+        "src/Verbara.Platform.Storage.InMemory/InMemoryTenantStore.cs:kept",
         "src/Verbara.Platform.Api/Endpoints/PartnerCustomerEndpoints.cs:updated",
         "src/Verbara.Platform.Api/Endpoints/ManagementTenantEndpoints.cs:updated",
         "src/Verbara.Platform.Api/Endpoints/TenantSettingsEndpoints.cs:updated",

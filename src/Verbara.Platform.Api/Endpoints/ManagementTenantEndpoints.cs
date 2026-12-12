@@ -30,9 +30,19 @@ internal static class ManagementTenantEndpoints
             .WithMetadata(new AlternativeResponseBodies(StatusCodes.Status409Conflict,
                 typeof(ErrorResponse), typeof(PlanAboveParentRefusal)));
         group.MapPut("/{id}", UpdateTenant)
-            .Produces<PlanAboveParentRefusal>(StatusCodes.Status409Conflict);
-        group.MapPost("/{id}/suspend", SuspendTenant);
-        group.MapPost("/{id}/activate", ActivateTenant);
+            // 400: also tenant-status-deleted-not-settable (deleted-tenant-stays-deleted, design D2).
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            // 409: a plan above the parent's (PlanAboveParentRefusal) or a deleted tenant moved to another status
+            // (ErrorResponse tenant-deleted). ApiExplorer keeps one type per status, so the document's oneOf comes
+            // from the marker below.
+            .Produces<PlanAboveParentRefusal>(StatusCodes.Status409Conflict)
+            .WithMetadata(new AlternativeResponseBodies(StatusCodes.Status409Conflict,
+                typeof(ErrorResponse), typeof(PlanAboveParentRefusal)));
+        // 409 tenant-deleted: a Deleted tenant is terminal (deleted-tenant-stays-deleted).
+        group.MapPost("/{id}/suspend", SuspendTenant)
+            .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
+        group.MapPost("/{id}/activate", ActivateTenant)
+            .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
         group.MapDelete("/{id}", DeleteTenant);
     }
 
@@ -200,7 +210,7 @@ internal static class ManagementTenantEndpoints
         return Results.Created($"/management/tenants/{tenant.TenantId}", MapToDto(tenant));
     }
 
-    private static async Task<Results<Ok<MgmtTenantDto>, NotFound, BadRequest<ErrorResponse>, Conflict<PlanAboveParentRefusal>>> UpdateTenant(
+    private static async Task<Results<Ok<MgmtTenantDto>, NotFound, BadRequest<ErrorResponse>, Conflict<PlanAboveParentRefusal>, Conflict<ErrorResponse>>> UpdateTenant(
         string id,
         HttpContext context,
         [FromBody] UpdateMgmtTenantRequest body,
@@ -211,6 +221,21 @@ internal static class ManagementTenantEndpoints
         var existing = await store.GetAsync(id, ct);
         if (existing is null)
             return TypedResults.NotFound();
+
+        // deleted-tenant-stays-deleted (design D2): decided on the parsed status, before the plan checks, so neither
+        // refusal leaves the other half written. Deleted is set only through DELETE; a Deleted tenant moves to no other
+        // status, but an edit that echoes Deleted (the console's edit dialog does) or sends no status still renames it.
+        var newStatus = existing.Status;
+        if (body.Status is not null
+            && Enum.TryParse<TenantStatus>(body.Status, ignoreCase: true, out var parsedStatus))
+        {
+            newStatus = parsedStatus;
+        }
+
+        if (existing.Status == TenantStatus.Deleted && newStatus != TenantStatus.Deleted)
+            return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
+        if (existing.Status != TenantStatus.Deleted && newStatus == TenantStatus.Deleted)
+            return TypedResults.BadRequest(new ErrorResponse(TenantLifecycleRefusals.DeletedNotSettable));
 
         // partner-channel-pilot-fixes (design D5): a metadata.Plan is held to the same rule as every other plan
         // write — an unknown name is a 400 and a plan above the parent's is a 409 plan-exceeds-parent, both before
@@ -231,13 +256,6 @@ internal static class ManagementTenantEndpoints
         }
 
         var before = new TenantAudit(TenantId: existing.TenantId, Name: existing.Name);
-
-        var newStatus = existing.Status;
-        if (body.Status is not null
-            && Enum.TryParse<TenantStatus>(body.Status, ignoreCase: true, out var parsedStatus))
-        {
-            newStatus = parsedStatus;
-        }
 
         var updated = new Tenant
         {
@@ -274,7 +292,7 @@ internal static class ManagementTenantEndpoints
         return TypedResults.Ok(MapToDto(updated));
     }
 
-    private static async Task<Results<Ok<StatusUpdateResponse>, NotFound, BadRequest<ErrorResponse>>> SuspendTenant(
+    private static async Task<Results<Ok<StatusUpdateResponse>, NotFound, BadRequest<ErrorResponse>, Conflict<ErrorResponse>>> SuspendTenant(
         string id,
         HttpContext context,
         [FromServices] ITenantStore store,
@@ -286,6 +304,8 @@ internal static class ManagementTenantEndpoints
         if (tenant is null) return TypedResults.NotFound();
         if (tenant.Type == TenantType.Platform)
             return TypedResults.BadRequest(new ErrorResponse("Cannot suspend the Platform tenant."));
+        if (tenant.Status == TenantStatus.Deleted)
+            return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
 
         await store.UpdateStatusAsync(id, TenantStatus.Suspended, ct);
         await lifecycle.SuspendedAsync(id, ct);
@@ -303,7 +323,7 @@ internal static class ManagementTenantEndpoints
         return TypedResults.Ok(new StatusUpdateResponse(id, "Suspended"));
     }
 
-    private static async Task<Results<Ok<StatusUpdateResponse>, NotFound>> ActivateTenant(
+    private static async Task<Results<Ok<StatusUpdateResponse>, NotFound, Conflict<ErrorResponse>>> ActivateTenant(
         string id,
         HttpContext context,
         [FromServices] ITenantStore store,
@@ -312,6 +332,9 @@ internal static class ManagementTenantEndpoints
     {
         var tenant = await store.GetAsync(id, ct);
         if (tenant is null) return TypedResults.NotFound();
+        // deleted-tenant-stays-deleted: Deleted is terminal; Suspended is the reversible state.
+        if (tenant.Status == TenantStatus.Deleted)
+            return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
 
         await store.UpdateStatusAsync(id, TenantStatus.Active, ct);
         await audit.RecordAsync(

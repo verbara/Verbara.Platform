@@ -2,9 +2,11 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using FluentAssertions;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Verbara.Platform.Api.Tests.PartnerChannel;
+using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 using Verbara.Sdk.Pro.MultiTenant;
 
@@ -422,7 +424,7 @@ public sealed class ManagementTenantEndpointTests : IClassFixture<PlatformAdminA
     [Fact]
     public async Task CreateTenant_ShouldReturn409AndRunNoLifecycleHandler_WhenTheTenantAlreadyExists()
     {
-        var recorder = new RecordingLifecycleHandler();
+        var recorder = new TenantLifecycleRecorder();
         using var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(
             s => s.AddSingleton<ITenantLifecycleHandler>(recorder)));
         using var client = PlatformAdminApiFactory.CreatePlatformAdminClient(factory);
@@ -437,6 +439,169 @@ public sealed class ManagementTenantEndpointTests : IClassFixture<PlatformAdminA
         recorder.Created.Should().BeEmpty("a refused create runs no lifecycle handler");
     }
 
+    // ─── A deleted tenant stays deleted (deleted-tenant-stays-deleted, tasks 2.2 and 2.3) ─────────────────────────
+
+    private (WebApplicationFactory<Program> Factory, HttpClient Client, TenantLifecycleRecorder Recorder) RecordingHost()
+    {
+        var recorder = new TenantLifecycleRecorder();
+        var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(
+            s => s.AddSingleton<ITenantLifecycleHandler>(recorder)));
+        return (factory, PlatformAdminApiFactory.CreatePlatformAdminClient(factory), recorder);
+    }
+
+    private static async Task SeedAsync(IServiceProvider services, string tenantId, TenantStatus status, string name = "Seeded")
+    {
+        using var scope = services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<ITenantStore>();
+        await store.UpsertAsync(Named(tenantId, name));
+        if (status != TenantStatus.Active)
+            await store.UpdateStatusAsync(tenantId, status);
+    }
+
+    private static async Task<int> AuditCountAsync(IServiceProvider services, string tenantId, string action)
+    {
+        using var scope = services.CreateScope();
+        var page = await scope.ServiceProvider.GetRequiredService<IAuditStore>().SearchAsync(
+            new TenantId(tenantId), new AuditQuery(Action: action, TargetId: tenantId, Page: 1, PageSize: 50),
+            CancellationToken.None);
+        return page.Items.Count;
+    }
+
+    private static async Task AssertCodeAsync(HttpResponseMessage response, HttpStatusCode status, string code)
+    {
+        var raw = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(status, raw);
+        var body = JsonNode.Parse(raw)!.AsObject();
+        body.Select(kv => kv.Key).Should().Equal(["error"], "the refusal body is the bare ErrorResponse");
+        body["error"]!.GetValue<string>().Should().Be(code);
+    }
+
+    [Theory]
+    [InlineData("activate", "tenant.activated")]
+    [InlineData("suspend", "tenant.suspended")]
+    public async Task StatusRoute_ShouldReturn409AndWriteNothing_WhenTheTenantIsDeleted(string route, string auditAction)
+    {
+        var (factory, client, recorder) = RecordingHost();
+        using (factory)
+        using (client)
+        {
+            var id = Unique("gone");
+            await SeedAsync(factory.Services, id, TenantStatus.Deleted);
+
+            var response = await client.PostAsync($"/api/management/tenants/{id}/{route}", null);
+
+            await AssertCodeAsync(response, HttpStatusCode.Conflict, "tenant-deleted");
+            (await PartnerChannelTestKit.GetTenantAsync(factory.Services, id))!.Status.Should().Be(TenantStatus.Deleted);
+            recorder.CallbacksFor(id).Should().Be(0, "a refused request runs no lifecycle handler");
+            (await AuditCountAsync(factory.Services, id, auditAction)).Should().Be(0, "a refused request writes no audit entry");
+        }
+    }
+
+    [Fact]
+    public async Task SuspendTenant_ShouldRecordOneSuspensionAndOneAuditEntry_WhenTheTenantIsActive()
+    {
+        // The control for the refusal above: the recorder and the audit search can each see the allowed request.
+        var (factory, client, recorder) = RecordingHost();
+        using (factory)
+        using (client)
+        {
+            var id = Unique("live");
+            await SeedAsync(factory.Services, id, TenantStatus.Active);
+
+            var response = await client.PostAsync($"/api/management/tenants/{id}/suspend", null);
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+            recorder.Suspended.Count(t => t == id).Should().Be(1);
+            (await AuditCountAsync(factory.Services, id, "tenant.suspended")).Should().Be(1);
+        }
+    }
+
+    [Theory]
+    [InlineData(TenantStatus.Suspended)]
+    [InlineData(TenantStatus.PendingDeletion)]
+    public async Task ActivateTenant_ShouldActivate_WhenTheTenantIsNotDeleted(TenantStatus status)
+    {
+        var id = Unique("paused");
+        await SeedCustomerAsync(id, status: status);
+
+        var response = await _client.PostAsync($"/api/management/tenants/{id}/activate", null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        (await PartnerChannelTestKit.GetTenantAsync(_factory.Services, id))!.Status.Should().Be(TenantStatus.Active);
+    }
+
+    [Theory]
+    [InlineData("Deleted")]
+    [InlineData("deleted")]
+    public async Task UpdateTenant_ShouldReturn400AndWriteNothing_WhenStatusIsDeleted(string status)
+    {
+        var id = Unique("live");
+        await SeedCustomerAsync(id, name: "Before");
+
+        var response = await _client.PutAsJsonAsync($"/api/management/tenants/{id}", new
+        {
+            name = "After",
+            status,
+            metadata = new Dictionary<string, string> { ["Plan"] = "Starter" },
+        });
+
+        await AssertCodeAsync(response, HttpStatusCode.BadRequest, "tenant-status-deleted-not-settable");
+        var stored = (await PartnerChannelTestKit.GetTenantAsync(_factory.Services, id))!;
+        stored.Status.Should().Be(TenantStatus.Active);
+        stored.Name.Should().Be("Before", "nothing of the refused request is written");
+        stored.GetPlan().Should().Be(TenantPlan.Pro, "the refused request writes no plan");
+        (await AuditCountAsync(_factory.Services, id, "tenant.updated")).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task UpdateTenant_ShouldReturn409AndWriteNothing_WhenADeletedTenantIsMovedToAnotherStatus()
+    {
+        var id = Unique("gone");
+        await SeedCustomerAsync(id, name: "Before", status: TenantStatus.Deleted);
+
+        var response = await _client.PutAsJsonAsync($"/api/management/tenants/{id}", new
+        {
+            name = "After",
+            status = "Active",
+            metadata = new Dictionary<string, string> { ["Plan"] = "Starter" },
+        });
+
+        await AssertCodeAsync(response, HttpStatusCode.Conflict, "tenant-deleted");
+        var stored = (await PartnerChannelTestKit.GetTenantAsync(_factory.Services, id))!;
+        stored.Status.Should().Be(TenantStatus.Deleted);
+        stored.Name.Should().Be("Before", "nothing of the refused request is written");
+        stored.GetPlan().Should().Be(TenantPlan.Pro, "the refused request writes no plan");
+        (await AuditCountAsync(_factory.Services, id, "tenant.updated")).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task UpdateTenant_ShouldRenameAndKeepDeleted_WhenADeletedTenantEchoesItsStatus()
+    {
+        var id = Unique("gone");
+        await SeedCustomerAsync(id, name: "Acme", status: TenantStatus.Deleted);
+
+        var response = await _client.PutAsJsonAsync($"/api/management/tenants/{id}", new { name = "Acme (closed)", status = "Deleted" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        var stored = (await PartnerChannelTestKit.GetTenantAsync(_factory.Services, id))!;
+        stored.Name.Should().Be("Acme (closed)");
+        stored.Status.Should().Be(TenantStatus.Deleted);
+    }
+
+    [Fact]
+    public async Task UpdateTenant_ShouldSuspendAndAudit_WhenStatusIsSuspended()
+    {
+        // The control for the two refusals above: the audit search finds the allowed edit's entry.
+        var id = Unique("live");
+        await SeedCustomerAsync(id);
+
+        var response = await _client.PutAsJsonAsync($"/api/management/tenants/{id}", new { status = "Suspended" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        (await PartnerChannelTestKit.GetTenantAsync(_factory.Services, id))!.Status.Should().Be(TenantStatus.Suspended);
+        (await AuditCountAsync(_factory.Services, id, "tenant.updated")).Should().Be(1);
+    }
+
     private static Tenant Named(string tenantId, string name) => new()
     {
         TenantId = tenantId,
@@ -448,19 +613,4 @@ public sealed class ManagementTenantEndpointTests : IClassFixture<PlatformAdminA
         CreatedAt = DateTimeOffset.UtcNow,
         UpdatedAt = DateTimeOffset.UtcNow,
     };
-
-    private sealed class RecordingLifecycleHandler : ITenantLifecycleHandler
-    {
-        public List<string> Created { get; } = [];
-
-        public ValueTask OnTenantCreatedAsync(Tenant tenant, CancellationToken cancellationToken = default)
-        {
-            lock (Created) Created.Add(tenant.TenantId);
-            return ValueTask.CompletedTask;
-        }
-
-        public ValueTask OnTenantSuspendedAsync(string tenantId, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
-
-        public ValueTask OnTenantDeletedAsync(string tenantId, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
-    }
 }

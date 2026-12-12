@@ -31,7 +31,9 @@ internal static class ManagementBillingEndpoints
         inv.MapPost("/generate", GenerateInvoice);
         inv.MapGet("/{id}", GetInvoice);
         inv.MapPost("/{id}/issue", IssueInvoice);
-        inv.MapPost("/{invoiceId}/pay", PayInvoice);
+        inv.MapPost("/{invoiceId}/pay", PayInvoice)
+            // 409 tenant-deleted: paying does not revive a Deleted tenant (deleted-tenant-stays-deleted).
+            .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
 
         // Dunning
         var dunning = app.MapGroup("/management/tenants/{id}")
@@ -566,7 +568,7 @@ internal static class ManagementBillingEndpoints
             record.IsActive));
     }
 
-    private static async Task<Results<Ok<MessageResponse>, BadRequest<ErrorResponse>, NotFound>> PayInvoice(
+    private static async Task<Results<Ok<MessageResponse>, BadRequest<ErrorResponse>, NotFound, Conflict<ErrorResponse>>> PayInvoice(
         string invoiceId,
         HttpContext context,
         [FromQuery] string tenantId,
@@ -626,6 +628,11 @@ internal static class ManagementBillingEndpoints
         var paymentStatusBefore = invoice.PaymentStatus;
         var invoiceStatusBefore = invoice.Status;
         var tenantStatusBefore = (await tenantStore.GetAsync(dunningRecord.TenantId, ct))?.Status;
+
+        // deleted-tenant-stays-deleted: a Deleted tenant is terminal, so its invoice is not marked paid, its record
+        // stays open and nothing is audited — all before the first write.
+        if (tenantStatusBefore == TenantStatus.Deleted)
+            return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
 
         invoice.Status = InvoiceStatus.Paid;
         invoice.PaymentStatus = PaymentStatus.Current;

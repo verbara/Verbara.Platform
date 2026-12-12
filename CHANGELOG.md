@@ -9,6 +9,25 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed — BREAKING
+
+- **A deleted tenant stays deleted.** `Deleted` is terminal (Platform/ADR-0051, addendum 2026-12-12); `Suspended`
+  stays the reversible state. Every path that wrote a tenant's status used to write it whatever the current one, so a
+  deleted tenant came back to life through an ordinary call. Now `POST /api/v1/management/tenants/{id}/activate`,
+  `POST /api/v1/management/tenants/{id}/suspend`, `POST /api/v1/partner/customers/{customerId}/activate`,
+  `POST /api/v1/partner/customers/{customerId}/suspend` and `POST /api/v1/management/invoices/{invoiceId}/pay` answer
+  **409** `{"error":"tenant-deleted"}` for a deleted tenant and write nothing (no status, invoice or dunning change, no
+  lifecycle handler, no audit entry); every refusal those routes answered before keeps its place, and another
+  Partner's customer is still a 404. `PUT /api/v1/management/tenants/{id}` answers **409** `tenant-deleted` when it
+  would move a deleted tenant to another status and **400** `{"error":"tenant-status-deleted-not-settable"}` when it
+  would set `Deleted`: a tenant is deleted only through `DELETE /api/v1/management/tenants/{id}`, and an edit that
+  echoes `Deleted` still renames a deleted tenant. `POST /api/v1/setup` answers **409** `tenant-deleted` when the
+  customer id it is given is a deleted tenant, before its first write. The dunning sweep leaves a deleted tenant
+  alone: no record, no stage change, no status write, no suspension handler. Both tenant stores keep a stored
+  `Deleted` status in the write itself, so no other writer, and no rename that read the tenant before a delete,
+  moves it out (measured on PostgreSQL 16 and 18 as verbara-lab `PLT-TLC-01`). A client that reactivated a deleted
+  tenant, or set `Deleted` through `PUT`, now gets 409 or 400; the console offers neither. (#805)
+
 ### Fixed
 
 - **The Api, Realtime, Mail and Renderer images run their host under tini.** The four images used to run their host

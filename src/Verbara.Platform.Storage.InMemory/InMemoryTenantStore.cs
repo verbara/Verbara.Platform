@@ -46,13 +46,36 @@ public sealed class InMemoryTenantStore : ITenantStore
             }
         }
 
+        // deleted-tenant-stays-deleted (design D3): a stored Deleted tenant stays Deleted; every other field is written.
+        // A copy, so the caller's instance is not changed.
+        if (tenant.Status != TenantStatus.Deleted
+            && _tenants.TryGetValue(tenant.TenantId, out var stored)
+            && stored.Status == TenantStatus.Deleted)
+        {
+            var kept = new Tenant
+            {
+                TenantId = tenant.TenantId,
+                Name = tenant.Name,
+                Status = TenantStatus.Deleted,
+                Type = tenant.Type,
+                ParentTenantId = tenant.ParentTenantId,
+                Options = tenant.Options,
+                Metadata = tenant.Metadata,
+                CreatedAt = tenant.CreatedAt,
+                UpdatedAt = tenant.UpdatedAt,
+            };
+            _tenants[tenant.TenantId] = kept;
+            return default;
+        }
+
         _tenants[tenant.TenantId] = tenant;
         return default;
     }
 
     public ValueTask UpdateStatusAsync(string tenantId, TenantStatus status, CancellationToken cancellationToken = default)
     {
-        if (_tenants.TryGetValue(tenantId, out var existing))
+        // deleted-tenant-stays-deleted (design D3): a Deleted tenant is terminal; the write skips it.
+        if (_tenants.TryGetValue(tenantId, out var existing) && existing.Status != TenantStatus.Deleted)
         {
             // Block deletion if active children exist
             if (status == TenantStatus.Deleted)
