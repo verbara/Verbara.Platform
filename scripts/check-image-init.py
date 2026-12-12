@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Image init guard: the Api and Realtime images start their host under tini, never as PID 1.
+"""Image init guard: the Api, Realtime, Mail and Renderer images start their host under tini, never as PID 1.
 
 Usage:
   check-image-init.py [--root DIR]
@@ -9,9 +9,11 @@ kernel ignores a default-action signal sent to a namespace's init, abort() falls
 container exits 139, read as a segmentation fault, with a general-protection-fault line in the host's kernel log.
 Orphans the host leaves are never reaped either. Under tini the host is an ordinary child: the same crash exits 134,
 tini forwards the stop signal and passes the host's exit code through. Measured on v2.45.0 and on the branch that
-added tini (change api-and-realtime-run-under-tini). Offline and deterministic (run by CI); standard library only.
+added tini, for all four images (change api-and-realtime-run-under-tini). Offline and deterministic (run by CI);
+standard library only.
 
-Rules, for each image (`Dockerfile` for the Api, `src/Verbara.Platform.Realtime/Dockerfile.realtime`):
+Rules, for each image (`Dockerfile` for the Api, `src/Verbara.Platform.Realtime/Dockerfile.realtime`,
+`src/Verbara.Platform.Mail/Dockerfile.mail`, `src/Verbara.Platform.Renderer/Dockerfile.renderer`):
   1. The final stage (everything after the last `FROM`) has an `ENTRYPOINT` in exec (JSON) form; the last one is
      `["/usr/bin/tini", "--", <the host's command>...]`, with at least one argument after `--`. A failure names the
      file and the ENTRYPOINT it found.
@@ -32,10 +34,12 @@ import sys
 
 _ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
 
-# The images whose host must run under tini. Mail and Renderer are not on this list yet (a follow-up of the change).
+# The images whose host must run under tini: every image release.yml publishes from this repository.
 IMAGES = (
     "Dockerfile",
     os.path.join("src", "Verbara.Platform.Realtime", "Dockerfile.realtime"),
+    os.path.join("src", "Verbara.Platform.Mail", "Dockerfile.mail"),
+    os.path.join("src", "Verbara.Platform.Renderer", "Dockerfile.renderer"),
 )
 TINI = "/usr/bin/tini"
 
