@@ -32,10 +32,13 @@ internal static class PartnerCustomerEndpoints
             .RequireAuthorization("partner:customer:view");
         group.MapPut("/customers/{customerId}", UpdateCustomer)
             .RequireAuthorization("partner:customer:manage");
+        // 409 tenant-deleted: a Deleted customer is terminal (deleted-tenant-stays-deleted).
         group.MapPost("/customers/{customerId}/suspend", SuspendCustomer)
-            .RequireAuthorization("partner:customer:manage");
+            .RequireAuthorization("partner:customer:manage")
+            .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
         group.MapPost("/customers/{customerId}/activate", ActivateCustomer)
-            .RequireAuthorization("partner:customer:manage");
+            .RequireAuthorization("partner:customer:manage")
+            .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
         group.MapGet("/customers/{customerId}/settings", GetCustomerSettings)
             .RequireAuthorization("partner:customer:manage");
         group.MapPut("/customers/{customerId}/settings", UpdateCustomerSettings)
@@ -243,7 +246,7 @@ internal static class PartnerCustomerEndpoints
 
     // ── Suspend ──────────────────────────────────────────────────────────────
 
-    private static async Task<Results<Ok<StatusUpdateResponse>, ForbidHttpResult, ValidationProblem, NotFound>> SuspendCustomer(
+    private static async Task<Results<Ok<StatusUpdateResponse>, ForbidHttpResult, ValidationProblem, NotFound, Conflict<ErrorResponse>>> SuspendCustomer(
         string customerId,
         HttpContext context,
         [FromBody] SuspendCustomerRequest body,
@@ -265,6 +268,9 @@ internal static class PartnerCustomerEndpoints
         var customer = await tenantStore.GetAsync(customerId, ct);
         if (customer is null || customer.ParentTenantId != callerTenantId)
             return TypedResults.NotFound();
+        // deleted-tenant-stays-deleted: after the hierarchy check, so another Partner's customer stays a 404.
+        if (customer.Status == TenantStatus.Deleted)
+            return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
 
         await tenantStore.UpdateStatusAsync(customerId, TenantStatus.Suspended, ct);
         tierCache.Remove(customerId);
@@ -290,7 +296,7 @@ internal static class PartnerCustomerEndpoints
 
     // ── Activate ─────────────────────────────────────────────────────────────
 
-    private static async Task<Results<Ok<StatusUpdateResponse>, ForbidHttpResult, NotFound>> ActivateCustomer(
+    private static async Task<Results<Ok<StatusUpdateResponse>, ForbidHttpResult, NotFound, Conflict<ErrorResponse>>> ActivateCustomer(
         string customerId,
         HttpContext context,
         [FromServices] ITenantStore tenantStore,
@@ -307,6 +313,9 @@ internal static class PartnerCustomerEndpoints
         var customer = await tenantStore.GetAsync(customerId, ct);
         if (customer is null || customer.ParentTenantId != callerTenantId)
             return TypedResults.NotFound();
+        // deleted-tenant-stays-deleted: after the hierarchy check, so another Partner's customer stays a 404.
+        if (customer.Status == TenantStatus.Deleted)
+            return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
 
         await tenantStore.UpdateStatusAsync(customerId, TenantStatus.Active, ct);
         tierCache.Remove(customerId);
