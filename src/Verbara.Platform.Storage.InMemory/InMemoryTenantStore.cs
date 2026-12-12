@@ -52,7 +52,7 @@ public sealed class InMemoryTenantStore : ITenantStore
             && _tenants.TryGetValue(tenant.TenantId, out var stored)
             && stored.Status == TenantStatus.Deleted)
         {
-            tenant = new Tenant
+            var kept = new Tenant
             {
                 TenantId = tenant.TenantId,
                 Name = tenant.Name,
@@ -64,6 +64,8 @@ public sealed class InMemoryTenantStore : ITenantStore
                 CreatedAt = tenant.CreatedAt,
                 UpdatedAt = tenant.UpdatedAt,
             };
+            _tenants[tenant.TenantId] = kept;
+            return default;
         }
 
         _tenants[tenant.TenantId] = tenant;
