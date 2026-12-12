@@ -436,4 +436,29 @@ public sealed class SetupEndpointTests : IClassFixture<PlatformApiFactory>
         (await factory.Services.GetRequiredService<IUserStore>().ListAsync(new TenantId("platform"), new PagedQuery(1, 1), default))
             .Items.Should().ContainSingle("the platform administrator exists");
     }
+
+    // ─── deleted-tenant-stays-deleted (task 2.7, audit round 2 P2): setup does not adopt a deleted tenant ─────
+
+    [Fact]
+    public async Task Setup_ShouldReturn409AndWriteNothing_WhenTheCustomerIdIsADeletedTenant()
+    {
+        using var factory = new PlatformApiFactory();
+        _ = factory.Server;
+        var store = factory.Services.GetRequiredService<ITenantStore>();
+        await SeedOrphanAsync(factory.Services, "acme");
+        await store.UpdateStatusAsync("acme", TenantStatus.Deleted, default);
+        var client = factory.CreateClient();
+
+        var response = await client.PostAsJsonAsync("/api/setup", BodyWithCustomer("acme"));
+
+        var raw = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict, raw);
+        raw.Should().Be("{\"error\":\"tenant-deleted\"}");
+        var stored = (await store.GetAsync("acme", default))!;
+        stored.Status.Should().Be(TenantStatus.Deleted);
+        stored.Name.Should().Be("acme", "the refused setup does not rename the deleted tenant");
+        stored.ParentTenantId.Should().BeNull("nothing is adopted before the refusal");
+        (await store.GetAsync("platform", default)).Should().BeNull("a refused setup writes no host tenant");
+        await AssertNoUserAndNoKeyAsync(factory.Services, "platform", "acme");
+    }
 }

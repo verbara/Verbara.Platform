@@ -5,6 +5,7 @@ using Verbara.Platform.Billing;
 using Verbara.Platform.Core;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Verbara.Sdk.Pro.MultiTenant;
 using Xunit;
 
 namespace Verbara.Platform.Api.Tests;
@@ -234,6 +235,63 @@ public sealed class ManagementBillingAuditTests : IClassFixture<PlatformAdminApi
         response.StatusCode.Should().Be(
             HttpStatusCode.BadRequest,
             because: "BILL-002: malformed invoiceId must fail fast before reaching the store layer");
+    }
+
+    // ─── deleted-tenant-stays-deleted (task 2.5): paying does not revive a deleted tenant ─────
+
+    [Fact]
+    public async Task PayInvoice_ShouldReturn409AndChangeNothing_WhenTheTenantIsDeleted()
+    {
+        const string tenant = "billing-pay-deleted-tenant";
+        var invoiceId = await SeedInvoiceWithDunningAsync(tenant);
+        await SetTenantStatusAsync(tenant, TenantStatus.Deleted);
+
+        var response = await _client.PostAsync(
+            $"/api/management/invoices/{invoiceId}/pay?tenantId={tenant}", content: null);
+
+        var raw = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict, raw);
+        raw.Should().Be("{\"error\":\"tenant-deleted\"}");
+        using var scope = _factory.Services.CreateScope();
+        var invoice = await scope.ServiceProvider.GetRequiredService<IInvoiceStore>().GetByIdAsync(
+            new TenantId(tenant), EntityId.From(invoiceId), CancellationToken.None);
+        invoice!.Status.Should().NotBe(InvoiceStatus.Paid);
+        invoice.PaidAt.Should().BeNull();
+        (await scope.ServiceProvider.GetRequiredService<IDunningStore>().GetByInvoiceAsync(invoiceId, CancellationToken.None))!
+            .IsActive.Should().BeTrue("the dunning record stays open");
+        (await scope.ServiceProvider.GetRequiredService<ITenantStore>().GetAsync(tenant))!.Status.Should().Be(TenantStatus.Deleted);
+        (await AuditCountAsync(tenant, BillingAuditEventTypes.InvoicePaid)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PayInvoice_ShouldActivateAndAuditOnce_WhenTheTenantIsSuspended()
+    {
+        // The control for the refusal above: the same search finds the allowed payment's entry.
+        const string tenant = "billing-pay-suspended-tenant";
+        var invoiceId = await SeedInvoiceWithDunningAsync(tenant);
+        await SetTenantStatusAsync(tenant, TenantStatus.Suspended);
+
+        var response = await _client.PostAsync(
+            $"/api/management/invoices/{invoiceId}/pay?tenantId={tenant}", content: null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        using var scope = _factory.Services.CreateScope();
+        (await scope.ServiceProvider.GetRequiredService<ITenantStore>().GetAsync(tenant))!.Status.Should().Be(TenantStatus.Active);
+        (await AuditCountAsync(tenant, BillingAuditEventTypes.InvoicePaid)).Should().Be(1);
+    }
+
+    private async Task SetTenantStatusAsync(string tenant, TenantStatus status)
+    {
+        using var scope = _factory.Services.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<ITenantStore>().UpdateStatusAsync(tenant, status);
+    }
+
+    private async Task<int> AuditCountAsync(string tenant, string action)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var hits = await scope.ServiceProvider.GetRequiredService<IAuditStore>().SearchAsync(
+            new TenantId(tenant), new AuditQuery(Action: action, Page: 1, PageSize: 50), CancellationToken.None);
+        return hits.Items.Count;
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────────

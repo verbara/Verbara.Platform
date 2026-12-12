@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Verbara.Platform.Api.Tests.PartnerChannel;
+using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 using Verbara.Sdk.Pro.MultiTenant;
 
@@ -359,5 +362,121 @@ public sealed class PartnerCustomerEndpointsTests : IClassFixture<PartnerApiFact
 
         response.StatusCode.Should().Be(HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
         (await PartnerChannelTestKit.GetTenantAsync(_factory.Services, requested)).Should().NotBeNull();
+    }
+
+    // ─── A deleted tenant stays deleted (deleted-tenant-stays-deleted, task 2.4) ──────────────────────────────────
+
+    private (WebApplicationFactory<Program> Factory, HttpClient Client, TenantLifecycleRecorder Recorder) RecordingHost()
+    {
+        var recorder = new TenantLifecycleRecorder();
+        var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(
+            s => s.AddSingleton<ITenantLifecycleHandler>(recorder)));
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("Authorization", $"Bearer {PartnerApiFactory.TestPartnerApiKey}");
+        client.DefaultRequestHeaders.Add("X-Tenant-Id", PartnerApiFactory.PartnerTenantId);
+        return (factory, client, recorder);
+    }
+
+    // The Partner routes write their audit under the caller Partner's tenant id, with the customer as the target.
+    private static async Task<int> PartnerAuditCountAsync(IServiceProvider services, string customerId, string action)
+    {
+        using var scope = services.CreateScope();
+        var page = await scope.ServiceProvider.GetRequiredService<IAuditStore>().SearchAsync(
+            new TenantId(PartnerApiFactory.PartnerTenantId),
+            new AuditQuery(Action: action, TargetId: customerId, Page: 1, PageSize: 50), CancellationToken.None);
+        return page.Items.Count;
+    }
+
+    private static async Task<HttpResponseMessage> PostStatusAsync(HttpClient client, string customerId, string route) =>
+        route == "suspend"
+            ? await client.PostAsJsonAsync($"/api/v1/partner/customers/{customerId}/suspend", new { reason = "closing the account" })
+            : await client.PostAsync($"/api/v1/partner/customers/{customerId}/activate", null);
+
+    [Theory]
+    [InlineData("suspend", "partner.customer.suspended")]
+    [InlineData("activate", "partner.customer.activated")]
+    public async Task PartnerStatusRoute_ShouldReturn409AndWriteNothing_WhenTheCustomerIsDeleted(string route, string auditAction)
+    {
+        var (factory, client, recorder) = RecordingHost();
+        using (factory)
+        using (client)
+        {
+            var id = Unique("gone");
+            await SeedTenantWithStatusAsync(factory.Services, id, PartnerApiFactory.PartnerTenantId, TenantStatus.Deleted);
+
+            var response = await PostStatusAsync(client, id, route);
+
+            var raw = await response.Content.ReadAsStringAsync();
+            response.StatusCode.Should().Be(HttpStatusCode.Conflict, raw);
+            var body = JsonNode.Parse(raw)!.AsObject();
+            body.Select(kv => kv.Key).Should().Equal(["error"]);
+            body["error"]!.GetValue<string>().Should().Be("tenant-deleted");
+            (await PartnerChannelTestKit.GetTenantAsync(factory.Services, id))!.Status.Should().Be(TenantStatus.Deleted);
+            recorder.CallbacksFor(id).Should().Be(0, "a refused request runs no lifecycle handler");
+            (await PartnerAuditCountAsync(factory.Services, id, auditAction)).Should().Be(0, "a refused request writes no audit entry");
+        }
+    }
+
+    [Fact]
+    public async Task SuspendCustomer_ShouldRecordOneSuspensionAndOneAuditEntry_WhenTheCustomerIsActive()
+    {
+        // The control for the refusal above: the recorder and the audit search each see an allowed suspend.
+        var (factory, client, recorder) = RecordingHost();
+        using (factory)
+        using (client)
+        {
+            var id = Unique("live");
+            await SeedTenantWithStatusAsync(factory.Services, id, PartnerApiFactory.PartnerTenantId, TenantStatus.Active);
+
+            var response = await PostStatusAsync(client, id, "suspend");
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+            recorder.Suspended.Count(t => t == id).Should().Be(1);
+            (await PartnerAuditCountAsync(factory.Services, id, "partner.customer.suspended")).Should().Be(1);
+        }
+    }
+
+    [Fact]
+    public async Task ActivateCustomer_ShouldRecordOneAuditEntry_WhenTheCustomerIsSuspended()
+    {
+        var (factory, client, _) = RecordingHost();
+        using (factory)
+        using (client)
+        {
+            var id = Unique("paused");
+            await SeedTenantWithStatusAsync(factory.Services, id, PartnerApiFactory.PartnerTenantId, TenantStatus.Suspended);
+
+            var response = await PostStatusAsync(client, id, "activate");
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+            (await PartnerChannelTestKit.GetTenantAsync(factory.Services, id))!.Status.Should().Be(TenantStatus.Active);
+            (await PartnerAuditCountAsync(factory.Services, id, "partner.customer.activated")).Should().Be(1);
+        }
+    }
+
+    [Fact]
+    public async Task ActivateCustomer_ShouldReturn404_WhenAnotherPartnersCustomerIsDeleted()
+    {
+        var otherPartner = Unique("other");
+        await PartnerChannelTestKit.SeedTenantAsync(_factory.Services, otherPartner, TenantType.Partner,
+            PartnerApiFactory.HostTenantId, TenantPlan.Pro);
+        var id = Unique("gone");
+        await SeedTenantWithStatusAsync(_factory.Services, id, otherPartner, TenantStatus.Deleted);
+
+        var response = await _client.PostAsync($"/api/v1/partner/customers/{id}/activate", null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound, "no existence oracle across Partners");
+        (await PartnerChannelTestKit.GetTenantAsync(_factory.Services, id))!.Status.Should().Be(TenantStatus.Deleted);
+    }
+
+    [Fact]
+    public async Task SuspendCustomer_ShouldReturn400_WhenTheReasonIsEmptyOnADeletedCustomer()
+    {
+        var id = Unique("gone");
+        await SeedTenantWithStatusAsync(_factory.Services, id, PartnerApiFactory.PartnerTenantId, TenantStatus.Deleted);
+
+        var response = await _client.PostAsJsonAsync($"/api/v1/partner/customers/{id}/suspend", new { reason = "" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, "an earlier refusal keeps its place");
     }
 }
