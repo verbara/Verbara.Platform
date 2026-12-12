@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 
 namespace Verbara.Platform.Mail.Services;
@@ -13,7 +14,8 @@ namespace Verbara.Platform.Mail.Services;
 /// to the switch; <c>RequireEither</c> keys, which fall back to a setting already required, are not listed there.
 /// </para>
 /// </summary>
-internal sealed class CsatReplyMailboxSettingsValidator(IOptions<CsatCaptureForwardOptions> capture)
+internal sealed class CsatReplyMailboxSettingsValidator(
+    IOptions<CsatCaptureForwardOptions> capture, IConfiguration configuration)
     : IValidateOptions<ImapPollerOptions>
 {
     /// <summary>The setting that turns the reply mailbox on; the requirements below apply only while it is true.</summary>
@@ -43,6 +45,10 @@ internal sealed class CsatReplyMailboxSettingsValidator(IOptions<CsatCaptureForw
 
         // Falls back to Services:ServiceKey (ServiceCollectionExtensions), the key the Api checks on this call.
         RequireEither(failures, "CsatCapture:ServiceKey", "Services:ServiceKey", forward.ServiceKey);
+
+        // The poller keeps each mailbox's read position in Postgres (PostgresImapPollPositionStore): without a
+        // connection string Program.cs registers no data source, and the host would fail composing the store.
+        Require(failures, "ConnectionStrings:Postgres", configuration.GetConnectionString("Postgres"));
 
         // At least one mailbox: with none, the poller would run and read nothing.
         var count = Math.Max(options.Mailboxes.Count, 1);
