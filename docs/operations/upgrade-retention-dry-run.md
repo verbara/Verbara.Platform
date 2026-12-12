@@ -74,4 +74,18 @@ replica. To go back to counting, set `true` (or remove the key) and restart.
 per-process flag that `GET .../config` reported. A script that calls it now gets `405 Method Not Allowed`: remove it.
 The console's DryRun checkbox called it too and answers 405 until the console release that removes the checkbox.
 `POST /api/v1/management/retention/run-now?dryRun=false` is unchanged and still deletes for real at once, whatever the
-configured mode; it is audited at warning severity.
+configured mode; it is audited at warning severity (section 6).
+
+## 6. A manual run with `dryRun=false` is an explicit order
+
+`POST /api/v1/management/retention/run-now?dryRun=false` deletes at once the rows past each registered target's
+window — the targets and windows of section 3: `call_analysis_queue_ended` 30 days (the default of
+`CallAnalyticsOptions.QueueEndedRetention`), `call_attempts` 60 days, `session_events` and `dialer_contacts` 90 days,
+`completed_sessions` and `agent_assist_sessions` 180 days, `call_analysis_results` and `analytics_interval_snapshots`
+365 days (the dialer targets only with the dialer configured). Pro's `live_queue_snapshots` target (24 hours) is not
+registered by this host, so a manual run does not touch that table either. It deletes **even while `Retention:DryRun` is `true`**: the manual run states its own mode and does not read
+the configured one. Without `dryRun=false` (no parameter, or `dryRun=true`) it only counts. `?target=<name>` limits the
+run to the target of that name and reports every other one as `skipped`; a name that matches no registered target
+deletes nothing. The caller needs `system:retention:manage`. The console's purge button is disabled while the host runs
+in dry-run mode; the API does not refuse, so a script or a `curl` with `dryRun=false` purges in either mode. Take a
+backup first, as in section 3.
