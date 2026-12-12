@@ -96,6 +96,22 @@ class CheckImageInitTests(unittest.TestCase):
         code, out = self._run()
         self.assertEqual(code, 1, out)
 
+    def test_main_ShouldFail_WhenTheInitIsNotUsrBinTini(self):
+        # Three arguments and the separator in place: only the argv[0] clause can catch this.
+        self._both(api=_API_OK.replace('["/usr/bin/tini", "--", "./Verbara.Platform.Api"]',
+                                       '["/sbin/tini", "--", "./Verbara.Platform.Api"]'))
+        code, out = self._run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("does not start the host under tini", out)
+
+    def test_main_ShouldFail_WhenTheSecondArgumentIsNotTheSeparator(self):
+        # Three arguments and tini first: only the argv[1] clause can catch this.
+        self._both(api=_API_OK.replace('["/usr/bin/tini", "--", "./Verbara.Platform.Api"]',
+                                       '["/usr/bin/tini", "-s", "./Verbara.Platform.Api"]'))
+        code, out = self._run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("does not start the host under tini", out)
+
     def test_main_ShouldFail_WhenTiniIsOnlyInTheBuildStage(self):
         api = _API_OK.replace("curl tini", "curl").replace("clang zlib1g-dev", "clang zlib1g-dev tini")
         self._both(api=api)
