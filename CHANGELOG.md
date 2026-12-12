@@ -9,6 +9,20 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Api, Realtime, Mail and Renderer images run their host under tini.** The four images used to run their host
+  as PID 1 of the container. A host that crashed through `abort()` then exited 139, read as a segmentation fault, with
+  a kernel protection-fault line, because the kernel ignores the default action of a signal sent to a container's
+  init: a Realtime start without `ConnectionStrings:Cluster` or `:Postgres` in Production did exactly that, and so did
+  a Mail start with `Imap:Enabled` and its reply settings missing, or a Renderer that could not bind its port. Orphaned
+  child processes were never reaped either. The images now install the base image's `tini` package (Ubuntu 24.04,
+  0.19.0) and start the host as `/usr/bin/tini -- <host>`: the same crash exits 134 and leaves no kernel line, orphans
+  are reaped, and tini forwards the stop signal and exits with the host's own code, so a graceful stop still exits 0
+  and a refused Api start still exits 1. A setup that overrides an image's entrypoint keeps its own; Docker's `--init`
+  and Compose's `init: true` are no longer needed for these images. A new Invariant Gates step, `check-image-init.py`,
+  fails when any of the four images' entrypoint stops starting the host under tini.
+
 ## [2.45.0] - 2026-12-11
 
 Service routes answer only on the Api's internal port 5001 (#785). Tenant administrators view and export their own
