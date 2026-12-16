@@ -206,7 +206,7 @@ public sealed class AgentRosterEndpointTests : IClassFixture<AgentRosterApiFacto
     public async Task ListRosterAgents_ShouldHoldExactlyTheSevenMembers_WhenTheAgentCarriesAdminData()
     {
         var agent = _factory.SeedAgent("Target");
-        agent.Extension = "7001";
+        agent.Extension = "extension-marker";
         agent.SipPassword = "sip-password-marker";
         agent.PendingState = AgentState.Break;
         agent.PendingReason = "pending-reason-marker";
@@ -224,7 +224,7 @@ public sealed class AgentRosterEndpointTests : IClassFixture<AgentRosterApiFacto
             "items", "totalCount", "page", "pageSize", "totalPages", "hasNextPage", "hasPreviousPage");
         ItemOf(body, agent.AgentId.Value).Select(member => member.Key).Should().BeEquivalentTo(Members);
         raw.Should().NotContain(agent.UserId.Value)
-            .And.NotContain("7001")
+            .And.NotContain(agent.Extension)
             .And.NotContain("sip-password-marker")
             .And.NotContain("pending-reason-marker")
             .And.NotContain("skill-marker");

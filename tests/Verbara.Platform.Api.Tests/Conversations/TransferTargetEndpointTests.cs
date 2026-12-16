@@ -567,7 +567,7 @@ public sealed class TransferTargetEndpointTests : IClassFixture<TransferTargetAp
     public async Task ListTransferTargetAgents_ShouldHoldExactlyTheFixturesKeys_WhenTheAgentCarriesAdminData()
     {
         var agent = _factory.SeedAgent("Target");
-        agent.Extension = "7001";
+        agent.Extension = "extension-marker";
         agent.PendingState = AgentState.Break;
         agent.PendingReason = "pending-reason-marker";
         agent.Skills = ["skill-marker"];
@@ -583,7 +583,7 @@ public sealed class TransferTargetEndpointTests : IClassFixture<TransferTargetAp
         body["items"]![0]!.AsObject().Select(member => member.Key).Should()
             .Equal(fixture["items"]![0]!.AsObject().Select(member => member.Key));
         raw.Should().NotContain(agent.UserId.Value)
-            .And.NotContain("7001")
+            .And.NotContain(agent.Extension)
             .And.NotContain("pending-reason-marker")
             .And.NotContain("skill-marker");
     }
