@@ -28,6 +28,21 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   moves it out (measured on PostgreSQL 16 and 18 as verbara-lab `PLT-TLC-01`). A client that reactivated a deleted
   tenant, or set `Deleted` through `PUT`, now gets 409 or 400; the console offers neither. (#805)
 
+### Changed
+
+- **Verbara.Sdk.Pro `2.35.0-pro` → `2.36.0-pro`**, the 21 `Verbara.Sdk.Pro.*` pins, and `Npgsql` `10.0.3` → `10.0.4`,
+  the floor that Pro release packs. The Sdk pins stay at `2.11.0`. What reaches Platform:
+  - Api replicas that start together on a pending Pro migration apply it once. Before, all but one could fail their
+    first start with `23505`.
+  - The Api's first start on this version applies one additive Agent Assist migration (`V003`: the table
+    `agent_assist_session_parts`, and nullable `part_id` and `agent_id` on `suggestion_log` and `compliance_alerts`).
+    Nothing is rewritten. Platform writes no parts yet; the Agent Assist erases and purge now also reach parts.
+  - The Agent Assist purge also reaches suggestions and alerts without a session row, and deletes with a session only
+    the rows of its tenant.
+  - A call that arrives while its cluster node is being removed no longer stays held until a restart.
+  - Call Analytics and the Postgres cluster transport run on the data source they are given.
+  - A retention batch size below 1 now fails at start. Platform keeps the default of 10 000.
+
 ### Fixed
 
 - **The Api, Realtime, Mail and Renderer images run their host under tini.** The four images used to run their host
