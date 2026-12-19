@@ -41,7 +41,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     the rows of its tenant.
   - A call that arrives while its cluster node is being removed no longer stays held until a restart.
   - Call Analytics and the Postgres cluster transport run on the data source they are given.
-  - A retention batch size below 1 now fails at start. Platform keeps the default of 10 000.
+  - A retention batch size below 1 now fails at start. Platform keeps the default of 10 000. (#818)
 
 ### Fixed
 
