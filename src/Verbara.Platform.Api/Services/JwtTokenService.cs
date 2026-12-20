@@ -530,21 +530,14 @@ internal sealed partial class JwtTokenService
         if (File.Exists(keyPath))
             return LoadExistingKey(keyPath, protector);
 
-        var rsa = RSA.Create(2048);
-        try
+        using (var candidate = RSA.Create(2048))
         {
-            var xmlString = rsa.ToXmlString(includePrivateParameters: true);
-            if (PublishKeyFile(keyPath, protector.Protect(Encoding.UTF8.GetBytes(xmlString)), overwrite: false))
-                return rsa;
-        }
-        catch
-        {
-            rsa.Dispose();
-            throw;
+            var xmlString = candidate.ToXmlString(includePrivateParameters: true);
+            PublishKeyFile(keyPath, protector.Protect(Encoding.UTF8.GetBytes(xmlString)), overwrite: false);
         }
 
-        // Another process published first (possible only without the lock): sign with its key, not ours.
-        rsa.Dispose();
+        // Sign with the key on disk: ours, or the one another process published first (possible only without the
+        // lock, when PublishKeyFile returns false).
         return LoadExistingKey(keyPath, protector);
     }
 

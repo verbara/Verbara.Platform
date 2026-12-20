@@ -32,7 +32,7 @@ public sealed class JwtTokenServiceKeyFileTests : IDisposable
     }
 
     [Fact]
-    public void Constructor_ShouldAgreeOnOneKeyAndNeverFail_WhenHostsStartConcurrentlyOnAnEmptyDirectory()
+    public async Task Constructor_ShouldAgreeOnOneKeyAndNeverFail_WhenHostsStartConcurrentlyOnAnEmptyDirectory()
     {
         const int Rounds = 20;
         const int Starters = 8;
@@ -40,26 +40,19 @@ public sealed class JwtTokenServiceKeyFileTests : IDisposable
         for (var round = 0; round < Rounds; round++)
         {
             var roundDir = Path.Join(_dir, $"round-{round}");
-            var kids = new ConcurrentBag<string>();
-            var failures = new ConcurrentBag<Exception>();
             using var barrier = new Barrier(Starters);
 
-            var threads = Enumerable.Range(0, Starters).Select(_ => new Thread(() =>
+            // LongRunning: one dedicated thread per starter, so all of them reach the barrier together.
+            var starters = Enumerable.Range(0, Starters).Select(_ => Task.Factory.StartNew(() =>
             {
                 barrier.SignalAndWait();
-                try
-                {
-                    kids.Add(new JwtTokenService(roundDir, _dataProtection).KeyId!);
-                }
-                catch (Exception ex)
-                {
-                    failures.Add(ex);
-                }
-            })).ToList();
-            threads.ForEach(t => t.Start());
-            threads.ForEach(t => t.Join());
+                return new JwtTokenService(roundDir, _dataProtection).KeyId!;
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
 
-            failures.Should().BeEmpty($"no concurrent start may fail (round {round})");
+            var all = Task.WhenAll(starters);
+            Func<Task> allStarted = () => all;
+            await allStarted.Should().NotThrowAsync($"no concurrent start may fail (round {round})");
+            var kids = await all;
             var onDisk = new JwtTokenService(roundDir, _dataProtection).KeyId;
             kids.Should().OnlyContain(kid => kid == onDisk,
                 $"every concurrent start must sign with the key on disk (round {round})");
@@ -68,41 +61,31 @@ public sealed class JwtTokenServiceKeyFileTests : IDisposable
     }
 
     [Fact]
-    public void Constructor_ShouldWaitForTheLockAndLoadThePublishedKey_WhenAnotherHostIsCreatingIt()
+    public async Task Constructor_ShouldWaitForTheLockAndLoadThePublishedKey_WhenAnotherHostIsCreatingIt()
     {
         Directory.CreateDirectory(_dir);
         using var published = RSA.Create(2048);
-        string? startedKid = null;
-        Exception? failure = null;
         using var aboutToConstruct = new ManualResetEventSlim();
-
-        var starter = new Thread(() =>
-        {
-            aboutToConstruct.Set();
-            try
-            {
-                startedKid = new JwtTokenService(_dir, _dataProtection).KeyId;
-            }
-            catch (Exception ex)
-            {
-                failure = ex;
-            }
-        });
+        Task<string?> starter;
 
         using (new FileStream(Path.Join(_dir, LockFileName), FileMode.OpenOrCreate, FileAccess.Read, FileShare.None))
         {
-            starter.Start();
+            starter = Task.Factory.StartNew(() =>
+            {
+                aboutToConstruct.Set();
+                return new JwtTokenService(_dir, _dataProtection).KeyId;
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             aboutToConstruct.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
 
             // Bounded wait for something that must not happen: the starter finishing while the lock is held.
-            starter.Join(TimeSpan.FromMilliseconds(300))
-                .Should().BeFalse("a starter must wait while another host holds the key lock");
+            (await Task.WhenAny(starter, Task.Delay(TimeSpan.FromMilliseconds(300)))) // fence-allow: GUARD-TIMEOUT — bounds the wait for a finish that must NOT happen while the lock is held; its absence is the correct path
+                .Should().NotBeSameAs(starter, "a starter must wait while another host holds the key lock");
 
             WriteProtectedKey(KeyPath, published);
         }
 
-        starter.Join(TimeSpan.FromSeconds(15)).Should().BeTrue();
-        failure.Should().BeNull();
+        (await Task.WhenAny(starter, Task.Delay(TimeSpan.FromSeconds(15)))).Should().BeSameAs(starter); // fence-allow: GUARD-TIMEOUT — bounds the wait for the starter once the lock is released; a miss is the failure
+        var startedKid = await starter;
         startedKid.Should().Be(JwtTokenService.DeriveKeyIdFromRsaInternal(published),
             "the starter must load the key the lock holder published, not create its own");
     }
