@@ -276,6 +276,81 @@ public sealed class JwtTokenServiceKeyFileTests : IDisposable
         clock.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2), "an unwritable directory is not lock contention");
     }
 
+    [Fact]
+    public void AcquireKeyLock_ShouldThrowATimeoutNamingTheLock_WhenAnotherHolderKeepsItPastTheWait()
+    {
+        Directory.CreateDirectory(_dir);
+        var lockPath = Path.Join(_dir, LockFileName);
+
+        using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.Read, FileShare.None))
+        {
+            var acquire = () => JwtTokenService.AcquireKeyLock(lockPath, TimeSpan.FromMilliseconds(200));
+
+            acquire.Should().Throw<IOException>()
+                .WithMessage($"Timed out after 0.2 s waiting for the JWT key lock '{lockPath}'.")
+                .WithInnerException<IOException>();
+        }
+
+        using var acquired = JwtTokenService.AcquireKeyLock(lockPath, TimeSpan.FromMilliseconds(200));
+        acquired.Should().NotBeNull("the lock is free once its holder lets go");
+    }
+
+    [Fact]
+    public void AcquireKeyLock_ShouldReturnNullWithoutWaiting_WhenTheLockFileCannotBeCreated()
+    {
+        // The lock file's directory does not exist: the open fails with an IOException and no lock file appears, so
+        // the caller goes on unlocked instead of waiting the whole timeout for a lock nobody holds.
+        var lockPath = Path.Join(_dir, "missing", LockFileName);
+
+        var clock = Stopwatch.StartNew();
+        using var acquired = JwtTokenService.AcquireKeyLock(lockPath, TimeSpan.FromSeconds(10));
+        clock.Stop();
+
+        acquired.Should().BeNull();
+        clock.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2), "a lock file that cannot exist is not contention");
+        File.Exists(lockPath).Should().BeFalse();
+    }
+
+    [Fact]
+    public void PublishKeyFile_ShouldReturnFalseAndKeepTheFirstFile_WhenAKeyFileAppearedFirst()
+    {
+        Directory.CreateDirectory(_dir);
+        byte[] first = [1, 2, 3];
+        File.WriteAllBytes(KeyPath, first);
+
+        var published = JwtTokenService.PublishKeyFile(KeyPath, [4, 5, 6], overwrite: false);
+
+        published.Should().BeFalse("without overwrite the publish never replaces a key another process published");
+        File.ReadAllBytes(KeyPath).Should().Equal(first);
+        Directory.GetFiles(_dir, "*.tmp").Should().BeEmpty("the losing publish deletes its temporary file");
+    }
+
+    [Fact]
+    public void DeleteQuietly_ShouldSwallowTheFailure_WhenThePathIsADirectory()
+    {
+        // File.Delete on a directory throws UnauthorizedAccessException (EISDIR on Unix, even as root).
+        var directory = Path.Join(_dir, "not-a-file");
+        Directory.CreateDirectory(directory);
+
+        var delete = () => JwtTokenService.DeleteQuietly(directory);
+
+        delete.Should().NotThrow("a failed cleanup must never replace the exception that made the publish fail");
+        Directory.Exists(directory).Should().BeTrue();
+    }
+
+    [Fact]
+    public void DeleteQuietly_ShouldSwallowTheFailure_WhenAParentOfThePathIsAFile()
+    {
+        // A path below a regular file throws an IOException (DirectoryNotFoundException, ENOTDIR on Unix).
+        Directory.CreateDirectory(_dir);
+        File.WriteAllBytes(KeyPath, [7]);
+
+        var delete = () => JwtTokenService.DeleteQuietly(Path.Join(KeyPath, "child.tmp"));
+
+        delete.Should().NotThrow("a failed cleanup must never replace the exception that made the publish fail");
+        File.ReadAllBytes(KeyPath).Should().Equal([(byte)7]);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private const UnixFileMode ReadAndSearchOnly =

@@ -525,7 +525,7 @@ internal sealed partial class JwtTokenService
         var protector = dataProtection.CreateProtector(DataProtectorPurpose);
 
         Directory.CreateDirectory(dataDirectory);
-        using var keyLock = AcquireKeyLock(keyPath + LockFileSuffix);
+        using var keyLock = AcquireKeyLock(keyPath + LockFileSuffix, KeyLockWait);
 
         if (File.Exists(keyPath))
             return LoadExistingKey(keyPath, protector);
@@ -574,11 +574,12 @@ internal sealed partial class JwtTokenService
     /// the process dies). Read-only access, so an existing lock file opens on a read-only file system too. Returns
     /// <see langword="null"/> when the lock file cannot be created or opened for lack of permission, or cannot be
     /// created at all (a directory that is not writable and holds a provisioned key): the caller goes on unlocked,
-    /// as before the lock existed.
+    /// as before the lock existed. Throws <see cref="IOException"/> when another holder keeps the lock longer than
+    /// <paramref name="wait"/>. Internal so the tests can reach the timeout without waiting the production 10 s.
     /// </summary>
-    private static FileStream? AcquireKeyLock(string lockPath)
+    internal static FileStream? AcquireKeyLock(string lockPath, TimeSpan wait)
     {
-        var deadline = Environment.TickCount64 + (long)KeyLockWait.TotalMilliseconds;
+        var deadline = Environment.TickCount64 + (long)wait.TotalMilliseconds;
         while (true)
         {
             try
@@ -597,7 +598,7 @@ internal sealed partial class JwtTokenService
             {
                 if (Environment.TickCount64 >= deadline)
                     throw new IOException(
-                        $"Timed out after {KeyLockWait.TotalSeconds:0} s waiting for the JWT key lock '{lockPath}'.", ex);
+                        $"Timed out after {wait.TotalSeconds:0.###} s waiting for the JWT key lock '{lockPath}'.", ex);
                 Thread.Sleep(KeyLockRetryDelay);
             }
         }
@@ -608,8 +609,9 @@ internal sealed partial class JwtTokenService
     /// to <paramref name="keyPath"/>. With <paramref name="overwrite"/> the rename replaces the existing file
     /// atomically and the new file keeps the old one's Unix permission bits; without it, returns
     /// <see langword="false"/> when a key file appeared first. The temporary file never outlives a failure.
+    /// Internal so the tests can reach the lost-race result, which the lock otherwise hides.
     /// </summary>
-    private static bool PublishKeyFile(string keyPath, byte[] bytes, bool overwrite)
+    internal static bool PublishKeyFile(string keyPath, byte[] bytes, bool overwrite)
     {
         var tempPath = $"{keyPath}.{Guid.NewGuid():N}.tmp";
         try
@@ -639,7 +641,7 @@ internal sealed partial class JwtTokenService
         }
     }
 
-    private static void DeleteQuietly(string path)
+    internal static void DeleteQuietly(string path)
     {
         try
         {
