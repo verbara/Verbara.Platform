@@ -1,3 +1,12 @@
+{{- /*
+A budget of minAvailable: 1 over a single Api replica would block every voluntary eviction (a node drain never
+finishes), so the budget renders only when the Api runs two or more replicas.
+*/}}
+{{- $minPods := int .Values.api.replicas }}
+{{- if .Values.api.hpa.enabled }}
+{{- $minPods = int .Values.api.hpa.minReplicas }}
+{{- end }}
+{{- if ge $minPods 2 }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -10,3 +19,4 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: platform-api
+{{- end }}

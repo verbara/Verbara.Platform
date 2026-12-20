@@ -27,6 +27,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Deleted` status in the write itself, so no other writer, and no rename that read the tenant before a delete,
   moves it out (measured on PostgreSQL 16 and 18 as verbara-lab `PLT-TLC-01`). A client that reactivated a deleted
   tenant, or set `Deleted` through `PUT`, now gets 409 or 400; the console offers neither. (#805)
+- **Helm: the chart runs one Api replica by default.** `api.replicas` goes from 2 to 1, `api.hpa.enabled` from `true`
+  to `false` and `api.hpa.minReplicas` from 2 to 1, and the Api's PodDisruptionBudget renders only when the Api runs
+  two or more replicas (one available pod over one replica blocked every node drain). One replica with one active
+  Asterisk is the supported production shape today. A `helm upgrade` on default values scales a two-replica Api down
+  to one and removes its HPA and budget; to keep two, set
+  `--set api.replicas=2 --set api.hpa.enabled=true --set api.hpa.minReplicas=2`. With one replica an upgrade stops the
+  Api until the new pod is ready, because the chart replaces Api pods without adding one first. The chart README,
+  § Replicas, says what two or more replicas change (WebChat answers, partial call records). (#819)
 
 ### Changed
 
@@ -45,6 +53,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Helm: a burst of sign-ins is no longer cut at 15 s by the gateway.** The chart's HTTPRoutes had no timeout, so
+  the Cilium Gateway left Envoy's default route timeout of 15 s in force, and a sign-in waiting for a password-hashing
+  slot past it got a 504 (the last of 250 sign-ins at once on one 2-CPU replica waits about 16 s). Both the api route
+  and the web route now have a rule for `/api/v1/auth` with a request timeout of `ingress.authRequestTimeout`, `60s` by
+  default (`""` renders none). The web route needs it because the console calls the API on its own origin, and the Web
+  image's nginx forwards `/api/` to the Api with `proxy_read_timeout 3600s`. The rest of both hostnames is unchanged.
+  The compose gateway already allowed 120 s. (#819)
 - **The Api, Realtime, Mail and Renderer images run their host under tini.** The four images used to run their host
   as PID 1 of the container. A host that crashed through `abort()` then exited 139, read as a segmentation fault, with
   a kernel protection-fault line, because the kernel ignores the default action of a signal sent to a container's
@@ -73,6 +88,17 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the database driver and fail later with `Value cannot be null. (Parameter 'Host')`; it now treats a blank value as
   not set: it falls back to `ConnectionStrings:Postgres`, or refuses to start with one line naming
   `ConnectionStrings:Cluster` when neither is set. (#804)
+
+### Known limitations
+
+- **A voice rescue callback is counted as made once Asterisk accepts the dial.** A callback the carrier rejects is
+  recorded as enqueued (`conversation.callback.enqueued`), the original call is closed as resolved, and it is neither
+  retried nor escalated to the supervisor. A coming change follows the real dial outcome. Until then a tenant's
+  rescue is switched off with `voice_callback_grace_seconds = 0` in `tenant_auth_config`; the statement is in
+  `docs/manuales/smb/06-canal-voz-sip.md` §5.1. (#819)
+- **A call in flight during a deploy, a failover or an Asterisk reconnect gets a partial record** (`isPartial: true`
+  in the CDR; its hold and talk figures read as unknown). With more than one Api replica, a move of the voice lease
+  between replicas does the same. (#819)
 
 ## [2.45.0] - 2026-12-11
 

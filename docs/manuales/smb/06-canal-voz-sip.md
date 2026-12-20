@@ -315,6 +315,29 @@ Si **cualquier** paso no resuelve (sin TENANT_ID, DID sin route, cola inexistent
 
 > **Requisito de plataforma:** el consumer corre **sólo en el pod líder** (leader-election sobre `voice:stasis:inbound:leader`, respaldado por Postgres). En single-host SMB hay un solo pod → siempre es líder. En multi-pod, sólo uno abre el WebSocket ARI (Asterisk entrega una app Stasis a un único socket).
 
+### 5.1 Límites conocidos de la voz
+
+- **La rellamada de rescate todavía no sigue el resultado real del marcado.** Si a un agente se le cae la llamada,
+  Platform vuelve a llamar al cliente (25 s después por default, hasta 3 intentos) y lo pone al frente de su cola. Hoy
+  da la rellamada por hecha en cuanto Asterisk acepta la orden de marcar: si después el carrier la rechaza, la
+  auditoría la anota como encolada (`conversation.callback.enqueued`), la llamada original se cierra como resuelta y
+  no hay reintento ni aviso al supervisor (en el lab, cuya central de prueba rechaza a propósito todo marcado, cada
+  rellamada fallida quedó anotada como encolada; con un carrier real no se midió cuántas fallan). Un
+  cambio próximo lo corrige. Mientras tanto, para apagar la rellamada en un tenant, poné su
+  `voice_callback_grace_seconds` en `0`. No hay API ni pantalla para ese valor; se cambia en la base de Platform:
+
+  ```sql
+  INSERT INTO tenant_auth_config (tenant_id, voice_callback_grace_seconds) VALUES ('<tenant_id>', 0)
+  ON CONFLICT (tenant_id) DO UPDATE SET voice_callback_grace_seconds = 0;
+  ```
+
+  Rige en menos de un minuto (el API guarda esa configuración 60 s en caché). Para volver al default, `25`.
+- **Una llamada en curso durante un despliegue, un failover o una reconexión de Asterisk queda con ficha parcial.**
+  La ficha existe, pero sus cifras cubren sólo parte de la llamada: el CDR la marca con `isPartial: true` y muestra
+  la cantidad y el tiempo de espera en retención y el tiempo de conversación como desconocidos. Con más de una réplica
+  del API pasa también cuando el lease de voz cambia de réplica. Para reducirlo, desplegá fuera del horario de
+  llamadas.
+
 ## 6. Darle a un agente un endpoint SIP para recibir llamadas
 
 Para que la cola le haga **ring** a un agente, ese agente necesita un **endpoint PJSIP** registrado. Se lo das seteándole `extension` + `sipPassword`:

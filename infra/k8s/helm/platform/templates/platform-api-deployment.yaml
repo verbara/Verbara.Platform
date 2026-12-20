@@ -142,7 +142,7 @@ spec:
             - name: ConnectionStrings__Redis
               value: "{{ .Values.api.redis.host }}:{{ .Values.api.redis.port }}"
             # ADR-0012 JWT rotation pool — required for multi-replica deployments.
-            # Default chart deploys 2 replicas; without the pool, each replica
+            # Set by default although the chart deploys 1 replica; without the pool, each replica
             # generates its own RSA key on first boot and tokens signed by
             # replica A get rejected by replica B. Code path Program.cs:540-554.
             - name: ConnectionStrings__IdentityRedis

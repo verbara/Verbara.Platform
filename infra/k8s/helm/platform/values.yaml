@@ -31,7 +31,11 @@ api:
     # Capture with `crane digest <ref:tag>` (NOT `docker manifest inspect | jq
     # .config.digest`, which returns the config digest — the v2.5.3 mistake).
     digest: "sha256:5ab8d39704fa1ab72defc2d8b3c6898a706a1268642f267eeebe2a9712981304"
-  replicas: 2
+  # One Api replica by default: the supported production shape today is one replica with one active Asterisk.
+  # Running two or more (set replicas >= 2, and hpa.enabled: true with hpa.minReplicas >= 2) is the cluster path;
+  # with more than one replica, a call in flight when the voice lease moves between replicas gets a partial record
+  # (history_incomplete), and WebChat answers need one replica (docs/manuales/smb/04-canal-webchat.md).
+  replicas: 1
   port: 5000
   # The port the Api serves its service routes on (Services__InternalPort), reached only through the ClusterIP
   # Service platform-api-internal, which no HTTPRoute references. Realtime calls it there; NetworkPolicy rule 13c
@@ -45,9 +49,11 @@ api:
     limits:
       cpu: "2"
       memory: 2Gi
+  # Off by default, so the Api stays at api.replicas: an HPA would add replicas under CPU load. For the cluster path
+  # set enabled: true and minReplicas >= 2.
   hpa:
-    enabled: true
-    minReplicas: 2
+    enabled: false
+    minReplicas: 1
     maxReplicas: 8
     targetCpuPercent: 70
   postgres:
@@ -64,8 +70,9 @@ api:
   # MUST be set for multi-replica deployments — without the rotation pool,
   # each Platform.Api replica generates its own RSA key on first boot and
   # tokens signed by replica A are rejected by replica B. The chart enables
-  # this by default because api.replicas defaults to 2; single-replica dev
-  # deployments can override to false to keep the file-based default.
+  # this by default, although api.replicas defaults to 1, so that raising
+  # api.replicas needs no other change; a single-replica deployment can
+  # override to false to keep the file-based default.
   identityRedis:
     host: redis-0.redis.r55-data.svc.cluster.local
     port: 6379
@@ -210,6 +217,12 @@ ingress:
   hostnameApi: api.r55.local
   hostnameWeb: r55.local
   tlsEnabled: false
+  # Request timeout of the api and web HTTPRoute rules for /api/v1/auth (sign-in, password and MFA routes), as a Gateway API
+  # duration (rules[].timeouts.request). A burst of sign-ins waits for a password-hashing slot instead of being
+  # refused: 250 sign-ins at once took about 16 s on one 2-CPU replica (v2.40.0). With no timeout set, the Cilium
+  # Gateway leaves Envoy's default route timeout of 15 s in force, which would cut the end of such a burst with a 504.
+  # Empty renders no timeout (the gateway's default).
+  authRequestTimeout: "60s"
 
 # Cosign-based image verification at admission (Pro/ADR-0011) — an optional
 # operator control. Renders a Kyverno ClusterPolicy that requires every Pod
