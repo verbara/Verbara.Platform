@@ -293,7 +293,8 @@ public sealed class TrunkRegistrationReloadWorkerTests : IDisposable
         _leader.IsLeader.Returns(false);
         using var sut = CreateWorker();
         await sut.StartAsync(CancellationToken.None);
-        await Task.Delay(50); // fence-allow: SETTLE — let ExecuteAsync (off the StartAsync caller) reach its first fake-time wait; later steps tolerate a late arm
+        // The first signal goes out only after the loop has armed its first wait, however late ExecuteAsync starts.
+        await _clock.NextArmAsync(IdleWait, "its first wait for a signal or the convergence tick");
 
         _signal.RequestReload();
         await AdvanceAsync(TimeSpan.FromMilliseconds(500));
@@ -350,7 +351,9 @@ public sealed class TrunkRegistrationReloadWorkerTests : IDisposable
         _fingerprints.GetFingerprintAsync(Arg.Any<CancellationToken>()).Returns("1:abc", "1:abc", "2:def");
         using var sut = CreateWorker(intervalSeconds: 5);
         await sut.StartAsync(CancellationToken.None);
-        await Task.Delay(50); // fence-allow: SETTLE — let ExecuteAsync (off the StartAsync caller) reach its first fake-time wait; later steps tolerate a late arm
+        // Fake time moves only after the loop has read the clock for its first tick and armed the wait for it: a loop
+        // that starts late would otherwise schedule that tick past the 6 s this test advances.
+        await _clock.NextArmAsync(TimeSpan.FromSeconds(5), "its first wait for the 5 s convergence tick");
 
         await AdvanceAsync(TimeSpan.FromSeconds(6), until: () => Volatile.Read(ref _sends) > 0);
         _sends.Should().Be(1);

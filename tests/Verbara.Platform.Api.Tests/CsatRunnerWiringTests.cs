@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using System.Reactive.Subjects;
 using NSubstitute;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Conversations;
@@ -207,12 +208,16 @@ public sealed class CsatRunnerWiringTests : IClassFixture<UnifiedPlatformApiFact
         // ExecuteAsync; hosted services are stubbed out in the test host, so start it explicitly).
         var orchestrator = sp.GetRequiredService<CsatRunnerOrchestrator>();
         var endSource = sp.GetRequiredService<CsatConversationEndSource>();
-        // The orchestrator subscribes to endSource.Ended synchronously inside its ExecuteAsync, which
-        // StartAsync kicks off; a brief settle avoids racing the very first push.
+        // The orchestrator subscribes to endSource.Ended inside its ExecuteAsync, which runs off the StartAsync
+        // caller. Ended is a hot subject that drops a push nobody observes yet, so the first push waits until the
+        // subscription exists, however late ExecuteAsync runs.
         await orchestrator.StartAsync(ct);
         try
         {
-            await Task.Delay(100, ct); // fence-allow: SETTLE — let the orchestrator's ExecuteAsync subscribe to endSource.Ended before the first push
+            var ended = (Subject<CsatConversationEndedSignal>)endSource.Ended;
+            Assert.True(
+                await WaitUntilAsync(() => ended.HasObservers, TimeSpan.FromSeconds(10)),
+                "expected the orchestrator to subscribe to the conversation-end source after StartAsync");
 
             // Drive the conversation-end resolution → pushes a signal onto Ended → orchestrator routes.
             await endSource.HandleClosedAsync(
