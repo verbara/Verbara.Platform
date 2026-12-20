@@ -115,6 +115,7 @@ public sealed class RealtimeEndpointsUpdateTests : IClassFixture<RealtimeEndpoin
         protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.UseEnvironment("Testing");
+            TestHostKeyDirectory.UseOwnKeyDirectory(builder);
 
             builder.ConfigureServices(services =>
             {

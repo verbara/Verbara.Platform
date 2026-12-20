@@ -375,6 +375,7 @@ internal sealed class RealtimeLiveDbApiFactory : WebApplicationFactory<Program>
     protected override IHost CreateHost(IHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        TestHostKeyDirectory.UseOwnKeyDirectory(builder);
         builder.ConfigureLogging(logging =>
         {
             logging.AddProvider(Logs);

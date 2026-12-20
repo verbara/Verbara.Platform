@@ -92,6 +92,7 @@ public sealed class SwaggerEndpointTests
         protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.UseEnvironment("Testing");
+            TestHostKeyDirectory.UseOwnKeyDirectory(builder);
 
             // UseSetting flows through both the host config and the WebHost
             // config, so the value is visible to Program.cs when it reads

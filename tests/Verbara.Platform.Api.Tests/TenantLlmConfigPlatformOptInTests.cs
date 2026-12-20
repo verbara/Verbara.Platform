@@ -197,6 +197,7 @@ public sealed class TenantLlmConfigPlatformOptInTests
         protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.UseEnvironment("Testing");
+            TestHostKeyDirectory.UseOwnKeyDirectory(builder);
             builder.ConfigureServices(services =>
             {
                 AuthenticatedPlatformApiFactory.SetupTestAuth(services, s_hashedKey, TestTenantId, TestUserId);

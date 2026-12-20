@@ -53,6 +53,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The file-based JWT signing key is never seen half-written.** On the default file-based key path the Api wrote
+  `jwt-signing-key.xml` in place, so a host reading it during the write, or any start after a crash or power loss
+  mid-write, failed with "Root element is missing" (and deleting the file invalidated every issued token). The key is
+  now written to a temporary file in the same directory, flushed to disk and renamed into place, at first start and
+  when a legacy plaintext key is re-encrypted (which keeps the old file's permission bits). Load-or-create runs under
+  an exclusive `jwt-signing-key.xml.lock` next to the key, so concurrent first starts on one directory agree on one
+  key instead of the last writer replacing it. A directory where the lock file cannot be created (not writable,
+  holding a provisioned key) still starts, without the lock. Each Api test host now uses a key directory of its own.
+  Closes #448.
 - **Helm: a burst of sign-ins is no longer cut at 15 s by the gateway.** The chart's HTTPRoutes had no timeout, so
   the Cilium Gateway left Envoy's default route timeout of 15 s in force, and a sign-in waiting for a password-hashing
   slot past it got a 504 (the last of 250 sign-ins at once on one 2-CPU replica waits about 16 s). Both the api route

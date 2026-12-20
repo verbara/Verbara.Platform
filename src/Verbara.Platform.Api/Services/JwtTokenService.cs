@@ -510,13 +510,48 @@ internal sealed partial class JwtTokenService
 
     // ─── Private — file-based key loading (R5.4 + earlier path) ────────────
 
+    // Issue #448: the key file is published by writing a temporary file next to it and renaming it into place, so a
+    // reader (another host, JwtLegacyKeyMigrationService, a restart after a crash) sees the previous complete file
+    // or the new complete file, never a partial one. Load-or-create runs under an exclusive lock file so concurrent
+    // first starts on one directory agree on one key. File.Move(…, overwrite: false) alone is not enough for that:
+    // on Unix .NET implements it as lstat + rename(2), which can still replace a file published in between.
+    private const string LockFileSuffix = ".lock";
+    private static readonly TimeSpan KeyLockWait = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan KeyLockRetryDelay = TimeSpan.FromMilliseconds(25);
+
     private static RSA LoadOrCreateFileBasedKey(string dataDirectory, IDataProtectionProvider dataProtection)
     {
         var keyPath = Path.Combine(dataDirectory, LegacyKeyFileName);
-        var rsa = RSA.Create(2048);
         var protector = dataProtection.CreateProtector(DataProtectorPurpose);
 
+        Directory.CreateDirectory(dataDirectory);
+        using var keyLock = AcquireKeyLock(keyPath + LockFileSuffix);
+
         if (File.Exists(keyPath))
+            return LoadExistingKey(keyPath, protector);
+
+        var rsa = RSA.Create(2048);
+        try
+        {
+            var xmlString = rsa.ToXmlString(includePrivateParameters: true);
+            if (PublishKeyFile(keyPath, protector.Protect(Encoding.UTF8.GetBytes(xmlString)), overwrite: false))
+                return rsa;
+        }
+        catch
+        {
+            rsa.Dispose();
+            throw;
+        }
+
+        // Another process published first (possible only without the lock): sign with its key, not ours.
+        rsa.Dispose();
+        return LoadExistingKey(keyPath, protector);
+    }
+
+    private static RSA LoadExistingKey(string keyPath, IDataProtector protector)
+    {
+        var rsa = RSA.Create(2048);
+        try
         {
             var raw = File.ReadAllBytes(keyPath);
             try
@@ -532,15 +567,99 @@ internal sealed partial class JwtTokenService
             {
                 MigrateLegacyKey(rsa, raw, keyPath, protector);
             }
+            return rsa;
         }
-        else
+        catch
         {
-            Directory.CreateDirectory(dataDirectory);
-            var xmlString = rsa.ToXmlString(includePrivateParameters: true);
-            File.WriteAllBytes(keyPath, protector.Protect(Encoding.UTF8.GetBytes(xmlString)));
+            rsa.Dispose();
+            throw;
         }
+    }
 
-        return rsa;
+    /// <summary>
+    /// Takes the exclusive key lock (<c>flock</c> on Unix through <see cref="FileShare.None"/>; the kernel drops it if
+    /// the process dies). Read-only access, so an existing lock file opens on a read-only file system too. Returns
+    /// <see langword="null"/> when the lock file cannot be created or opened for lack of permission, or cannot be
+    /// created at all (a directory that is not writable and holds a provisioned key): the caller goes on unlocked,
+    /// as before the lock existed.
+    /// </summary>
+    private static FileStream? AcquireKeyLock(string lockPath)
+    {
+        var deadline = Environment.TickCount64 + (long)KeyLockWait.TotalMilliseconds;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.Read, FileShare.None);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return null;
+            }
+            catch (IOException) when (!File.Exists(lockPath))
+            {
+                return null;
+            }
+            catch (IOException ex)
+            {
+                if (Environment.TickCount64 >= deadline)
+                    throw new IOException(
+                        $"Timed out after {KeyLockWait.TotalSeconds:0} s waiting for the JWT key lock '{lockPath}'.", ex);
+                Thread.Sleep(KeyLockRetryDelay);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="bytes"/> to a temporary file in the key's directory, flushes it to disk and renames it
+    /// to <paramref name="keyPath"/>. With <paramref name="overwrite"/> the rename replaces the existing file
+    /// atomically and the new file keeps the old one's Unix permission bits; without it, returns
+    /// <see langword="false"/> when a key file appeared first. The temporary file never outlives a failure.
+    /// </summary>
+    private static bool PublishKeyFile(string keyPath, byte[] bytes, bool overwrite)
+    {
+        var tempPath = $"{keyPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var temp = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                temp.Write(bytes);
+                temp.Flush(flushToDisk: true);
+            }
+
+            if (overwrite && !OperatingSystem.IsWindows() && File.Exists(keyPath))
+                File.SetUnixFileMode(tempPath, File.GetUnixFileMode(keyPath));
+
+            try
+            {
+                File.Move(tempPath, keyPath, overwrite);
+            }
+            catch (IOException) when (!overwrite && File.Exists(keyPath))
+            {
+                return false;
+            }
+            return true;
+        }
+        finally
+        {
+            DeleteQuietly(tempPath);
+        }
+    }
+
+    private static void DeleteQuietly(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+            // Best effort: a leftover temporary file is never read (issue #448).
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Same: never replace the exception that made the publish fail.
+        }
     }
 
     private static string DeriveKeyIdFromRsa(RSA rsa)
@@ -568,7 +687,7 @@ internal sealed partial class JwtTokenService
     {
         var xmlString = Encoding.UTF8.GetString(raw);
         rsa.FromXmlString(xmlString);
-        File.WriteAllBytes(keyPath, protector.Protect(Encoding.UTF8.GetBytes(xmlString)));
+        PublishKeyFile(keyPath, protector.Protect(Encoding.UTF8.GetBytes(xmlString)), overwrite: true);
     }
 
     // ─── Phase 3.B legacy → rotation-pool migration ────────────────────────

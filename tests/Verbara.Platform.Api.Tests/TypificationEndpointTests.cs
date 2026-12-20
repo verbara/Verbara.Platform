@@ -873,6 +873,7 @@ public sealed class NoTypificationLicenseFactory : WebApplicationFactory<Program
     protected override IHost CreateHost(IHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        TestHostKeyDirectory.UseOwnKeyDirectory(builder);
 
         builder.ConfigureServices(services =>
         {
@@ -932,6 +933,7 @@ public sealed class ConfigurePermissionTypificationFactory : WebApplicationFacto
     protected override IHost CreateHost(IHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        TestHostKeyDirectory.UseOwnKeyDirectory(builder);
 
         builder.ConfigureServices(services =>
         {

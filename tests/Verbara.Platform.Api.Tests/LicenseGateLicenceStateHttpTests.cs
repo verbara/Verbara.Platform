@@ -102,6 +102,7 @@ public sealed class LicenseGateLicenceStateHttpTests
         protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.UseEnvironment("Testing");
+            TestHostKeyDirectory.UseOwnKeyDirectory(builder);
 
             builder.ConfigureServices(services =>
             {
