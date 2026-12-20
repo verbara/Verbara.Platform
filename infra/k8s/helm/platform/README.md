@@ -21,6 +21,42 @@ The chart defaults `api.image.repository` and `web.image.repository` to
 Pro/ADR-0011. These are the canonical published images signed by the Verbara
 cosign keypair.
 
+## Replicas
+
+The chart runs **one Api replica** by default (`api.replicas: 1`), with the
+Api's HorizontalPodAutoscaler off (`api.hpa.enabled: false`) and no
+PodDisruptionBudget for the Api (a budget of one available pod over one
+replica would block every node drain). One replica with one active Asterisk
+is the supported production shape today.
+
+The chart replaces Api pods without adding one first, so an upgrade of a
+single replica stops the Api until the new pod is ready.
+
+Two or more replicas is the cluster path: set `api.replicas` to 2 or more,
+or `api.hpa.enabled=true` with `api.hpa.minReplicas` of 2 or more; the Api's
+PodDisruptionBudget then renders again. Know what changes before you do:
+
+- WebChat answers reach the visitor reliably only with one replica
+  (`docs/manuales/smb/04-canal-webchat.md`).
+- A call in flight when the voice lease moves from one replica to another
+  (a rolling deploy, a replica stop) gets a partial call record; see
+  `docs/manuales/smb/06-canal-voz-sip.md` §5.1.
+
+An install that ran the former default of two replicas and wants to keep
+them sets `--set api.replicas=2 --set api.hpa.enabled=true --set api.hpa.minReplicas=2`.
+
+## Sign-in timeout on the gateway
+
+The api HTTPRoute carries a rule for `/api/v1/auth` with a request timeout of
+`ingress.authRequestTimeout` (`60s` by default). A burst of sign-ins waits
+for a password-hashing slot rather than being refused (about 16 s for the
+last of 250 sign-ins at once on one 2-CPU replica), and with no timeout set
+the Cilium Gateway leaves Envoy's default route timeout of 15 s in force,
+which would end the tail of such a burst with a 504. The rest of the api
+hostname keeps the gateway's default. Set the value to `""` to render no
+timeout. Another ingress needs the same allowance on the sign-in routes (the
+compose gateway reads `/api/` with `proxy_read_timeout 120s`).
+
 ## Service key
 
 Realtime calls the Api's service routes with a shared key, read by both
