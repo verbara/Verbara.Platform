@@ -53,11 +53,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **Helm: a burst of sign-ins is no longer cut at 15 s by the gateway.** The chart's api HTTPRoute had no timeout, so
+- **Helm: a burst of sign-ins is no longer cut at 15 s by the gateway.** The chart's HTTPRoutes had no timeout, so
   the Cilium Gateway left Envoy's default route timeout of 15 s in force, and a sign-in waiting for a password-hashing
-  slot past it got a 504 (the last of 250 sign-ins at once on one 2-CPU replica waits about 16 s). The route now has a
-  rule for `/api/v1/auth` with a request timeout of `ingress.authRequestTimeout`, `60s` by default (`""` renders none);
-  the rest of the api hostname is unchanged. The compose gateway already allowed 120 s. (#819)
+  slot past it got a 504 (the last of 250 sign-ins at once on one 2-CPU replica waits about 16 s). Both the api route
+  and the web route now have a rule for `/api/v1/auth` with a request timeout of `ingress.authRequestTimeout`, `60s` by
+  default (`""` renders none). The web route needs it because the console calls the API on its own origin, and the Web
+  image's nginx forwards `/api/` to the Api with `proxy_read_timeout 3600s`. The rest of both hostnames is unchanged.
+  The compose gateway already allowed 120 s. (#819)
 - **The Api, Realtime, Mail and Renderer images run their host under tini.** The four images used to run their host
   as PID 1 of the container. A host that crashed through `abort()` then exited 139, read as a segmentation fault, with
   a kernel protection-fault line, because the kernel ignores the default action of a signal sent to a container's

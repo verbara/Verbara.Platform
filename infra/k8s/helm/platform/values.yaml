@@ -217,7 +217,7 @@ ingress:
   hostnameApi: api.r55.local
   hostnameWeb: r55.local
   tlsEnabled: false
-  # Request timeout of the api HTTPRoute rule for /api/v1/auth (sign-in, password and MFA routes), as a Gateway API
+  # Request timeout of the api and web HTTPRoute rules for /api/v1/auth (sign-in, password and MFA routes), as a Gateway API
   # duration (rules[].timeouts.request). A burst of sign-ins waits for a password-hashing slot instead of being
   # refused: 250 sign-ins at once took about 16 s on one 2-CPU replica (v2.40.0). With no timeout set, the Cilium
   # Gateway leaves Envoy's default route timeout of 15 s in force, which would cut the end of such a burst with a 504.

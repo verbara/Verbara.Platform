@@ -210,8 +210,9 @@ replica that serves sign-ins and little else; to absorb a large shift start, add
 
 The proxy in front of the Api must let a sign-in wait that long. 250 sign-ins at once on one 2-CPU replica (v2.40.0,
 container limit 2 CPUs) all completed, the last after about 16 s. The compose gateway reads `/api/` with
-`proxy_read_timeout 120s`. On Kubernetes, the Helm chart's api HTTPRoute gives `/api/v1/auth` a request timeout of
-`ingress.authRequestTimeout` (`60s` by default): with no timeout set, the Cilium Gateway leaves Envoy's default route
+`proxy_read_timeout 120s`. On Kubernetes, the Helm chart's api and web HTTPRoutes both give `/api/v1/auth` a request timeout of
+`ingress.authRequestTimeout` (`60s` by default; the console calls the API on the web host, whose nginx forwards `/api/`
+with `proxy_read_timeout 3600s`): with no timeout set, the Cilium Gateway leaves Envoy's default route
 timeout of 15 s in force, which would end the tail of such a burst with a 504. Another ingress needs the same
 allowance on the sign-in routes.
 

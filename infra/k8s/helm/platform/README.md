@@ -47,13 +47,15 @@ them sets `--set api.replicas=2 --set api.hpa.enabled=true --set api.hpa.minRepl
 
 ## Sign-in timeout on the gateway
 
-The api HTTPRoute carries a rule for `/api/v1/auth` with a request timeout of
-`ingress.authRequestTimeout` (`60s` by default). A burst of sign-ins waits
+Both the api and the web HTTPRoute carry a rule for `/api/v1/auth` with a
+request timeout of `ingress.authRequestTimeout` (`60s` by default). The web
+route needs it too: the console calls the API on its own origin, and the Web
+image's nginx forwards `/api/` to the Api (`proxy_read_timeout 3600s`). A burst of sign-ins waits
 for a password-hashing slot rather than being refused (about 16 s for the
 last of 250 sign-ins at once on one 2-CPU replica), and with no timeout set
 the Cilium Gateway leaves Envoy's default route timeout of 15 s in force,
-which would end the tail of such a burst with a 504. The rest of the api
-hostname keeps the gateway's default. Set the value to `""` to render no
+which would end the tail of such a burst with a 504. The rest of both
+hostnames keeps the gateway's default. Set the value to `""` to render no
 timeout. Another ingress needs the same allowance on the sign-in routes (the
 compose gateway reads `/api/` with `proxy_read_timeout 120s`).
 

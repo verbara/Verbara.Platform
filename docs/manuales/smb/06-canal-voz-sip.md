@@ -321,7 +321,8 @@ Si **cualquier** paso no resuelve (sin TENANT_ID, DID sin route, cola inexistent
   Platform vuelve a llamar al cliente (25 s después por default, hasta 3 intentos) y lo pone al frente de su cola. Hoy
   da la rellamada por hecha en cuanto Asterisk acepta la orden de marcar: si después el carrier la rechaza, la
   auditoría la anota como encolada (`conversation.callback.enqueued`), la llamada original se cierra como resuelta y
-  no hay reintento ni aviso al supervisor (en el lab, las 80 rellamadas que el carrier rechazó quedaron así). Un
+  no hay reintento ni aviso al supervisor (en el lab, cuya central de prueba rechaza a propósito todo marcado, cada
+  rellamada fallida quedó anotada como encolada; con un carrier real no se midió cuántas fallan). Un
   cambio próximo lo corrige. Mientras tanto, para apagar la rellamada en un tenant, poné su
   `voice_callback_grace_seconds` en `0`. No hay API ni pantalla para ese valor; se cambia en la base de Platform:
 

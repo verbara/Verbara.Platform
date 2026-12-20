@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 namespace Verbara.Platform.Api.Tests.Auth;
 
 /// <summary>
-/// Two replicas of the Api, as the default Helm chart runs: they share the jti revocation store
+/// Two replicas of the Api, as an install that scales the Api out runs (the Helm chart defaults to one): they share the jti revocation store
 /// (Redis) and the signing key, while each keeps its own in-memory impersonation session store.
 /// A session closed on one replica must stop its token on the other — which has no record of the
 /// session at all, so only the shared revocation can stop it there.
