@@ -106,6 +106,7 @@ public sealed class EventStoreReplicaFactory : WebApplicationFactory<Program>
     protected override IHost CreateHost(IHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        TestHostKeyDirectory.UseOwnKeyDirectory(builder);
 
         builder.ConfigureServices(services =>
         {

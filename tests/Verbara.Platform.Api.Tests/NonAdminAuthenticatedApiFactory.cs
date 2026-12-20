@@ -26,6 +26,7 @@ public sealed class NonAdminAuthenticatedApiFactory : WebApplicationFactory<Prog
     protected override IHost CreateHost(IHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        TestHostKeyDirectory.UseOwnKeyDirectory(builder);
 
         builder.ConfigureServices(services =>
         {

@@ -17,6 +17,8 @@ CLAUDE.md
 .superpowers/
 docs/superpowers/
 **/data/jwt-signing-key.xml
+**/data/jwt-signing-key.xml.lock
+**/data/jwt-signing-key.xml.*.tmp
 local-nuget-feed/
 docker/asterisk-config/keys/
 docker/.env

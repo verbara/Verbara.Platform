@@ -48,6 +48,7 @@ public class AccountStatusApiFactory : WebApplicationFactory<Program>
     protected override IHost CreateHost(IHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        TestHostKeyDirectory.UseOwnKeyDirectory(builder);
         builder.ConfigureHostConfiguration(c => c.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Services:ServiceKey"] = ServiceKey,

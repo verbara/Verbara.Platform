@@ -35,6 +35,7 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>
     internal static void ConfigureTestHost(IHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        TestHostKeyDirectory.UseOwnKeyDirectory(builder);
 
         builder.ConfigureServices(services =>
         {

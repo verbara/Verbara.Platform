@@ -114,6 +114,7 @@ public sealed class ServiceKeyPolicyHostTests : IClassFixture<Routing.SkillCatal
         using var factory = baseFactory.WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
+            TestHostKeyDirectory.UseOwnKeyDirectory(builder);
             builder.UseSetting("Services:ServiceKey", helmFormerDefault);
             builder.UseSetting("ConnectionStrings:Postgres", connectionString);
         });

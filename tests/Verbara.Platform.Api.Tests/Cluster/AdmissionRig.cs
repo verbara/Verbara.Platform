@@ -441,6 +441,7 @@ internal sealed class AdmissionHostFactory(string connectionString) : WebApplica
     protected override IHost CreateHost(IHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        TestHostKeyDirectory.UseOwnKeyDirectory(builder);
         builder.ConfigureServices(services =>
         {
             var hosted = services.Where(d => d.ServiceType == typeof(IHostedService)).ToList();

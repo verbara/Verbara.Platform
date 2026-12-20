@@ -60,6 +60,7 @@ public class AuthenticatedPlatformApiFactory : WebApplicationFactory<Program>
     protected override IHost CreateHost(IHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        TestHostKeyDirectory.UseOwnKeyDirectory(builder);
         if (CaptureLogs)
             builder.ConfigureLogging(logging => logging.AddProvider(CapturedLogs));
 

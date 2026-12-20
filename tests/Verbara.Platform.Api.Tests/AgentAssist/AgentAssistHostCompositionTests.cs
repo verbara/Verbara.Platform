@@ -215,6 +215,7 @@ public sealed class AgentAssistHostCompositionTests(ConversationClockReconcileLi
         protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.UseEnvironment("Testing");
+            TestHostKeyDirectory.UseOwnKeyDirectory(builder);
             builder.ConfigureServices(services =>
             {
                 // The descriptors StubVerbaraHostedServices removes, in Program.cs's order.

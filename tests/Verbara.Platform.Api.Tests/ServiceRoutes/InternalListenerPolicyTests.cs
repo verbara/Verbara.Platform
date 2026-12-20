@@ -285,6 +285,7 @@ public sealed class InternalListenerPolicyHostTests : IClassFixture<Routing.Skil
         using var factory = baseFactory.WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
+            TestHostKeyDirectory.UseOwnKeyDirectory(builder);
             builder.UseSetting("urls", "http://+:5000");
             builder.UseSetting("Services:ServiceKey", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
             builder.UseSetting("ConnectionStrings:Postgres", connectionString);
@@ -308,6 +309,7 @@ public sealed class InternalListenerPolicyHostTests : IClassFixture<Routing.Skil
         var factory = baseFactory.WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
+            TestHostKeyDirectory.UseOwnKeyDirectory(builder);
             builder.UseSetting("urls", "http://+:5000");
             builder.UseSetting("ConnectionStrings:Postgres", connectionString);
             // The production check runs in Program.cs before any hosted service starts, so the Api's own background
