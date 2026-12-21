@@ -61,7 +61,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an exclusive `jwt-signing-key.xml.lock` next to the key, so concurrent first starts on one directory agree on one
   key instead of the last writer replacing it. A directory where the lock file cannot be created (not writable,
   holding a provisioned key) still starts, without the lock. Each Api test host now uses a key directory of its own.
-  Closes #448.
+  Closes #448. (#821)
 - **Helm: a burst of sign-ins is no longer cut at 15 s by the gateway.** The chart's HTTPRoutes had no timeout, so
   the Cilium Gateway left Envoy's default route timeout of 15 s in force, and a sign-in waiting for a password-hashing
   slot past it got a 504 (the last of 250 sign-ins at once on one 2-CPU replica waits about 16 s). Both the api route
