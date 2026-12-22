@@ -42,7 +42,9 @@ namespace Verbara.Platform.Api.Services;
 /// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync"/>); the grace; the take step (the first sweep after the
 /// grace that finds the drop worthy sets <c>callbackRescueTaken</c>; an unworthy drop is cleared and never taken); the
 /// tenant cap (1 + <c>voice_callback_max_retries</c>, never more than <see cref="CallbackRescueOutcomeApplier.MaxCallbackAttempts"/>);
-/// the due time (<c>callbackNextAttemptAt</c>, else the end of the grace); the <c>voice_unavailable</c> window (the due
+/// the due time (<c>callbackNextAttemptAt</c>, else the end of the grace); cancel-on-return (another open conversation of
+/// the contact besides the original and its rescue rows resolves the original with <c>callbackCancelled</c>, design D7);
+/// the <c>voice_unavailable</c> window (the due
 /// time + <see cref="VoiceRescueOptions.RescueWindow"/> passed with nothing sent); the connection pre-check (nothing is
 /// persisted while the primary AMI connection is down); the resolve step (a not-dialable rescue escalates with no attempt
 /// persisted); the persist step (the attempt counted, its record <c>sending</c>, before anything is sent); the send step
@@ -262,7 +264,17 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         if (now < due)
             return;
 
-        // Task 2.5 (design D7) checks here, before every call, that the customer is not already back.
+        // Cancel-on-return (design D7): before every call, the first one included, a customer who already has another
+        // open conversation (any channel) besides this original and its rescue rows is being served there, so the rescue
+        // places no call and resolves the original.
+        var back = await _conversations.FindOpenOutsideRescueChainAsync(tenantId, conv.ContactId, conversationId, ct)
+            .ConfigureAwait(false);
+        if (back is { } otherConversationId)
+        {
+            await _applier.CancelAsync(tenantId, conversationId, noAttemptInFlight, attempts, otherConversationId, ct)
+                .ConfigureAwait(false);
+            return;
+        }
 
         // Local failures are bounded per due call (design D8): a call that has not reached the send within the window
         // since it fell due goes to the supervisor; a refund does not move the due time.

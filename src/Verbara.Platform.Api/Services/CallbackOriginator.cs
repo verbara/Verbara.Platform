@@ -200,7 +200,7 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
             QueuePriority = -1,
         };
         conversation.SetMetadata(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
-        conversation.SetMetadata("rescuedFrom", rescuedFrom.Value);
+        conversation.SetMetadata(CallbackRescueRow.RescuedFromKey, rescuedFrom.Value);
         conversation.SetMetadata(CallbackRescueKeys.CallbackAttempts, attempt.ToString(CultureInfo.InvariantCulture));
         await _conversations.SaveAsync(conversation, ct).ConfigureAwait(false);
 

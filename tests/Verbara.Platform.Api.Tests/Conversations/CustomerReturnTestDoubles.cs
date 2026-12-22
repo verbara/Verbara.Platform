@@ -336,6 +336,8 @@ internal sealed class HookedConversationStore(IConversationStore inner) : IConve
     public Task SaveAsync(Conversation conversation, CancellationToken ct) => inner.SaveAsync(conversation, ct);
     public Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct) => inner.FindOpenBySessionAddressAsync(tenantId, contactId, sessionAddress, ct);
     public Task<int> CountOpenByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) => inner.CountOpenByContactAsync(tenantId, contactId, channel, ct);
+    public Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct) =>
+        inner.FindOpenOutsideRescueChainAsync(tenantId, contactId, originalId, ct);
     public Task<DateTimeOffset?> FindLastInboundAtAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) => inner.FindLastInboundAtAsync(tenantId, contactId, channel, ct);
     public Task<Conversation?> FindByVoiceLinkedIdAsync(TenantId tenantId, string voiceLinkedId, CancellationToken ct) => inner.FindByVoiceLinkedIdAsync(tenantId, voiceLinkedId, ct);
     public Task<Conversation?> FindByVoiceLinkedIdAcrossTenantsAsync(string voiceLinkedId, CancellationToken ct) => inner.FindByVoiceLinkedIdAcrossTenantsAsync(voiceLinkedId, ct);

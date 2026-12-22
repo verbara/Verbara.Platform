@@ -351,6 +351,9 @@ public sealed class CollectReasonNodeHandlerTests
         public Task<int> CountOpenByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) =>
             Task.FromResult(0);
 
+        public Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct) =>
+            Task.FromResult<EntityId?>(null);
+
         public Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct) =>
             Task.FromResult<Conversation?>(null);
 

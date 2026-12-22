@@ -325,6 +325,35 @@ internal sealed class PostgresConversationStore : IConversationStore
         return (int)(open ?? 0L);
     }
 
+    // rescue-callback-follows-the-dial-outcome (design D7): every terminal state plus Resolved, which nothing closes on
+    // its own and which every rescue that reached the customer leaves its original in.
+    private static readonly int[] s_notBeingServedStateValues =
+        [.. s_terminalStateValues, (int)ConversationState.Resolved];
+
+    public async Task<EntityId?> FindOpenOutsideRescueChainAsync(
+        TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct)
+    {
+        // Any channel; the original and the rescue rows of its chain (metadata rescuedFrom = the original) are not the
+        // customer being back. Served by idx_conversations_contact (tenant_id, contact_id, state).
+        var found = await _dataSource.ExecuteScalarAsync<string?>(
+            "SELECT conversation_id FROM conversations " +
+            "WHERE tenant_id = @TenantId AND contact_id = @ContactId " +
+            "  AND state <> ALL(@NotServedStates) " +
+            "  AND conversation_id <> @OriginalId " +
+            $"  AND COALESCE(metadata->>'{CallbackRescueRow.RescuedFromKey}', '') <> @OriginalId " +
+            "ORDER BY created_at DESC, conversation_id DESC " +
+            "LIMIT 1",
+            p =>
+            {
+                p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                p.Add(new NpgsqlParameter("ContactId", NpgsqlDbType.Text) { Value = contactId.Value });
+                p.Add(new NpgsqlParameter("OriginalId", NpgsqlDbType.Text) { Value = originalId.Value });
+                p.Add(new NpgsqlParameter("NotServedStates", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = s_notBeingServedStateValues });
+            },
+            ct);
+        return found is null ? null : EntityId.From(found);
+    }
+
     public async Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(sessionAddress);

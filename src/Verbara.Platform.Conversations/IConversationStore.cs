@@ -30,6 +30,22 @@ public interface IConversationStore
     Task<int> CountOpenByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct);
 
     /// <summary>
+    /// The newest conversation of contact <paramref name="contactId"/> in <paramref name="tenantId"/>, on <b>any</b> channel,
+    /// that is being worked or waited on — any state but the terminal ones
+    /// (<see cref="ConversationStateMachine.TerminalStates"/>) and <see cref="ConversationState.Resolved"/> — other than
+    /// the original <paramref name="originalId"/> and the rescue rows of its chain (the rows whose
+    /// <see cref="CallbackRescueRow.RescuedFromKey"/> is <paramref name="originalId"/>), ordered by creation; <c>null</c>
+    /// when there is none (rescue-callback-follows-the-dial-outcome, design D7: the customer is already back).
+    /// </summary>
+    /// <remarks>
+    /// <c>Resolved</c> is left out on purpose, unlike <see cref="CountOpenByContactAsync"/>: nothing closes a Resolved
+    /// conversation on its own (see <see cref="DeleteClosedBeforeAsync"/>), and every earlier rescue that reached the
+    /// customer left its original Resolved, so counting it would cancel every later rescue of the same customer. Served by
+    /// <c>idx_conversations_contact (tenant_id, contact_id, state)</c>.
+    /// </remarks>
+    Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct);
+
+    /// <summary>
     /// Returns the voice conversation correlated to an Asterisk call <paramref name="voiceLinkedId"/>,
     /// or <see langword="null"/> if none exists. The per-call idempotency lookup the voice bridge
     /// uses to avoid creating a duplicate Conversation for the same physical call.

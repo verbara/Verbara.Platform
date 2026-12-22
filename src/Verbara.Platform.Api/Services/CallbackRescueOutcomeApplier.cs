@@ -22,6 +22,8 @@ namespace Verbara.Platform.Api.Services;
 ///   <item>busy, no answer, congestion → <c>conversation.callback.failed</c>, and the next call scheduled after
 ///   <see cref="VoiceRescueOptions.RetryDelays"/> while the tenant's cap allows one, else escalated <c>max_attempts</c>;</item>
 ///   <item>undialable → <c>conversation.callback.failed</c>, escalated <c>undialable</c>;</item>
+///   <item>the customer already back in another open conversation (design D7) → marker cleared, <c>callbackCancelled</c>,
+///   original resolved, <c>conversation.callback.cancelled</c> naming that conversation;</item>
 ///   <item>no outcome by the deadline → answered when an agent took the row or it is linked to a call still up, else
 ///   <c>conversation.callback.failed</c> (<c>no_outcome</c>) and escalated <c>no_outcome</c>.</item>
 /// </list>
@@ -172,6 +174,41 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     }
 
     /// <summary>
+    /// Cancels the rescue because the customer is already back in <paramref name="otherConversationId"/> (design D7): the
+    /// marker and the next due time cleared, <c>callbackCancelled</c>, the original resolved, from the state
+    /// <paramref name="expected"/> names (no attempt in flight). Only when this transition won does it publish the state
+    /// change and audit <c>conversation.callback.cancelled</c> naming the other conversation.
+    /// </summary>
+    public async Task<bool> CancelAsync(
+        TenantId tenant, EntityId originalId, RescueStepExpectation expected, int attempts, EntityId otherConversationId,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        var target = ResolvedTarget;
+        var original = await _conversations.GetByIdAsync(tenant, originalId, ct).ConfigureAwait(false);
+        var won = await _conversations.TryApplyRescueStepAsync(tenant, originalId, expected, new RescueStepChange
+        {
+            Set = new Dictionary<string, string>(StringComparer.Ordinal) { [CallbackRescueKeys.Cancelled] = "true" },
+            Remove = [CallbackRescueKeys.PendingCallbackEval, CallbackRescueKeys.NextAttemptAt, .. CallbackRescueKeys.DialRecord],
+            NewState = target,
+            At = _time.GetUtcNow(),
+        }, ct).ConfigureAwait(false);
+        if (!won)
+            return false;
+
+        _eventBus.Publish(new ConversationStateChangedEvent(
+            tenant.Value, originalId.Value, nameof(ConversationState.WrapUp), target.ToString()));
+        await WriteAuditAsync(tenant, originalId, "conversation.callback.cancelled", "info", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["former_agent"] = FormerAgent(original),
+            ["attempts"] = attempts.ToString(CultureInfo.InvariantCulture),
+            ["other_conversation"] = otherConversationId.Value,
+        }, ct).ConfigureAwait(false);
+        LogCancelled(originalId.Value, tenant.Value, otherConversationId.Value, attempts);
+        return true;
+    }
+
+    /// <summary>
     /// Completes when every row removal started so far has run: the causal signal a test awaits after it advanced time
     /// past <see cref="VoiceRescueOptions.RowSettle"/>. A settle repeat whose time has not come yet is not waited for.
     /// </summary>
@@ -201,11 +238,15 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         Remove = [CallbackRescueKeys.PendingCallbackEval, CallbackRescueKeys.NextAttemptAt, .. CallbackRescueKeys.DialRecord],
     };
 
-    private async Task<bool> ApplyAnsweredAsync(TenantId tenant, EntityId originalId, string actionId, int attempt, CancellationToken ct)
-    {
-        var target = ConversationStateMachine.CanTransition(ConversationState.WrapUp, ConversationState.Resolved)
+    /// <summary>The state a rescue that ends for the customer moves the original to: Resolved, or Closed where no such edge exists.</summary>
+    private static ConversationState ResolvedTarget =>
+        ConversationStateMachine.CanTransition(ConversationState.WrapUp, ConversationState.Resolved)
             ? ConversationState.Resolved
             : ConversationState.Closed;
+
+    private async Task<bool> ApplyAnsweredAsync(TenantId tenant, EntityId originalId, string actionId, int attempt, CancellationToken ct)
+    {
+        var target = ResolvedTarget;
         var original = await _conversations.GetByIdAsync(tenant, originalId, ct).ConfigureAwait(false);
         var now = _time.GetUtcNow();
         var won = await _conversations.TryApplyRescueStepAsync(tenant, originalId, InFlight(actionId), new RescueStepChange
@@ -392,6 +433,10 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     [LoggerMessage(EventId = 9142, Level = LogLevel.Information,
         Message = "[VOICE-RESCUE] Conversation {ConversationId} (tenant {TenantId}): rescue call {Attempt} answered and enqueued")]
     private partial void LogEnqueued(string conversationId, string tenantId, int attempt);
+
+    [LoggerMessage(EventId = 9194, Level = LogLevel.Information,
+        Message = "[VOICE-RESCUE] Conversation {ConversationId} (tenant {TenantId}): rescue cancelled after {Attempts} calls, the customer is back in conversation {OtherConversationId}")]
+    private partial void LogCancelled(string conversationId, string tenantId, string otherConversationId, int attempts);
 
     [LoggerMessage(EventId = 9190, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] Conversation {ConversationId} (tenant {TenantId}): rescue call {Attempt} failed ({OutcomeClass})")]

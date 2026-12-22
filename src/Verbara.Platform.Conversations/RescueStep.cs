@@ -47,6 +47,12 @@ public static class CallbackRescueKeys
     public const string Enqueued = "callbackEnqueued";
 
     /// <summary>
+    /// <c>"true"</c> once the rescue was cancelled because the customer was already back in another open conversation
+    /// (design D7).
+    /// </summary>
+    public const string Cancelled = "callbackCancelled";
+
+    /// <summary>
     /// The keys of the in-flight attempt record (design D2): written together by the persist step, cleared together by a
     /// refund, an outcome, the deadline or an escalation.
     /// </summary>
@@ -187,6 +193,12 @@ public static class CallbackRescueRow
 
     /// <summary>The value of <see cref="DirectionKey"/> on a rescue row (written by the originator).</summary>
     public const string Direction = "callback-rescue";
+
+    /// <summary>
+    /// The metadata key on a rescue row that holds the id of the original it rescues (written by the originator); the
+    /// rows of one rescue chain are the ones whose value is that original's id.
+    /// </summary>
+    public const string RescuedFromKey = "rescuedFrom";
 
     /// <summary>
     /// The only states a rescue row may be removed in: never offered to an agent (<c>Queued</c>), or left without one
