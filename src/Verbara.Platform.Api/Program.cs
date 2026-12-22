@@ -171,6 +171,9 @@ builder.Services.AddPlatformConversations().AddConversationInactivityClose(); //
 builder.Services.AddPlatformChannels();
 builder.Services.AddPlatformQueues();
 builder.Services.AddInboundRouting().AddLastAgentRoutingOptionsBinding(); // InboundRouting:LastAgent (conversations-return-to-last-agent D1)
+// VoiceRescue (rescue-callback-follows-the-dial-outcome task 1.4): bound and validated on every host, voice or not, so a
+// bad value is refused at the first start rather than the day voice is turned on.
+builder.Services.AddVoiceRescueOptionsBinding();
 builder.Services.AddSwitchboard();
 // Bridges WebChat inbound (which only persists messages) to the queue, mirroring the webhook
 // path, so a visitor's chat reaches an agent. See WebChatInboundRouter.
