@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
-using Verbara.Platform.Audit;
+using Microsoft.Extensions.Options;
+using Verbara.Platform.Api.Health;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
 using Verbara.Platform.Identity;
@@ -19,7 +20,7 @@ namespace Verbara.Platform.Api.Services;
 /// This worker drains that set after the per-tenant grace and, for each call that is WORTHY of
 /// rescue, dials the customer back into their ORIGINAL queue at the FRONT via
 /// <see cref="ICallbackOriginator.SendRescueDialAsync"/> (which pre-creates the new tracked
-/// rescue conversation), then resolves the orphaned original.
+/// rescue conversation). The dial's outcome, not the action response, decides the attempt.
 ///
 /// <para><b>Grace + cancel-on-return:</b> the per-tenant
 /// <see cref="TenantAuthConfig.VoiceCallbackGraceSeconds"/> (default 25) bounds how long after the
@@ -34,10 +35,19 @@ namespace Verbara.Platform.Api.Services;
 /// still present is treated as a normal wrap-up (false positive) and the marker is cleared with no
 /// callback.</para>
 ///
-/// <para><b>Bounded retries (anti-loop):</b> <c>Metadata["callbackAttempts"]</c> is incremented and
-/// persisted BEFORE each originate (so a crash mid-sweep can never loop forever). Past
-/// <see cref="MaxCallbackAttempts"/> the conversation is marked <c>callbackStuck</c> and escalated
-/// (a <c>warning</c> audit) instead of dialed again.</para>
+/// <para><b>One durable attempt per call (rescue-callback-follows-the-dial-outcome, design D2, D5, D8, D10, D11;
+/// Platform/ADR-0054):</b> every write to the original is a conditional <see cref="IConversationStore.TryApplyRescueStepAsync"/>
+/// transition, and only its winner acts. Per original and sweep, in order: an attempt in flight is never called again
+/// (its entry is re-registered from the durable record, and at its deadline the attempt is decided by
+/// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync"/>); the grace; the take step (the first sweep after the
+/// grace that finds the drop worthy sets <c>callbackRescueTaken</c>; an unworthy drop is cleared and never taken); the
+/// tenant cap (1 + <c>voice_callback_max_retries</c>, never more than <see cref="CallbackRescueOutcomeApplier.MaxCallbackAttempts"/>);
+/// the due time (<c>callbackNextAttemptAt</c>, else the end of the grace); the <c>voice_unavailable</c> window (the due
+/// time + <see cref="VoiceRescueOptions.RescueWindow"/> passed with nothing sent); the connection pre-check (nothing is
+/// persisted while the primary AMI connection is down); the resolve step (a not-dialable rescue escalates with no attempt
+/// persisted); the persist step (the attempt counted, its record <c>sending</c>, before anything is sent); the send step
+/// and its D2 state (accepted, uncertain, unsent = refunded, refused = escalated <c>originate_failed</c>). The outcome
+/// itself is applied by the <see cref="CallbackRescueOutcomeApplier"/>, the observer's sink.</para>
 ///
 /// <para><b>Leader-gated (ADR-0022 Phase A.5 pattern):</b> the sweep runs on every voice-capable pod
 /// but only the elected leader for <see cref="CallbackRescueLeaderResources.Sweep"/> acts — a single
@@ -46,38 +56,45 @@ namespace Verbara.Platform.Api.Services;
 /// cluster-connection branch), so this worker + its lease only exist on a clustered voice-AMI pod and
 /// are always Postgres-lease-gated — there is no single-node path and no <c>AlwaysLeader</c> stub.</para>
 ///
-/// <para><b>Idempotent + restart-tolerant:</b> each candidate is re-loaded and re-checked (still in
-/// WrapUp, still pending, not already stuck) before acting, so a raced state change or another pod is
-/// a no-op.</para>
+/// <para><b>Idempotent + restart-tolerant:</b> each candidate is re-loaded before acting, and every write is a
+/// conditional transition, so a raced state change, a late outcome or a pod that lost the lease changes nothing; the
+/// durable attempt record, not the in-memory routing entry, is the truth after a restart.</para>
 /// </summary>
 internal sealed partial class CallbackRescueWorker : BackgroundService
 {
     /// <summary>Default sweep cadence — every 5 s.</summary>
     public static readonly TimeSpan DefaultSweepInterval = TimeSpan.FromSeconds(5);
 
-    /// <summary>Max callback attempts before a conversation is escalated instead of re-dialed.</summary>
-    private const int MaxCallbackAttempts = 3;
+    /// <summary>The grace of a tenant with no auth-config row (the column default).</summary>
+    private const int DefaultGraceSeconds = 25;
+
+    private static readonly IReadOnlyList<string> s_clearKeys = [CallbackRescueKeys.PendingCallbackEval, CallbackRescueKeys.NextAttemptAt];
 
     private readonly IConversationStore _conversations;
     private readonly ICallbackOriginator _originator;
+    private readonly IRescueDialRegistry _registry;
+    private readonly CallbackRescueOutcomeApplier _applier;
     private readonly ITenantAuthConfigStore _authConfigStore;
     private readonly IAgentLivenessStore _liveness;
     private readonly IAgentStore _agents;
-    private readonly IAuditService _audit;
-    private readonly PlatformEventBus _eventBus;
+    private readonly IVoiceConnectionStatus _voice;
     private readonly IClusterLeader _leader;
     private readonly ILogger<CallbackRescueWorker> _logger;
     private readonly TimeProvider _clock;
     private readonly TimeSpan _sweepInterval;
+    private readonly TimeSpan _outcomeMargin;
+    private readonly TimeSpan _rescueWindow;
 
     public CallbackRescueWorker(
         IConversationStore conversations,
         ICallbackOriginator originator,
+        IRescueDialRegistry registry,
+        CallbackRescueOutcomeApplier applier,
         ITenantAuthConfigStore authConfigStore,
         IAgentLivenessStore liveness,
         IAgentStore agents,
-        IAuditService audit,
-        PlatformEventBus eventBus,
+        IVoiceConnectionStatus voice,
+        IOptions<VoiceRescueOptions> options,
         [FromKeyedServices(CallbackRescueLeaderResources.Sweep)] IClusterLeader leader,
         ILogger<CallbackRescueWorker> logger,
         TimeProvider? clock = null,
@@ -85,25 +102,30 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
     {
         ArgumentNullException.ThrowIfNull(conversations);
         ArgumentNullException.ThrowIfNull(originator);
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(applier);
         ArgumentNullException.ThrowIfNull(authConfigStore);
         ArgumentNullException.ThrowIfNull(liveness);
         ArgumentNullException.ThrowIfNull(agents);
-        ArgumentNullException.ThrowIfNull(audit);
-        ArgumentNullException.ThrowIfNull(eventBus);
+        ArgumentNullException.ThrowIfNull(voice);
+        ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(leader);
         ArgumentNullException.ThrowIfNull(logger);
 
         _conversations = conversations;
         _originator = originator;
+        _registry = registry;
+        _applier = applier;
         _authConfigStore = authConfigStore;
         _liveness = liveness;
         _agents = agents;
-        _audit = audit;
-        _eventBus = eventBus;
+        _voice = voice;
         _leader = leader;
         _logger = logger;
         _clock = clock ?? TimeProvider.System;
         _sweepInterval = sweepInterval ?? DefaultSweepInterval;
+        _outcomeMargin = options.Value.OutcomeMargin;
+        _rescueWindow = options.Value.RescueWindow;
     }
 
     /// <inheritdoc />
@@ -149,291 +171,351 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         if (!_leader.IsLeader)
             return;                                   // leader-gated; followers no-op
 
-        var now = _clock.GetUtcNow();
-        var graceCache = new Dictionary<string, int>(StringComparer.Ordinal);   // tenantId -> grace seconds, per-sweep
+        var policies = new Dictionary<string, TenantRescuePolicy>(StringComparer.Ordinal);   // per sweep
 
         foreach (var conv in await _conversations.ListPendingCallbackEvalAsync(ct).ConfigureAwait(false))
         {
             ct.ThrowIfCancellationRequested();
-            await EvaluateAsync(conv.TenantId, conv.ConversationId, now, graceCache, ct).ConfigureAwait(false);
+            try
+            {
+                await EvaluateAsync(conv.TenantId, conv.ConversationId, policies, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // One original's failure (a store blip) must not stop the sweep for every other pending rescue.
+                LogEvaluateFailed(conv.ConversationId.Value, ex);
+            }
         }
     }
 
     private async Task EvaluateAsync(
-        TenantId tenantId, EntityId conversationId, DateTimeOffset now, Dictionary<string, int> graceCache, CancellationToken ct)
+        TenantId tenantId, EntityId conversationId, Dictionary<string, TenantRescuePolicy> policies, CancellationToken ct)
     {
-        var tenantKey = tenantId.Value;
-        if (!graceCache.TryGetValue(tenantKey, out var grace))
+        // Re-load + re-check: a raced state change or another pod must not double-act (and every write below is
+        // conditional on what was read here, design D11).
+        var conv = await _conversations.GetByIdAsync(tenantId, conversationId, ct).ConfigureAwait(false);
+        if (conv is null || conv.State != ConversationState.WrapUp)
+            return;
+        if (!IsTrue(conv, CallbackRescueKeys.PendingCallbackEval) || conv.Metadata.ContainsKey(CallbackRescueKeys.CallbackStuck))
+            return;
+
+        // An attempt in flight is decided by its outcome or its deadline, never by a second call (design D2). A `sending`
+        // record (a restart between persist and response) is treated as uncertain: counted, waiting for the deadline.
+        if (Read(conv, CallbackRescueKeys.DialState) is { Length: > 0 })
         {
-            var cfg = await _authConfigStore.GetAsync(tenantKey, ct).ConfigureAwait(false);
-            grace = cfg?.VoiceCallbackGraceSeconds ?? 25;
-            graceCache[tenantKey] = grace;
+            await SettleAttemptInFlightAsync(conv, ct).ConfigureAwait(false);
+            return;
         }
 
-        // Re-load + re-check (idempotent): a raced state change or another pod must not double-act.
-        var conv = await _conversations.GetByIdAsync(tenantId, conversationId, ct).ConfigureAwait(false);
-        if (conv is null)
-            return;
-        if (conv.State != ConversationState.WrapUp)
-            return;
-        if (!conv.Metadata.TryGetValue("pendingCallbackEval", out var pending) || pending != "true")
-            return;
-        if (conv.Metadata.ContainsKey("callbackStuck"))
-            return;                                   // already escalated
-
-        if (grace <= 0)
+        var now = _clock.GetUtcNow();
+        var policy = await PolicyForAsync(tenantId, policies, ct).ConfigureAwait(false);
+        if (policy.GraceSeconds <= 0)
         {
             await ClearPendingAsync(conv, ct).ConfigureAwait(false);   // tenant disabled voice rescue
             return;
         }
 
         // Grace window (also gives cancel-on-return / transient-blip time).
-        if (!conv.Metadata.TryGetValue("callbackEvalSince", out var sinceRaw)
-            || !DateTimeOffset.TryParse(sinceRaw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var evalSince))
+        if (!TryReadInstant(conv, CallbackRescueKeys.EvalSince, out var evalSince))
         {
             // Missing/corrupt timestamp (the bridge always writes "O") — we can't bound the grace, so
             // clear the marker to self-bound the pending set rather than re-listing it every sweep.
             await ClearPendingAsync(conv, ct).ConfigureAwait(false);
             return;
         }
-        if (now - evalSince.ToUtcInstant() < TimeSpan.FromSeconds(grace))
+
+        var graceEnd = evalSince + TimeSpan.FromSeconds(policy.GraceSeconds);
+        if (now < graceEnd)
             return;                                   // not ready yet
 
-        var attempts = conv.Metadata.TryGetValue("callbackAttempts", out var a) && int.TryParse(
-            a, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
-
-        if (attempts >= MaxCallbackAttempts)
+        // The take step (design D10): once, on the first sweep after the grace that finds the drop worthy. An unworthy
+        // drop (an ordinary wrap-up) is cleared and never taken; a refund, a schedule and the re-arm keep the mark.
+        if (!IsTrue(conv, CallbackRescueKeys.CallbackRescueTaken))
         {
-            await MarkStuckAsync(conv, ct).ConfigureAwait(false);
-            await AuditEscalatedAsync(conv, attempts, "max_attempts", ct).ConfigureAwait(false);
-            await ClearPendingAsync(conv, ct).ConfigureAwait(false);
-            LogCallbackEscalated(conv.ConversationId.Value, tenantKey, attempts);
-            return;
-        }
-
-        // Worthiness: abnormal agent-leg cause OR the owning agent is confirmed gone (liveness backstop).
-        var worthy = conv.Metadata.TryGetValue("agentLegAbnormal", out var abnormal) && abnormal == "true";
-        if (!worthy && conv.Owner is { Kind: ConversationOwnerKind.Agent, OwnerId: { } agentId })
-        {
-            var alive = await _liveness.IsAliveAsync(tenantId, agentId, ct).ConfigureAwait(false);
-            if (!alive)
+            if (!await IsWorthyAsync(conv, ct).ConfigureAwait(false))
             {
-                worthy = true;
+                await ClearPendingAsync(conv, ct).ConfigureAwait(false);   // clean end + agent present → no callback
+                return;
             }
-            else
+
+            if (!await TakeAsync(conv, ct).ConfigureAwait(false))
+                return;                               // another processor changed the original first
+        }
+
+        var attempts = ReadAttempts(conv);
+        var noAttemptInFlight = RescueStepExpectation.PendingWithNoAttemptInFlight(attempts);
+        if (attempts >= policy.Cap)
+        {
+            // The outcome that reached the cap escalates in its own transition; this covers an original whose count
+            // already reached the tenant's cap (an earlier image, or a cap lowered by SQL).
+            await _applier.EscalateAsync(tenantId, conversationId, noAttemptInFlight, attempts, "max_attempts", ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // The due time of the next call (design D5): the retry delay after a failure, else the end of the grace.
+        var due = TryReadInstant(conv, CallbackRescueKeys.NextAttemptAt, out var nextAttemptAt) ? nextAttemptAt : graceEnd;
+        if (now < due)
+            return;
+
+        // Task 2.5 (design D7) checks here, before every call, that the customer is not already back.
+
+        // Local failures are bounded per due call (design D8): a call that has not reached the send within the window
+        // since it fell due goes to the supervisor; a refund does not move the due time.
+        if (now >= due + _rescueWindow)
+        {
+            await _applier.EscalateAsync(tenantId, conversationId, noAttemptInFlight, attempts, "voice_unavailable", ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // The connection pre-check (design D8): nothing is persisted while the primary AMI connection is down.
+        if (!_voice.Read().IsConnected)
+        {
+            LogVoiceUnavailable(conversationId.Value, tenantId.Value);
+            return;
+        }
+
+        // The resolve step (design D1, D2): every "cannot be dialed" answer is known before an attempt is persisted.
+        var number = Read(conv, "callbackNumber");
+        var originQueueId = Read(conv, "originQueueId");
+        var resolution = string.IsNullOrWhiteSpace(number) || string.IsNullOrWhiteSpace(originQueueId)
+            ? RescueDialResolution.Refused(RescueDialNotDialable.NoNumberOrQueue)
+            : await _originator.ResolveRescueDialAsync(tenantId, conversationId, number, EntityId.From(originQueueId), ct)
+                .ConfigureAwait(false);
+        if (resolution.Plan is not { } plan)
+        {
+            await _applier.EscalateAsync(tenantId, conversationId, noAttemptInFlight, attempts, resolution.EscalationReason!, ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // The persist step (design D2): the attempt is counted and its record committed before anything is sent, so an
+        // outcome that beats the action response finds it, and a crash after this line never calls a second time.
+        var attempt = attempts + 1;
+        var rescueId = EntityId.New();
+        var dialId = RescueDialEntry.IdFor(rescueId);
+        var startedAt = _clock.GetUtcNow();
+        var deadline = RescueDialEntry.DeadlineFor(startedAt, _outcomeMargin);
+        var persisted = await _conversations.TryApplyRescueStepAsync(tenantId, conversationId, noAttemptInFlight, new RescueStepChange
+        {
+            Set = new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                var agent = await _agents.GetByIdAsync(tenantId, agentId, ct).ConfigureAwait(false);
-                if (agent?.State == AgentState.Offline)
-                    worthy = true;
-            }
+                [CallbackRescueKeys.CallbackAttempts] = Text(attempt),
+                [CallbackRescueKeys.DialRescueId] = rescueId.Value,
+                [CallbackRescueKeys.DialActionId] = dialId,
+                [CallbackRescueKeys.DialAttempt] = Text(attempt),
+                [CallbackRescueKeys.DialStartedAt] = startedAt.ToString("O", CultureInfo.InvariantCulture),
+                [CallbackRescueKeys.DialDeadline] = deadline.ToString("O", CultureInfo.InvariantCulture),
+                [CallbackRescueKeys.DialState] = CallbackRescueDialState.Sending,
+            },
+        }, ct).ConfigureAwait(false);
+        if (!persisted)
+            return;                                   // a lease hand-off or a late outcome: the other processor's write stands
+
+        // The send step (design D1, D8).
+        RescueDialSendResult sent;
+        try
+        {
+            sent = await _originator.SendRescueDialAsync(plan, rescueId, attempt, startedAt, deadline, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The originator never throws for a send failure; anything else (the rescue row's save) leaves the call
+            // possibly placed as far as this worker knows: uncertain, counted, decided by its outcome or deadline.
+            LogSendThrew(conversationId.Value, rescueId.Value, ex);
+            sent = new RescueDialSendResult(RescueDialSendState.Uncertain, Error: ex.Message);
         }
 
-        if (!worthy)
-        {
-            await ClearPendingAsync(conv, ct).ConfigureAwait(false);   // clean end + agent present → no callback
-            return;
-        }
-
-        var number = conv.Metadata.TryGetValue("callbackNumber", out var num) ? num : null;
-        var originQueueId = conv.Metadata.TryGetValue("originQueueId", out var oq) ? oq : null;
-        if (string.IsNullOrWhiteSpace(number) || string.IsNullOrWhiteSpace(originQueueId))
-        {
-            await MarkStuckAsync(conv, ct).ConfigureAwait(false);
-            await AuditEscalatedAsync(conv, attempts, "no_number_or_queue", ct).ConfigureAwait(false);
-            await ClearPendingAsync(conv, ct).ConfigureAwait(false);
-            LogCallbackEscalated(conv.ConversationId.Value, tenantKey, attempts);
-            return;
-        }
-
-        // Ordering invariant: persist the incremented attempt BEFORE originating (a crash can't loop forever).
-        var nextAttempt = attempts + 1;
-        conv.SetMetadata("callbackAttempts", nextAttempt.ToString(CultureInfo.InvariantCulture));
-        await _conversations.SaveAsync(conv, ct).ConfigureAwait(false);
-
-        // rescue-callback-follows-the-dial-outcome task 2.2: the originator is split into a resolve step and a send step,
-        // and the worker chooses the rescue id. Task 2.3 rewrites this call site (resolve before the persist, the D2
-        // send states, the deadline from the bound VoiceRescue options); until then every outcome but accepted is today's
-        // "not accepted".
-        var ok = false;
-        var resolution = await _originator.ResolveRescueDialAsync(
-            tenantId, conv.ConversationId, number, EntityId.From(originQueueId), ct).ConfigureAwait(false);
-        if (resolution.Plan is { } plan)
-        {
-            var startedAt = _clock.GetUtcNow();
-            var sent = await _originator.SendRescueDialAsync(
-                plan, EntityId.New(), nextAttempt, startedAt,
-                RescueDialEntry.DeadlineFor(startedAt, new VoiceRescueOptions().OutcomeMargin), ct).ConfigureAwait(false);
-            ok = sent.State == RescueDialSendState.Accepted;
-        }
-        if (ok)
-        {
-            await ClearPendingAsync(conv, ct, alsoSetEnqueued: true).ConfigureAwait(false);
-            await ResolveOriginalAsync(conv, ct).ConfigureAwait(false);
-            await AuditEnqueuedAsync(conv, nextAttempt, ct).ConfigureAwait(false);
-            LogCallbackEnqueued(conv.ConversationId.Value, tenantKey, number, nextAttempt);
-        }
-        else if (nextAttempt >= MaxCallbackAttempts)
-        {
-            // Exhausted on this failed dial → escalate instead of leaving it to retry.
-            await MarkStuckAsync(conv, ct).ConfigureAwait(false);
-            await AuditEscalatedAsync(conv, nextAttempt, "originate_failed", ct).ConfigureAwait(false);
-            await ClearPendingAsync(conv, ct).ConfigureAwait(false);
-            LogCallbackEscalated(conv.ConversationId.Value, tenantKey, nextAttempt);
-        }
-        else
-        {
-            // Leave pendingCallbackEval for retry next sweep (attempts already counted).
-            await AuditFailedAsync(conv, nextAttempt, ct).ConfigureAwait(false);
-        }
-    }
-
-    private async Task ClearPendingAsync(Conversation conv, CancellationToken ct, bool alsoSetEnqueued = false)
-    {
-        conv.RemoveMetadata("pendingCallbackEval");
-        if (alsoSetEnqueued)
-            conv.SetMetadata("callbackEnqueued", "true");
-        await _conversations.SaveAsync(conv, ct).ConfigureAwait(false);
-    }
-
-    private async Task MarkStuckAsync(Conversation conv, CancellationToken ct)
-    {
-        conv.SetMetadata("callbackStuck", "true");
-        await _conversations.SaveAsync(conv, ct).ConfigureAwait(false);
+        await ApplySendResultAsync(conv, dialId, attempt, attempts, sent, ct).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// The original WrapUp call is orphaned (its agent is gone) and the customer is now handled by the
-    /// new rescue callback, so move it to a terminal state via the legal WrapUp edge (Resolved preferred,
-    /// else Closed) and publish the existing <see cref="ConversationStateChangedEvent"/>. If neither edge
-    /// is legal the <c>callbackEnqueued</c> marker already set is enough — leave it in WrapUp. Best-effort:
-    /// never throws out of the sweep.
+    /// The send states of design D2, each a transition from <c>sending</c> under this attempt's action id: an outcome
+    /// that was applied first (it may beat the action response) has cleared the record, so the send step loses.
     /// </summary>
-    private async Task ResolveOriginalAsync(Conversation conv, CancellationToken ct)
+    private async Task ApplySendResultAsync(
+        Conversation conv, string dialId, int attempt, int attemptsBefore, RescueDialSendResult sent, CancellationToken ct)
     {
-        try
+        var justPersisted = new RescueStepExpectation
         {
-            var target = ConversationStateMachine.CanTransition(ConversationState.WrapUp, ConversationState.Resolved)
-                ? ConversationState.Resolved
-                : ConversationStateMachine.CanTransition(ConversationState.WrapUp, ConversationState.Closed)
-                    ? ConversationState.Closed
-                    : (ConversationState?)null;
-            if (target is not { } terminal)
-                return;
+            Ownership = RescueOwnership.Pending,
+            DialActionId = dialId,
+            DialStates = CallbackRescueDialState.JustPersisted,
+        };
 
-            var oldState = conv.State;
-            conv.TransitionTo(terminal, _clock.GetUtcNow());
-            conv.UpdatedAt = _clock.GetUtcNow();
-            await _conversations.SaveAsync(conv, ct).ConfigureAwait(false);
-            _eventBus.Publish(new ConversationStateChangedEvent(
-                conv.TenantId.Value, conv.ConversationId.Value, oldState.ToString(), conv.State.ToString()));
-        }
-        catch (Exception ex)
+        switch (sent.State)
         {
-            LogResolveOriginalFailed(conv.ConversationId.Value, ex);
-        }
-    }
+            case RescueDialSendState.Accepted:
+                await SetDialStateAsync(conv, justPersisted, CallbackRescueDialState.Accepted, ct).ConfigureAwait(false);
+                break;
 
-    private async Task AuditEnqueuedAsync(Conversation conv, int attempt, CancellationToken ct)
-    {
-        try
-        {
-            await _audit.RecordAsync(
-                conv.TenantId,
-                category: "conversations",
-                action: "conversation.callback.enqueued",
-                severity: "info",
-                actorId: "system",
-                actorType: "system",
-                targetId: conv.ConversationId.Value,
-                targetType: "Conversation",
-                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+            case RescueDialSendState.Uncertain:
+                await SetDialStateAsync(conv, justPersisted, CallbackRescueDialState.Uncertain, ct).ConfigureAwait(false);
+                break;
+
+            case RescueDialSendState.Unsent:
+                // Definitely never sent (design D8): the attempt is given back; the due time does not move.
+                var refunded = await _conversations.TryApplyRescueStepAsync(conv.TenantId, conv.ConversationId, justPersisted, new RescueStepChange
                 {
-                    ["former_agent"] = conv.Owner?.OwnerId?.Value ?? "",
-                    ["attempt"] = attempt.ToString(CultureInfo.InvariantCulture),
-                },
-                ct: ct).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            LogAuditWriteFailed(conv.ConversationId.Value, ex);
+                    Set = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [CallbackRescueKeys.CallbackAttempts] = Text(attemptsBefore),
+                    },
+                    Remove = CallbackRescueKeys.DialRecord,
+                }, ct).ConfigureAwait(false);
+                if (refunded)
+                    LogRefunded(conv.ConversationId.Value, conv.TenantId.Value, attempt, sent.SkipReason);
+                break;
+
+            case RescueDialSendState.Refused:
+                // Asterisk refused the action: no call, the attempt stays counted, and a refusal is not one of the three
+                // retried causes (design D3): the supervisor gets it at once.
+                await _applier.EscalateAsync(conv.TenantId, conv.ConversationId, justPersisted, attempt, "originate_failed", ct)
+                    .ConfigureAwait(false);
+                break;
         }
     }
 
-    private async Task AuditEscalatedAsync(Conversation conv, int attempts, string reason, CancellationToken ct)
+    private async Task SetDialStateAsync(Conversation conv, RescueStepExpectation expected, string state, CancellationToken ct)
     {
-        try
+        await _conversations.TryApplyRescueStepAsync(conv.TenantId, conv.ConversationId, expected, new RescueStepChange
         {
-            await _audit.RecordAsync(
-                conv.TenantId,
-                category: "conversations",
-                action: "conversation.callback.escalated",
-                severity: "warning",
-                actorId: "system",
-                actorType: "system",
-                targetId: conv.ConversationId.Value,
-                targetType: "Conversation",
-                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["former_agent"] = conv.Owner?.OwnerId?.Value ?? "",
-                    ["attempts"] = attempts.ToString(CultureInfo.InvariantCulture),
-                    ["reason"] = reason,
-                    ["state"] = conv.State.ToString(),
-                },
-                ct: ct).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            LogAuditWriteFailed(conv.ConversationId.Value, ex);
-        }
+            Set = new Dictionary<string, string>(StringComparer.Ordinal) { [CallbackRescueKeys.DialState] = state },
+        }, ct).ConfigureAwait(false);
     }
 
-    private async Task AuditFailedAsync(Conversation conv, int attempt, CancellationToken ct)
+    /// <summary>
+    /// An attempt in flight (design D2): before its deadline, make sure this pod routes its events (a restart or a lease
+    /// move left no entry); at its deadline, decide it from the rescue row.
+    /// </summary>
+    private async Task SettleAttemptInFlightAsync(Conversation conv, CancellationToken ct)
     {
-        try
+        var entry = RescueDialEntry.FromRecord(conv.TenantId, conv.ConversationId, conv.Metadata);
+        if (entry is null)
         {
-            await _audit.RecordAsync(
-                conv.TenantId,
-                category: "conversations",
-                action: "conversation.callback.failed",
-                severity: "warning",
-                actorId: "system",
-                actorType: "system",
-                targetId: conv.ConversationId.Value,
-                targetType: "Conversation",
-                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["former_agent"] = conv.Owner?.OwnerId?.Value ?? "",
-                    ["attempt"] = attempt.ToString(CultureInfo.InvariantCulture),
-                },
-                ct: ct).ConfigureAwait(false);
+            // An incomplete record cannot be routed nor given a deadline: its call may exist, so it is counted and the
+            // supervisor gets it now, as at a deadline with no outcome.
+            LogIncompleteRecord(conv.ConversationId.Value, conv.TenantId.Value);
+            await _applier.EscalateAsync(conv.TenantId, conv.ConversationId, new RescueStepExpectation
+            {
+                Ownership = RescueOwnership.Pending,
+                DialActionId = Read(conv, CallbackRescueKeys.DialActionId) ?? string.Empty,
+                DialStates = CallbackRescueDialState.InFlight,
+            }, ReadAttempts(conv), CallbackRescueOutcomeApplier.NoOutcomeClass, ct).ConfigureAwait(false);
+            return;
         }
-        catch (Exception ex)
+
+        if (_clock.GetUtcNow() < entry.Deadline)
         {
-            LogAuditWriteFailed(conv.ConversationId.Value, ex);
+            if (_registry.RegisterFromRecord(conv.TenantId, conv.ConversationId, conv.Metadata))
+                LogEntryRebuilt(conv.ConversationId.Value, entry.ActionId);
+            return;
         }
+
+        await _applier.ApplyDeadlineAsync(entry, ct).ConfigureAwait(false);
+        _registry.Forget(entry.ActionId);
     }
+
+    private async Task<bool> IsWorthyAsync(Conversation conv, CancellationToken ct)
+    {
+        // Worthiness: abnormal agent-leg cause OR the owning agent is confirmed gone (liveness backstop).
+        if (IsTrue(conv, "agentLegAbnormal"))
+            return true;
+        if (conv.Owner is not { Kind: ConversationOwnerKind.Agent, OwnerId: { } agentId })
+            return false;
+        if (!await _liveness.IsAliveAsync(conv.TenantId, agentId, ct).ConfigureAwait(false))
+            return true;
+        var agent = await _agents.GetByIdAsync(conv.TenantId, agentId, ct).ConfigureAwait(false);
+        return agent?.State == AgentState.Offline;
+    }
+
+    private Task<bool> TakeAsync(Conversation conv, CancellationToken ct) =>
+        _conversations.TryApplyRescueStepAsync(conv.TenantId, conv.ConversationId, new RescueStepExpectation
+        {
+            Ownership = RescueOwnership.Pending,
+            NotTaken = true,
+            DialActionId = string.Empty,
+            DialStates = [string.Empty],
+        }, new RescueStepChange
+        {
+            Set = new Dictionary<string, string>(StringComparer.Ordinal) { [CallbackRescueKeys.CallbackRescueTaken] = "true" },
+        }, ct);
+
+    /// <summary>Clears the marker of an original the rescue does not act on (disabled tenant, unworthy drop, corrupt grace).</summary>
+    private Task<bool> ClearPendingAsync(Conversation conv, CancellationToken ct) =>
+        _conversations.TryApplyRescueStepAsync(
+            conv.TenantId, conv.ConversationId, RescueStepExpectation.PendingWithNoAttemptInFlight(),
+            new RescueStepChange { Remove = s_clearKeys }, ct);
+
+    private async Task<TenantRescuePolicy> PolicyForAsync(
+        TenantId tenantId, Dictionary<string, TenantRescuePolicy> policies, CancellationToken ct)
+    {
+        if (policies.TryGetValue(tenantId.Value, out var policy))
+            return policy;
+        var cfg = await _authConfigStore.GetAsync(tenantId.Value, ct).ConfigureAwait(false);
+        policy = new TenantRescuePolicy(
+            cfg?.VoiceCallbackGraceSeconds ?? DefaultGraceSeconds,
+            CallbackRescueOutcomeApplier.CapFor(cfg?.VoiceCallbackMaxRetries ?? CallbackRescueOutcomeApplier.DefaultMaxRetries));
+        policies[tenantId.Value] = policy;
+        return policy;
+    }
+
+    private static string? Read(Conversation conv, string key) =>
+        conv.Metadata.TryGetValue(key, out var value) ? value : null;
+
+    private static bool IsTrue(Conversation conv, string key) => Read(conv, key) == "true";
+
+    private static int ReadAttempts(Conversation conv) =>
+        int.TryParse(Read(conv, CallbackRescueKeys.CallbackAttempts), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
+
+    private static bool TryReadInstant(Conversation conv, string key, out DateTimeOffset value)
+    {
+        value = default;
+        if (!DateTimeOffset.TryParse(Read(conv, key), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+            return false;
+        value = parsed.ToUtcInstant();
+        return true;
+    }
+
+    private static string Text(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>A tenant's rescue settings, read once per sweep: the grace in seconds and the call cap.</summary>
+    private readonly record struct TenantRescuePolicy(int GraceSeconds, int Cap);
 
     [LoggerMessage(EventId = 9140, Level = LogLevel.Error,
         Message = "Callback-rescue sweep failed.")]
     partial void LogSweepFailed(Exception ex);
 
-    [LoggerMessage(EventId = 9141, Level = LogLevel.Warning,
-        Message = "Callback-rescue acted but audit emission failed for conversation {ConversationId}.")]
-    partial void LogAuditWriteFailed(string conversationId, Exception ex);
+    [LoggerMessage(EventId = 9146, Level = LogLevel.Error,
+        Message = "Callback-rescue could not evaluate conversation {ConversationId}; the next sweep tries again.")]
+    partial void LogEvaluateFailed(string conversationId, Exception ex);
 
-    [LoggerMessage(EventId = 9142, Level = LogLevel.Information,
-        Message = "Conversation {ConversationId} (tenant {TenantId}) rescue callback to {Number} enqueued by callback-rescue sweep (attempt {Attempt}).")]
-    partial void LogCallbackEnqueued(string conversationId, string tenantId, string number, int attempt);
+    [LoggerMessage(EventId = 9147, Level = LogLevel.Information,
+        Message = "[VOICE-RESCUE] Conversation {ConversationId} (tenant {TenantId}): the voice connection is down; no rescue call is counted (design D8).")]
+    partial void LogVoiceUnavailable(string conversationId, string tenantId);
 
-    [LoggerMessage(EventId = 9143, Level = LogLevel.Warning,
-        Message = "Conversation {ConversationId} (tenant {TenantId}) ESCALATED (no callback) by callback-rescue sweep after {Attempts} attempts.")]
-    partial void LogCallbackEscalated(string conversationId, string tenantId, int attempts);
+    [LoggerMessage(EventId = 9148, Level = LogLevel.Information,
+        Message = "[VOICE-RESCUE] Conversation {ConversationId} (tenant {TenantId}): rescue call {Attempt} never sent ({SkipReason}); the attempt is given back.")]
+    partial void LogRefunded(string conversationId, string tenantId, int attempt, Verbara.Sdk.Pro.Dialer.Execution.OriginateSkipReason? skipReason);
 
     [LoggerMessage(EventId = 9144, Level = LogLevel.Critical,
         Message = "[WORKER] {WorkerName} crashed fatally — host will shut down for restart. Reason: {Reason}")]
     partial void LogWorkerCrash(string workerName, string reason, Exception ex);
 
-    [LoggerMessage(EventId = 9145, Level = LogLevel.Warning,
-        Message = "Callback-rescue could not resolve the orphaned original conversation {ConversationId} (callback already enqueued).")]
-    partial void LogResolveOriginalFailed(string conversationId, Exception ex);
+    [LoggerMessage(EventId = 9149, Level = LogLevel.Warning,
+        Message = "[VOICE-RESCUE] Conversation {ConversationId}: the send of rescue {RescueId} threw; the attempt is counted and waits for its outcome or deadline.")]
+    partial void LogSendThrew(string conversationId, string rescueId, Exception ex);
+
+    [LoggerMessage(EventId = 9195, Level = LogLevel.Warning,
+        Message = "[VOICE-RESCUE] Conversation {ConversationId} (tenant {TenantId}) carries an incomplete rescue attempt record; escalated.")]
+    partial void LogIncompleteRecord(string conversationId, string tenantId);
+
+    [LoggerMessage(EventId = 9196, Level = LogLevel.Information,
+        Message = "[VOICE-RESCUE] Conversation {ConversationId}: the routing entry of {ActionId} was rebuilt from its durable record.")]
+    partial void LogEntryRebuilt(string conversationId, string actionId);
 }

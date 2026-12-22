@@ -1,8 +1,10 @@
 using System.Globalization;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
+using Verbara.Platform.Api.Health;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.OutboundTrunk;
 using Verbara.Platform.Audit;
@@ -70,11 +72,13 @@ internal sealed class RescueReplayRig : IDisposable
         // The lab's trunk t-1: an IP trunk with a host is dialable; credentials only (no host) is not (task 0.4).
         var trunks = new FakeTrunkStore().Add(tenant, dialableTrunk ? IpTrunk(1, "pstn-default", TrunkHost) : AuthOnlyTrunk(1, "pstn-default"));
         var executor = new DefaultOriginateExecutor(Pool, NullLogger<DefaultOriginateExecutor>.Instance, timeProvider: Time);
-        // Task 2.2: the send step registers each dial with the outcome observer before it sends. The observer's sink is
-        // the unapplied one until task 2.4 wires the outcome application here.
+        // Task 2.2: the send step registers each dial with the outcome observer before it sends. Task 2.3: the observer's
+        // sink is the outcome applier, which also decides the deadline and the escalations for the worker.
+        Applier = new CallbackRescueOutcomeApplier(
+            Store, AuthConfig, Audit, EventBus, CallLiveness, Options.Create(Rescue), Time,
+            NullLogger<CallbackRescueOutcomeApplier>.Instance);
         Observer = new RescueDialOutcomeObserver(
-            Pool, new UnappliedRescueDialOutcomeSink(), Options.Create(new VoiceRescueOptions()), Time,
-            NullLogger<RescueDialOutcomeObserver>.Instance);
+            Pool, Applier, Options.Create(Rescue), Time, NullLogger<RescueDialOutcomeObserver>.Instance);
         Originator = new CallbackOriginator(
             Store, _queues, _tenants, Contacts, executor, Resolver(null, trunks, "pstn-default"), Observer, Clock,
             NullLogger<CallbackOriginator>.Instance);
@@ -85,8 +89,9 @@ internal sealed class RescueReplayRig : IDisposable
         Leader = leader;
 
         Worker = new CallbackRescueWorker(
-            Store, Originator, AuthConfig, new InMemoryAgentLivenessStore(Time), new InMemoryAgentStore(), Audit, EventBus,
-            leader, NullLogger<CallbackRescueWorker>.Instance, Time);
+            Store, Originator, Observer, Applier, AuthConfig, new InMemoryAgentLivenessStore(Time), new InMemoryAgentStore(),
+            new PrimaryAmiVoiceConnectionStatus(Pool, new ConfigurationBuilder().Build()), Options.Create(Rescue), leader,
+            NullLogger<CallbackRescueWorker>.Instance, Time);
 
         if (withTimeoutWorker)
         {
@@ -122,6 +127,15 @@ internal sealed class RescueReplayRig : IDisposable
     public IClusterLeader Leader { get; }
 
     public RescueDialOutcomeObserver Observer { get; }
+
+    /// <summary>The outcome applier: the observer's sink and the worker's deadline and escalation step (task 2.3).</summary>
+    public CallbackRescueOutcomeApplier Applier { get; }
+
+    /// <summary>The host options the rescue runs with (the design's defaults).</summary>
+    public VoiceRescueOptions Rescue { get; } = new();
+
+    /// <summary>Whether a linked call is still up, for the deadline rule (none is, unless a test says so).</summary>
+    public FakeRescueCallLiveness CallLiveness { get; } = new();
 
     public CallbackOriginator Originator { get; }
 
@@ -188,6 +202,9 @@ internal sealed class RescueReplayRig : IDisposable
         await LetTimersRunAsync();
     }
 
+    /// <summary>Lets every timer, outcome delivery and row removal due by now run (the rig's causal signal).</summary>
+    public Task SettleAsync() => LetTimersRunAsync();
+
     public Task<Conversation?> GetAsync(EntityId id) => Store.GetByIdAsync(Tenant, id, CancellationToken.None);
 
     /// <summary>Every rescue conversation (<c>direction=callback-rescue</c>) of the tenant, whatever its state.</summary>
@@ -224,10 +241,16 @@ internal sealed class RescueReplayRig : IDisposable
     /// work the rescue schedules on <see cref="Time"/> has run by the time it returns; no wall-clock wait is used (the
     /// test tree's sync-fence guard). A fix that hands work to another thread exposes a causal signal for the rig to await.
     /// </summary>
-    private static async Task LetTimersRunAsync()
+    private async Task LetTimersRunAsync()
     {
+        // The observer hands outcomes to the applier off the event loop, and the applier runs a due row-removal repeat on
+        // the thread pool: both expose a causal "idle" signal, awaited here until neither has work left.
         for (var i = 0; i < 3; i++)
+        {
             await Task.Yield();
+            await Observer.WhenIdleAsync();
+            await Applier.WhenIdleAsync();
+        }
     }
 
     public void Dispose()
@@ -235,11 +258,35 @@ internal sealed class RescueReplayRig : IDisposable
         _timeouts?.Dispose();
         Worker.Dispose();
         Observer.Dispose();
+        Applier.Dispose();
         EventBus.Dispose();
     }
 
     private sealed class FakeClock(TimeProvider time) : IClock
     {
         public DateTimeOffset UtcNow => time.GetUtcNow();
+    }
+}
+
+/// <summary>A settable <see cref="IRescueCallLiveness"/>: the linked ids whose call is still up.</summary>
+internal sealed class FakeRescueCallLiveness : IRescueCallLiveness
+{
+    private readonly HashSet<string> _up = new(StringComparer.Ordinal);
+
+    public void SetUp(string linkedId, bool up)
+    {
+        lock (_up)
+        {
+            if (up)
+                _up.Add(linkedId);
+            else
+                _up.Remove(linkedId);
+        }
+    }
+
+    public bool IsCallUp(string linkedId)
+    {
+        lock (_up)
+            return _up.Contains(linkedId);
     }
 }

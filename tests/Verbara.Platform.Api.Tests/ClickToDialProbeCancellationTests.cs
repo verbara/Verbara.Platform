@@ -126,6 +126,9 @@ public sealed class ClickToDialProbeCancellationTests : IAsyncLifetime
             "one singleton executor, so click-to-dial and callbacks share its per-node circuit");
         _host.Services.GetRequiredService<IAgentOutboundDialService>().Should().BeOfType<AgentOutboundDialService>();
         _host.Services.GetRequiredService<ICallbackOriginator>().Should().BeOfType<CallbackOriginator>();
+        // rescue-callback-follows-the-dial-outcome task 2.3: the observer's outcomes reach the applier.
+        _host.Services.GetRequiredService<IRescueDialOutcomeSink>().Should().BeSameAs(
+            _host.Services.GetRequiredService<CallbackRescueOutcomeApplier>());
     }
 
     [Fact]

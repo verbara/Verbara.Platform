@@ -140,9 +140,8 @@ internal interface IRescueDialOutcomeSink
 }
 
 /// <summary>
-/// The sink registered until task 2.4's outcome application replaces it: the observer has already logged the outcome
-/// (event 9180), and nothing is applied, which is today's behaviour (the unfixed rescue reads no outcome). Registered
-/// with <c>TryAdd</c>, so the real sink registered first wins.
+/// A sink that applies nothing, for tests of the dial path alone. The host registers <see cref="CallbackRescueOutcomeApplier"/>
+/// (rescue-callback-follows-the-dial-outcome task 2.3).
 /// </summary>
 internal sealed class UnappliedRescueDialOutcomeSink : IRescueDialOutcomeSink
 {

@@ -1,4 +1,5 @@
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Core;
 
 namespace Verbara.Platform.Api.Tests.Services;
 
@@ -25,4 +26,20 @@ internal sealed class RecordingRescueDialRegistry : IRescueDialRegistry
     }
 
     public void Forget(string actionId) => Forgotten.Add(actionId);
+
+    /// <summary>Every entry rebuilt from a durable record, in order.</summary>
+    public List<RescueDialEntry> Rebuilt { get; } = [];
+
+    public bool RegisterFromRecord(TenantId tenant, EntityId originalId, IReadOnlyDictionary<string, string> metadata)
+    {
+        if (RescueDialEntry.FromRecord(tenant, originalId, metadata) is not { } entry
+            || Tracking.Contains(entry.ActionId, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        Registered.Add(entry);
+        Rebuilt.Add(entry);
+        return true;
+    }
 }

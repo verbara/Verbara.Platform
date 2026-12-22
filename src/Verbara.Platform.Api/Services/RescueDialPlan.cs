@@ -129,4 +129,17 @@ internal interface IRescueDialRegistry
 
     /// <summary>Drops the entry of a dial that is known to have placed no call.</summary>
     void Forget(string actionId);
+
+    /// <summary>
+    /// Registers the entry of the attempt in flight recorded on an original (design D2), when this pod has none for it:
+    /// the sweep's rebuild after a restart or a lease move. Returns whether a new entry was registered.
+    /// </summary>
+    bool RegisterFromRecord(TenantId tenant, EntityId originalId, IReadOnlyDictionary<string, string> metadata);
+}
+
+/// <summary>Whether a call is still up on this pod's voice plane (design D2's deadline rule 1).</summary>
+internal interface IRescueCallLiveness
+{
+    /// <summary>True when a call session with this linked id exists and has not ended.</summary>
+    bool IsCallUp(string linkedId);
 }

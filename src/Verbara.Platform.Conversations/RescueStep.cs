@@ -39,6 +39,38 @@ public static class CallbackRescueKeys
 
     /// <summary>When the next rescue call is due, round-trip format (design D5).</summary>
     public const string NextAttemptAt = "callbackNextAttemptAt";
+
+    /// <summary>When the rescue evaluation started (the drop, or the supervisor re-arm), round-trip format; the grace counts from it.</summary>
+    public const string EvalSince = "callbackEvalSince";
+
+    /// <summary><c>"true"</c> once an answered rescue call reached the origin queue (design D3's answered row).</summary>
+    public const string Enqueued = "callbackEnqueued";
+
+    /// <summary>
+    /// The keys of the in-flight attempt record (design D2): written together by the persist step, cleared together by a
+    /// refund, an outcome, the deadline or an escalation.
+    /// </summary>
+    public static readonly IReadOnlyList<string> DialRecord =
+        [DialRescueId, DialActionId, DialAttempt, DialStartedAt, DialDeadline, DialState];
+}
+
+/// <summary>The values of <see cref="CallbackRescueKeys.DialState"/> (design D2's send states).</summary>
+public static class CallbackRescueDialState
+{
+    /// <summary>The attempt is persisted and its dial is being sent (or the process stopped before its result was known).</summary>
+    public const string Sending = "sending";
+
+    /// <summary>Asterisk accepted the Originate; the outcome is awaited.</summary>
+    public const string Accepted = "accepted";
+
+    /// <summary>The send may have placed a call (design D8); the attempt is counted and awaits an outcome or the deadline.</summary>
+    public const string Uncertain = "uncertain";
+
+    /// <summary>Every state of an attempt in flight: what an outcome or the deadline expects.</summary>
+    public static readonly IReadOnlyList<string> InFlight = [Sending, Accepted, Uncertain];
+
+    /// <summary>What the send step's result expects: the attempt as the persist step left it.</summary>
+    public static readonly IReadOnlyList<string> JustPersisted = [Sending];
 }
 
 /// <summary>Which rescue ownership a <see cref="RescueStepExpectation"/> requires of the original.</summary>

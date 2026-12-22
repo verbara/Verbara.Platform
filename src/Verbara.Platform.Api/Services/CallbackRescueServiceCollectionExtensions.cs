@@ -1,13 +1,19 @@
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Verbara.Platform.Api.Health;
 using Verbara.Platform.Api.Services.OutboundTrunk;
+using Verbara.Platform.Audit;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Conversations.Services;
 using Verbara.Platform.Core;
+using Verbara.Platform.Identity;
 using Verbara.Platform.Queues;
+using Verbara.Platform.Queues.Services;
 using Verbara.Sdk.Live.Server;
+using Verbara.Sdk.Pro.Cluster.Leadership;
 using Verbara.Sdk.Pro.Dialer.Execution;
 using Verbara.Sdk.Pro.MultiTenant;
+using Verbara.Sdk.Sessions.Manager;
 
 namespace Verbara.Platform.Api.Services;
 
@@ -21,10 +27,20 @@ internal static class CallbackRescueServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddCallbackRescue(this IServiceCollection services)
     {
-        // rescue-callback-follows-the-dial-outcome (design D1): the observer reads each rescue dial's outcome from the
-        // primary AMI connection, subscribing on its first dial (nothing at host start). Its sink is the outcome
-        // application (task 2.4); until that lands, the unapplied sink keeps today's behaviour.
-        services.TryAddSingleton<IRescueDialOutcomeSink, UnappliedRescueDialOutcomeSink>();
+        // rescue-callback-follows-the-dial-outcome (design D1, D2, D11): the observer reads each rescue dial's outcome from
+        // the primary AMI connection, subscribing on its first dial (nothing at host start), and hands it to the outcome
+        // applier, which also decides the deadline and the escalations for the worker.
+        services.AddSingleton<IRescueCallLiveness>(sp => new SessionRescueCallLiveness(sp.GetRequiredService<ICallSessionManager>()));
+        services.AddSingleton(sp => new CallbackRescueOutcomeApplier(
+            sp.GetRequiredService<IConversationStore>(),
+            sp.GetRequiredService<ITenantAuthConfigStore>(),
+            sp.GetRequiredService<IAuditService>(),
+            sp.GetRequiredService<PlatformEventBus>(),
+            sp.GetRequiredService<IRescueCallLiveness>(),
+            sp.GetRequiredService<IOptions<VoiceRescueOptions>>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<CallbackRescueOutcomeApplier>>()));
+        services.TryAddSingleton<IRescueDialOutcomeSink>(sp => sp.GetRequiredService<CallbackRescueOutcomeApplier>());
         services.AddSingleton(sp => new RescueDialOutcomeObserver(
             sp.GetRequiredService<VerbaraServerPool>(),
             sp.GetRequiredService<IRescueDialOutcomeSink>(),
@@ -49,7 +65,19 @@ internal static class CallbackRescueServiceCollectionExtensions
 
         // W5b — leader-gated voice callback-rescue worker: the leader gate inside SweepOnceAsync ensures exactly one pod
         // originates rescue callbacks cluster-wide. Mirrors the W5 worker, but voice-gated.
-        services.AddHostedService<CallbackRescueWorker>();
+        services.AddHostedService(sp => new CallbackRescueWorker(
+            sp.GetRequiredService<IConversationStore>(),
+            sp.GetRequiredService<ICallbackOriginator>(),
+            sp.GetRequiredService<IRescueDialRegistry>(),
+            sp.GetRequiredService<CallbackRescueOutcomeApplier>(),
+            sp.GetRequiredService<ITenantAuthConfigStore>(),
+            sp.GetRequiredService<IAgentLivenessStore>(),
+            sp.GetRequiredService<IAgentStore>(),
+            sp.GetRequiredService<IVoiceConnectionStatus>(),
+            sp.GetRequiredService<IOptions<VoiceRescueOptions>>(),
+            sp.GetRequiredKeyedService<IClusterLeader>(CallbackRescueLeaderResources.Sweep),
+            sp.GetRequiredService<ILogger<CallbackRescueWorker>>(),
+            sp.GetRequiredService<TimeProvider>()));
         return services;
     }
 }

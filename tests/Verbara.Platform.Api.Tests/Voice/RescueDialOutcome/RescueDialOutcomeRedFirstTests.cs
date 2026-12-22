@@ -18,7 +18,7 @@ public sealed class RescueDialOutcomeRedFirstTests
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(25);
 
     // (a) A retryable failure: the probe's busy dial (Reason 0, the leg's Hangup cause 17).
-    [RedFirstFact("tasks 2.1-2.4 apply the observed outcome")]
+    [Fact] // green since task 2.3 (red-first, task 1.5)
     public async Task SweepOnceAsync_ShouldKeepTheOriginalPendingAndScheduleTheNextCall_WhenTheCapturedDialIsBusy()
     {
         using var rig = new RescueReplayRig();
@@ -47,7 +47,7 @@ public sealed class RescueDialOutcomeRedFirstTests
 
     // (a') The captured reject of run 2026-12-20-99490829 (Reason 0, cause 21): undialable under design D3 rule 3 here,
     // because the unfixed image set no ChannelId and the leg's Hangup cannot be paired (no cause, an early failure).
-    [RedFirstFact("tasks 2.1-2.4 apply the observed outcome")]
+    [Fact] // green since task 2.3 (red-first, task 1.5)
     public async Task SweepOnceAsync_ShouldEscalateUndialableWithoutASecondCall_WhenTheCapturedDialIsRejected()
     {
         using var rig = new RescueReplayRig();
@@ -93,7 +93,7 @@ public sealed class RescueDialOutcomeRedFirstTests
     }
 
     // (c) The probe's reject (Reason 0; the leg's Hangup cause 21 carries Uniqueid = ChannelId), replayed in capture order.
-    [RedFirstFact("tasks 2.1-2.4 read the cause from the dialed leg")]
+    [Fact] // green since task 2.3 (red-first, task 1.5)
     public async Task SweepOnceAsync_ShouldAuditAnUndialableFailureWithItsCause_WhenTheCapturedLegIsRejected()
     {
         using var rig = new RescueReplayRig();
@@ -112,7 +112,7 @@ public sealed class RescueDialOutcomeRedFirstTests
     // (c) companion: the unfixed rescue's own reject, whose leg kept its own Uniqueid (no ChannelId) and whose response
     // carries Uniqueid <unknown>: no cause is paired (the response's Uniqueid is never a key), and after the cause wait
     // the early Reason 0 is undialable with no cause in the audit.
-    [RedFirstFact("tasks 2.1-2.4 read the cause from the dialed leg")]
+    [Fact] // green since task 2.3 (red-first, task 1.5)
     public async Task SweepOnceAsync_ShouldAuditUndialableWithoutACause_WhenTheLegKeepsItsOwnUniqueid()
     {
         using var rig = new RescueReplayRig();
@@ -129,7 +129,7 @@ public sealed class RescueDialOutcomeRedFirstTests
 
     // tasks.md 0.5 item (3): the reject@5 ghost. A rejected dial whose leg died before the bridge's read left an
     // unlinked Queued rescue row (10/10 at 5 ms and at 20 ms in run 74005fda); design D11's removal rule removes it.
-    [RedFirstFact("tasks 1.8 and 2.4 remove the failed dial's row (design D11)")]
+    [Fact] // green since task 2.3 (red-first, task 1.5)
     public async Task SweepOnceAsync_ShouldLeaveNoRescueRow_WhenTheCapturedRejectLeftAGhostRow()
     {
         using var rig = new RescueReplayRig();
