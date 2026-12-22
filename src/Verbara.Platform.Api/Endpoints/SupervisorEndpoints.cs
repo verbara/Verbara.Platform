@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json.Serialization;
 using Verbara.Platform.Api.Endpoints.Shared;
+using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Services.AgentAssist;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Conversations;
@@ -536,11 +537,24 @@ internal static partial class SupervisorEndpoints
                 agentStore, accountStatus, tenantId, EntityId.From(body.TargetAgentId!), ct))
             return Results.BadRequest(new ErrorResponse(ConversationActor.TargetAgentNotFound));
 
+        // rescue-callback-follows-the-dial-outcome task 2.6 (spec audit round 3, F1): a WrapUp conversation cannot be
+        // transferred (the switchboard refuses both targets, WrapUp only leads to Resolved or Closed), and a voice one may
+        // be owned by the callback rescue, whose steps are conditional patches (design D11). A whole-row save of this
+        // copy would write back the metadata read above over a rescue attempt recorded since, so the refusal comes
+        // first, with the switchboard's own answer, and nothing is saved.
+        if (conv.State == ConversationState.WrapUp)
+            return Results.BadRequest(new ErrorResponse(
+                $"Cannot transition from {conv.State} to {(hasQueue ? ConversationState.Queued : ConversationState.Active)}."));
+
         // Clear failover markers BEFORE the transfer so the transfer's re-load+save carries
         // the cleared state (setting them "false" is not enough — ContainsKey must go false).
-        conv.RemoveMetadata("failoverAttempts");
-        conv.RemoveMetadata("failoverStuck");
-        await conversationStore.SaveAsync(conv, ct);
+        // Saved only when there is a marker to clear: a save with nothing to change would only write back a stale copy.
+        if (conv.Metadata.ContainsKey("failoverAttempts") || conv.Metadata.ContainsKey("failoverStuck"))
+        {
+            conv.RemoveMetadata("failoverAttempts");
+            conv.RemoveMetadata("failoverStuck");
+            await conversationStore.SaveAsync(conv, ct);
+        }
 
         OwnershipResult result;
         if (hasQueue)
@@ -588,7 +602,9 @@ internal static partial class SupervisorEndpoints
     /// can't be transferred to a queue — the live call is already gone — so the supervisor re-arms
     /// the AUTOMATIC rescue instead: clear <c>callbackStuck</c>, reset <c>callbackAttempts</c> to a
     /// fresh cap, and re-stamp <c>pendingCallbackEval</c>/<c>callbackEvalSince</c> so the
-    /// CallbackRescueWorker re-evaluates after the grace and originates a fresh callback.
+    /// CallbackRescueWorker re-evaluates after the grace and originates a fresh callback. The write is one conditional
+    /// transition from stuck to pending (<see cref="CallbackRescueReArm"/>, rescue-callback-follows-the-dial-outcome
+    /// design D11): 409 when the original stopped being stuck after it was read (a concurrent re-arm or close won).
     /// </summary>
     private static async Task<IResult> RetryCallback(
         string id,
@@ -613,13 +629,12 @@ internal static partial class SupervisorEndpoints
             return Results.BadRequest(new ErrorResponse("Conversation is not a stuck voice rescue."));
         }
 
-        // Re-arm the automatic rescue: drop the stuck marker, reset the cap, and re-stamp the
-        // pending-eval markers so the CallbackRescueWorker picks it up after the grace.
-        conv.RemoveMetadata("callbackStuck");
-        conv.SetMetadata("callbackAttempts", "0");
-        conv.SetMetadata("pendingCallbackEval", "true");
-        conv.SetMetadata("callbackEvalSince", clock.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-        await conversationStore.SaveAsync(conv, ct);
+        // Re-arm the automatic rescue (rescue-callback-follows-the-dial-outcome task 2.6, design D11): one conditional
+        // transition from stuck to pending, keyed by what was read above, never a whole-row save of the loaded copy. A
+        // re-arm that lost (another supervisor re-armed it, or a human closed it, since the read) changes nothing and
+        // records nothing.
+        if (!await CallbackRescueReArm.TryReArmAsync(conversationStore, conv, clock.UtcNow, ct))
+            return Results.Conflict(new ErrorResponse("Conversation is no longer a stuck voice rescue."));
 
         // Best-effort audit (mirrors ReassignConversation's shape; a failed audit write must not
         // fail the supervisor's re-arm).

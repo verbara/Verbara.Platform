@@ -171,22 +171,16 @@ internal sealed class OutcomeApplierRig : IDisposable
             .Select(c => (string)c.GetArguments()[2]!)
             .ToList();
 
-    /// <summary>The supervisor's re-arm of a stuck original (task 2.6's transition shape: stuck to pending, record cleared).</summary>
-    public Task<bool> ReArmAsync(RescueDialEntry entry) =>
-        Store.TryApplyRescueStepAsync(Tenant, entry.OriginalId, new RescueStepExpectation
-        {
-            Ownership = RescueOwnership.Stuck,
-            DialActionId = string.Empty,
-            DialStates = [string.Empty],
-        }, new RescueStepChange
-        {
-            Set = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [CallbackRescueKeys.PendingCallbackEval] = "true",
-                [CallbackRescueKeys.EvalSince] = Time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture),
-            },
-            Remove = [CallbackRescueKeys.CallbackStuck, CallbackRescueKeys.NextAttemptAt, .. CallbackRescueKeys.DialRecord],
-        }, CancellationToken.None);
+    /// <summary>
+    /// The supervisor's re-arm of a stuck original, as <c>POST /supervisor/conversations/{id}/retry-callback</c> makes it
+    /// (task 2.6): the production <see cref="CallbackRescueReArm"/> transition from what this rig reads now.
+    /// </summary>
+    public async Task<bool> ReArmAsync(RescueDialEntry entry)
+    {
+        var loaded = await OriginalAsync(entry);
+        return loaded is not null
+            && await CallbackRescueReArm.TryReArmAsync(Store, loaded, Time.GetUtcNow(), CancellationToken.None);
+    }
 
     public void Dispose()
     {
