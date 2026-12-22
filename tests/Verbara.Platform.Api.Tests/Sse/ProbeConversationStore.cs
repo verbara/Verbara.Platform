@@ -113,6 +113,8 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) => inner.DeleteIfNoMessagesAsync(tenantId, conversationId, ct);
     public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) => inner.DeleteClosedBeforeAsync(tenantId, cutoff, ct);
     public Task<bool> TryConditionalCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) => inner.TryConditionalCloseWrapUpAsync(tenantId, conversationId, now, ct);
+    public Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct) => OutAll(inner.ListExpiredWrapUpAsync(tenantId, idleBefore, limit, ct));
+    public Task<bool> TryTimeoutCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) => inner.TryTimeoutCloseWrapUpAsync(tenantId, conversationId, now, ct);
     public Task<bool> TryCommitWrapUpAsync(TenantId tenantId, EntityId conversationId, EntityId ownerAgentId, DateTimeOffset now, CancellationToken ct) => inner.TryCommitWrapUpAsync(tenantId, conversationId, ownerAgentId, now, ct);
     public Task<int> CountActiveWorkAsync(TenantId tenantId, EntityId agentId, CancellationToken ct) => inner.CountActiveWorkAsync(tenantId, agentId, ct);
     public Task<InactivityCloseOutcome?> TryCloseInactiveAsync(TenantId tenantId, InactivityCloseRequest request, CancellationToken ct) => inner.TryCloseInactiveAsync(tenantId, request, ct);

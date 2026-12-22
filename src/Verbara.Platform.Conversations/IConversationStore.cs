@@ -138,6 +138,29 @@ public interface IConversationStore
         TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct);
 
     /// <summary>
+    /// The wrap-up timeout's list (rescue-callback-follows-the-dial-outcome, design D10): the tenant's conversations in
+    /// <see cref="ConversationState.WrapUp"/> idle since before <paramref name="idleBefore"/> (their
+    /// <see cref="Conversation.UpdatedAt"/>, else <see cref="Conversation.CreatedAt"/>), <b>excluding</b> an original
+    /// under rescue evaluation or ownership (metadata <c>pendingCallbackEval == "true"</c> or <c>callbackStuck ==
+    /// "true"</c>), ordered as <see cref="ListByStateAsync"/>, at most <paramref name="limit"/>. Both filters are in the
+    /// query, so rescue-owned rows never take a place in the limit and cannot starve the tenant's other closes.
+    /// </summary>
+    Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(
+        TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct);
+
+    /// <summary>
+    /// The wrap-up timeout's conditional close (rescue-callback-follows-the-dial-outcome, design D10): what
+    /// <see cref="TryConditionalCloseWrapUpAsync"/> does, <b>only if</b> the row is also not under rescue evaluation or
+    /// ownership (metadata <c>pendingCallbackEval</c> and <c>callbackStuck</c> both not <c>"true"</c>). For the timeout
+    /// worker only: a human close keeps calling <see cref="TryConditionalCloseWrapUpAsync"/>, which closes a
+    /// rescue-owned original too. Typification writes none of these keys, so a typified original under rescue is not
+    /// closed here either (spec audit round 3, F3): the rescue or a human close ends it.
+    /// </summary>
+    /// <returns><see langword="true"/> when this caller closed the row.</returns>
+    Task<bool> TryTimeoutCloseWrapUpAsync(
+        TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct);
+
+    /// <summary>
     /// State-and-owner compare-and-set that moves an agent-held conversation into
     /// <see cref="ConversationState.WrapUp"/> (close-chat-without-typification-licence D3): transitions
     /// <paramref name="conversationId"/> <b>only if</b> its state is one of
@@ -168,7 +191,10 @@ public interface IConversationStore
     /// W4 — count of conversations the agent actively OWNS in engaged states
     /// (ConversationStateMachine.ActiveWorkStates). Excludes parked/pre-accept/terminal.
     /// Covers voice + digital. Used by the deferred-pause drain to decide when a
-    /// pending pause may apply.
+    /// pending pause may apply. A <see cref="ConversationState.WrapUp"/> original <b>taken by the voice rescue</b>
+    /// (metadata <c>callbackRescueTaken == "true"</c> or <c>callbackStuck == "true"</c>) is not counted
+    /// (rescue-callback-follows-the-dial-outcome, design D10); one only under evaluation (<c>pendingCallbackEval</c>,
+    /// every answered call for the grace) still is.
     /// </summary>
     Task<int> CountActiveWorkAsync(TenantId tenantId, EntityId agentId, CancellationToken ct);
 

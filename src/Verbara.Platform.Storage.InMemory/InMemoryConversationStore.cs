@@ -343,6 +343,56 @@ internal sealed class InMemoryConversationStore : IConversationStore
         }
     }
 
+    // rescue-callback-follows-the-dial-outcome (design D10): the two predicates of PostgresConversationStore over the
+    // rescue keys; an absent key reads as "".
+    private static bool IsUnderRescue(Conversation c) =>
+        IsTrue(c, CallbackRescueKeys.PendingCallbackEval) || IsTrue(c, CallbackRescueKeys.CallbackStuck);
+
+    private static bool IsTakenByRescue(Conversation c) =>
+        IsTrue(c, CallbackRescueKeys.CallbackRescueTaken) || IsTrue(c, CallbackRescueKeys.CallbackStuck);
+
+    private static bool IsTrue(Conversation c, string key) => c.Metadata.TryGetValue(key, out var v) && v == "true";
+
+    public Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(
+        TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct)
+    {
+        IReadOnlyList<Conversation> result = _items.Values
+            .Where(c => c.TenantId == tenantId && c.State == ConversationState.WrapUp
+                && (c.UpdatedAt ?? c.CreatedAt) < idleBefore
+                && !IsUnderRescue(c))
+            .OrderBy(c => c.QueuePriority)
+            .ThenBy(c => c.CreatedAt)
+            .Take(limit)
+            .ToList();
+        return Task.FromResult(result);
+    }
+
+    public Task<bool> TryTimeoutCloseWrapUpAsync(
+        TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct)
+    {
+        // TryConditionalCloseWrapUpAsync plus the rescue exclusion, read under the lock of the STORED entity; a
+        // whole-row save may replace the stored instance between the lookup and the lock, so re-read it then.
+        var key = (tenantId, conversationId);
+        while (true)
+        {
+            if (!_items.TryGetValue(key, out var conv))
+                return Task.FromResult(false);
+
+            lock (conv)
+            {
+                if (!_items.TryGetValue(key, out var current) || !ReferenceEquals(current, conv))
+                    continue;
+
+                if (conv.State != ConversationState.WrapUp || IsUnderRescue(conv))
+                    return Task.FromResult(false);
+
+                conv.TransitionTo(ConversationState.Closed, now);
+                conv.UpdatedAt = now;
+                return Task.FromResult(true);
+            }
+        }
+    }
+
     public Task<bool> TryCommitWrapUpAsync(
         TenantId tenantId, EntityId conversationId, EntityId ownerAgentId, DateTimeOffset now, CancellationToken ct)
     {
@@ -374,7 +424,8 @@ internal sealed class InMemoryConversationStore : IConversationStore
             c.TenantId == tenantId &&
             c.Owner is { Kind: ConversationOwnerKind.Agent } owner &&
             owner.OwnerId == agentId &&
-            ConversationStateMachine.IsActiveWork(c.State));
+            ConversationStateMachine.IsActiveWork(c.State) &&
+            !(c.State == ConversationState.WrapUp && IsTakenByRescue(c)));
         return Task.FromResult(count);
     }
 

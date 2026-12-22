@@ -80,6 +80,10 @@ internal sealed class DoubleSaveConversationStore(IConversationStore inner) : IC
         inner.ListByStateAsync(tenantId, state, limit, ct);
     public Task<bool> TryConditionalCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) =>
         inner.TryConditionalCloseWrapUpAsync(tenantId, conversationId, now, ct);
+    public Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct) =>
+        inner.ListExpiredWrapUpAsync(tenantId, idleBefore, limit, ct);
+    public Task<bool> TryTimeoutCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) =>
+        inner.TryTimeoutCloseWrapUpAsync(tenantId, conversationId, now, ct);
     public Task<bool> TryCommitWrapUpAsync(
         TenantId tenantId, EntityId conversationId, EntityId ownerAgentId, DateTimeOffset now, CancellationToken ct) =>
         inner.TryCommitWrapUpAsync(tenantId, conversationId, ownerAgentId, now, ct);

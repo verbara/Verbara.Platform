@@ -404,6 +404,14 @@ public sealed class CollectReasonNodeHandlerTests
             TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) =>
             Task.FromResult(false);
 
+        public Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(
+            TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<Conversation>>([]);
+
+        public Task<bool> TryTimeoutCloseWrapUpAsync(
+            TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) =>
+            Task.FromResult(false);
+
         public Task<bool> TryCommitWrapUpAsync(
             TenantId tenantId, EntityId conversationId, EntityId ownerAgentId, DateTimeOffset now, CancellationToken ct) =>
             Task.FromResult(false);
