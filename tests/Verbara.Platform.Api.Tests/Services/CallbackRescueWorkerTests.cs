@@ -374,19 +374,33 @@ public sealed class CallbackRescueWorkerTests
 
     /// <summary>
     /// Hand-rolled recording fake for the internal <see cref="ICallbackOriginator"/> (it is not
-    /// DynamicProxy-visible from the test assembly, so NSubstitute cannot proxy it). Records each
-    /// originate call and returns <see cref="NextResult"/> (default <c>true</c> = accepted).
+    /// DynamicProxy-visible from the test assembly, so NSubstitute cannot proxy it). The resolve step always returns a
+    /// plan (the fake carries the origin queue id as the plan's Asterisk queue); each send step is recorded and returns
+    /// accepted when <see cref="NextResult"/> is <c>true</c> (the default), refused otherwise.
     /// </summary>
     private sealed class FakeCallbackOriginator : ICallbackOriginator
     {
         public bool NextResult { get; set; } = true;
         public List<OriginateCall> Calls { get; } = [];
 
-        public Task<bool> OriginateCallbackAsync(
-            TenantId tenantId, string number, EntityId originQueueId, EntityId rescuedFrom, int callbackAttempts, CancellationToken ct)
+        public Task<RescueDialResolution> ResolveRescueDialAsync(
+            TenantId tenantId, EntityId rescuedFrom, string number, EntityId originQueueId, CancellationToken ct) =>
+            Task.FromResult(RescueDialResolution.Dialable(new RescueDialPlan
+            {
+                Tenant = tenantId,
+                OriginalId = rescuedFrom,
+                DialNumber = number,
+                AsteriskQueue = originQueueId.Value,
+                Target = new Verbara.Platform.Api.Services.OutboundTrunk.DialableTrunkTarget(1, "t-1", "198.51.100.7"),
+                CallerId = "",
+                CsatMark = false,
+            }));
+
+        public Task<RescueDialSendResult> SendRescueDialAsync(
+            RescueDialPlan plan, EntityId rescueId, int attempt, DateTimeOffset startedAt, DateTimeOffset deadline, CancellationToken ct)
         {
-            Calls.Add(new OriginateCall(tenantId, number, originQueueId, rescuedFrom, callbackAttempts));
-            return Task.FromResult(NextResult);
+            Calls.Add(new OriginateCall(plan.Tenant, plan.DialNumber, EntityId.From(plan.AsteriskQueue), plan.OriginalId, attempt));
+            return Task.FromResult(new RescueDialSendResult(NextResult ? RescueDialSendState.Accepted : RescueDialSendState.Refused));
         }
 
         public sealed record OriginateCall(

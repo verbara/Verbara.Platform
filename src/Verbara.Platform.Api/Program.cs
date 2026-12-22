@@ -1130,24 +1130,9 @@ if (!string.IsNullOrEmpty(clusterConn))
                         Verbara.Platform.Api.Services.VoiceLeaderResources.AmiOwner),
                     sp.GetRequiredService<Verbara.Platform.Core.IClock>(),
                     sp.GetRequiredService<ILogger<Verbara.Platform.Api.Services.AgentOutboundDialService>>()));
-            // W5b voice caller-rescue: originates a callback to a dropped customer into their origin queue
-            // at the front (QUEUE_PRIO). Reuses the same originate executor + trunk resolver as click-to-dial. NOT leader-gated here — the leader-gated CallbackRescueWorker
-            // (task A6) holds the AMI-owner lease and invokes it.
-            builder.Services.AddSingleton<Verbara.Platform.Api.Services.ICallbackOriginator>(sp =>
-                new Verbara.Platform.Api.Services.CallbackOriginator(
-                    sp.GetRequiredService<Verbara.Platform.Conversations.IConversationStore>(),
-                    sp.GetRequiredService<Verbara.Platform.Queues.IQueueStore>(),
-                    sp.GetRequiredService<Verbara.Sdk.Pro.MultiTenant.ITenantStore>(),
-                    sp.GetRequiredService<Verbara.Platform.Conversations.Services.IContactIdentityResolver>(),
-                    sp.GetRequiredService<Verbara.Sdk.Pro.Dialer.Execution.OriginateExecutorBase>(),
-                    sp.GetRequiredService<Verbara.Platform.Api.Services.OutboundTrunk.DialableTrunkResolver>(),
-                    sp.GetRequiredService<Verbara.Platform.Core.IClock>(),
-                    sp.GetRequiredService<ILogger<Verbara.Platform.Api.Services.CallbackOriginator>>()));
-            // W5b — leader-gated voice callback-rescue worker. Registered ONLY on a voice-AMI pod
-            // (its ICallbackOriginator dependency exists only here, and voice itself requires the
-            // cluster connection): the leader gate inside SweepOnceAsync ensures exactly one pod
-            // originates rescue callbacks cluster-wide. Mirrors the W5 worker, but voice-gated.
-            builder.Services.AddHostedService<Verbara.Platform.Api.Services.CallbackRescueWorker>();
+            // W5b voice caller-rescue: the dial-outcome observer, the originator (same executor + trunk resolver as
+            // click-to-dial) and the leader-gated CallbackRescueWorker. Only here: voice requires the cluster connection.
+            builder.Services.AddCallbackRescue();
             // supervisor-silent-listen (Platform/ADR-0042) — leader-gated silent audio listen; AMI observed on first use.
             builder.Services.AddSupervisorListen(builder.Configuration);
         }

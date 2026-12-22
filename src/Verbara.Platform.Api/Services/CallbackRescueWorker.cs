@@ -18,7 +18,7 @@ namespace Verbara.Platform.Api.Services;
 /// (<c>agentLegAbnormal</c>, <c>callbackEvalSince</c>, <c>callbackNumber</c>, <c>originQueueId</c>).
 /// This worker drains that set after the per-tenant grace and, for each call that is WORTHY of
 /// rescue, dials the customer back into their ORIGINAL queue at the FRONT via
-/// <see cref="ICallbackOriginator.OriginateCallbackAsync"/> (which pre-creates the new tracked
+/// <see cref="ICallbackOriginator.SendRescueDialAsync"/> (which pre-creates the new tracked
 /// rescue conversation), then resolves the orphaned original.
 ///
 /// <para><b>Grace + cancel-on-return:</b> the per-tenant
@@ -250,8 +250,21 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         conv.SetMetadata("callbackAttempts", nextAttempt.ToString(CultureInfo.InvariantCulture));
         await _conversations.SaveAsync(conv, ct).ConfigureAwait(false);
 
-        var ok = await _originator.OriginateCallbackAsync(
-            tenantId, number, EntityId.From(originQueueId), conv.ConversationId, nextAttempt, ct).ConfigureAwait(false);
+        // rescue-callback-follows-the-dial-outcome task 2.2: the originator is split into a resolve step and a send step,
+        // and the worker chooses the rescue id. Task 2.3 rewrites this call site (resolve before the persist, the D2
+        // send states, the deadline from the bound VoiceRescue options); until then every outcome but accepted is today's
+        // "not accepted".
+        var ok = false;
+        var resolution = await _originator.ResolveRescueDialAsync(
+            tenantId, conv.ConversationId, number, EntityId.From(originQueueId), ct).ConfigureAwait(false);
+        if (resolution.Plan is { } plan)
+        {
+            var startedAt = _clock.GetUtcNow();
+            var sent = await _originator.SendRescueDialAsync(
+                plan, EntityId.New(), nextAttempt, startedAt,
+                RescueDialEntry.DeadlineFor(startedAt, new VoiceRescueOptions().OutcomeMargin), ct).ConfigureAwait(false);
+            ok = sent.State == RescueDialSendState.Accepted;
+        }
         if (ok)
         {
             await ClearPendingAsync(conv, ct, alsoSetEnqueued: true).ConfigureAwait(false);

@@ -13,14 +13,26 @@ namespace Verbara.Platform.Api.Services;
 internal interface ICallbackOriginator
 {
     /// <summary>
-    /// Originates a rescue callback to <paramref name="number"/>, routing the answered customer into
-    /// their origin queue (<paramref name="originQueueId"/>) at the FRONT (Asterisk QUEUE_PRIO). Creates a
-    /// tracked Conversation (Queued, Voice, metadata rescuedFrom + callbackAttempts + direction=callback-rescue)
-    /// BEFORE the Originate is sent, so the bridge can link the call to it at CallStarted; a rejected Originate
-    /// removes it again (no orphan), a thrown one keeps it. Returns true iff the Originate was accepted.
-    /// Caller MUST be leader-gated (the AMI single-writer contract) — the CallbackRescueWorker is.
+    /// The resolve step of a rescue dial (rescue-callback-follows-the-dial-outcome, design D1): normalizes the number,
+    /// loads the origin queue (the Asterisk queue name and the CSAT mark), resolves the outbound trunk and reads the
+    /// tenant's caller id. Returns a dial plan, or a not-dialable reason (<c>no_number_or_queue</c> for an empty normalized
+    /// number or a missing queue, <c>no_trunk</c> for no trunk or a trunk with no dialable host). It writes nothing, so the
+    /// worker runs it before it persists an attempt (design D2).
     /// </summary>
-    Task<bool> OriginateCallbackAsync(TenantId tenantId, string number, EntityId originQueueId, EntityId rescuedFrom, int callbackAttempts, CancellationToken ct);
+    Task<RescueDialResolution> ResolveRescueDialAsync(
+        TenantId tenantId, EntityId rescuedFrom, string number, EntityId originQueueId, CancellationToken ct);
+
+    /// <summary>
+    /// The send step of a rescue dial (design D1, D2, D8): saves the rescue conversation <paramref name="rescueId"/>
+    /// (Queued, Voice) BEFORE the Originate (#759), builds the action from <paramref name="plan"/> with
+    /// <c>ActionId = ChannelId = "rescue-" + rescueId</c>, registers the routing entry with the dial-outcome observer and
+    /// then hands the action to Pro's executor. It never resolves again. Returns accepted, unsent (with Pro's skip reason;
+    /// the row is removed), uncertain (the row and the entry are kept) or refused (the row is removed). The worker has
+    /// already persisted the attempt at <paramref name="startedAt"/>, with <paramref name="deadline"/>. Never throws for a
+    /// send failure. Caller MUST be leader-gated (the AMI single-writer contract) — the CallbackRescueWorker is.
+    /// </summary>
+    Task<RescueDialSendResult> SendRescueDialAsync(
+        RescueDialPlan plan, EntityId rescueId, int attempt, DateTimeOffset startedAt, DateTimeOffset deadline, CancellationToken ct);
 }
 
 /// <summary>
@@ -44,9 +56,14 @@ internal interface ICallbackOriginator
 /// just links — the agent-only screen-pop branch is skipped). The Conversation row is persisted BEFORE the
 /// Originate: the async Originate returns only once the customer answers or the dial fails, while CallStarted reaches
 /// the bridge as soon as the leg exists, so a row saved afterwards is missed and the bridge would create a second
-/// Conversation for the call (issue #759). A rejected Originate deletes the row again, so a refused dial never leaves
-/// an orphan; a thrown Originate keeps it, because the call may exist (an unanswered row is closed by the queue-timeout
-/// sweep).</para>
+/// Conversation for the call (issue #759). A refused or definitely-unsent Originate deletes the row again, so it never
+/// leaves an orphan; an uncertain one (a throw, <c>FailedAfterWrite</c>) keeps it, because the call may exist
+/// (rescue-callback-follows-the-dial-outcome, design D2, D8).</para>
+///
+/// <para>The dial is split in two (design D1): <see cref="ResolveRescueDialAsync"/> reads Platform configuration and
+/// writes nothing, so the worker learns that a rescue cannot be dialed before it persists an attempt;
+/// <see cref="SendRescueDialAsync"/> dials the resolved plan under the rescue id the worker chose
+/// (<c>ActionId = ChannelId = "rescue-" + rescueId</c>), registering the dial with the outcome observer before it sends.</para>
 ///
 /// <para>DNC is intentionally SKIPPED — a rescue callback returns a call to someone who just called us;
 /// DNC (cold-outbound compliance) does not apply. The caller (<c>CallbackRescueWorker</c>, task A6) MUST
@@ -71,6 +88,7 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
     private readonly IContactIdentityResolver _contacts;
     private readonly OriginateExecutorBase _originate;
     private readonly DialableTrunkResolver _trunks;
+    private readonly IRescueDialRegistry _registry;
     private readonly IClock _clock;
     private readonly ILogger<CallbackOriginator> _logger;
 
@@ -81,6 +99,7 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         IContactIdentityResolver contacts,
         OriginateExecutorBase originate,
         DialableTrunkResolver trunks,
+        IRescueDialRegistry registry,
         IClock clock,
         ILogger<CallbackOriginator> logger)
     {
@@ -90,16 +109,20 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         _contacts = contacts;
         _originate = originate;
         _trunks = trunks;
+        _registry = registry;
         _clock = clock;
         _logger = logger;
     }
 
-    public async Task<bool> OriginateCallbackAsync(
-        TenantId tenantId, string number, EntityId originQueueId, EntityId rescuedFrom, int callbackAttempts, CancellationToken ct)
+    public async Task<RescueDialResolution> ResolveRescueDialAsync(
+        TenantId tenantId, EntityId rescuedFrom, string number, EntityId originQueueId, CancellationToken ct)
     {
         var dialNumber = DialNumber.Normalize(number);
         if (string.IsNullOrEmpty(dialNumber))
-            return false;
+        {
+            LogNoNumber(rescuedFrom.Value);
+            return RescueDialResolution.Refused(RescueDialNotDialable.NoNumberOrQueue);
+        }
 
         // Origin queue → the [stasis-queue] QUEUE_NAME convention "{tenant}-{queue.Name}" (mirrors the
         // inbound consumer + blind transfer). The same queue the customer was dropped from.
@@ -107,34 +130,56 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         if (queue is null)
         {
             LogQueueNotFound(originQueueId.Value, rescuedFrom.Value);
-            return false;
+            return RescueDialResolution.Refused(RescueDialNotDialable.NoNumberOrQueue);
         }
-        var asteriskQueue = $"{tenantId.Value}-{queue.Name}";
 
         // The tenant's outbound route trunk, else the default trunk by name. No trunk, or a trunk with no
-        // dialable host → cannot dial out; the worker's not-accepted path takes over.
+        // dialable host → cannot dial out: the rescue goes to the supervisor with no attempt spent (design D1, D8).
         var resolution = await _trunks.ResolveAsync(tenantId, dialNumber, ct).ConfigureAwait(false);
         if (resolution.Kind == DialableTrunkResolutionKind.NoTrunk)
         {
             LogNoTrunk(dialNumber, rescuedFrom.Value);
-            return false;
+            return RescueDialResolution.Refused(RescueDialNotDialable.NoTrunk);
         }
 
-        if (resolution.Kind == DialableTrunkResolutionKind.NotDialable)
+        if (resolution.Kind == DialableTrunkResolutionKind.NotDialable || resolution.Target is null)
         {
-            LogTrunkNotDialable(resolution.TrunkId!.Value, rescuedFrom.Value);
-            return false;
+            LogTrunkNotDialable(resolution.TrunkId ?? 0, rescuedFrom.Value);
+            return RescueDialResolution.Refused(RescueDialNotDialable.NoTrunk);
         }
 
         // Caller ID: the tenant outbound setting (empty → the dialplan/trunk default is presented).
         var tenant = await _tenants.GetAsync(tenantId.Value, ct).ConfigureAwait(false);
-        var callerId = tenant?.Options.OutboundCallerId ?? "";
 
-        // The Conversation id IS the correlation id stamped on the Originate — the bridge links by id. The row is
+        return RescueDialResolution.Dialable(new RescueDialPlan
+        {
+            Tenant = tenantId,
+            OriginalId = rescuedFrom,
+            DialNumber = dialNumber,
+            AsteriskQueue = $"{tenantId.Value}-{queue.Name}",
+            Target = resolution.Target,
+            CallerId = tenant?.Options.OutboundCallerId ?? "",
+            // csat-reaches-the-customer (design D-voice-moment "Correlation"): a rescue callback on a CSAT-enabled queue
+            // is marked like an inbound call, so the rescued customer is surveyed on the rescue conversation.
+            CsatMark = CsatQueueMark.Applies(queue),
+        });
+    }
+
+    public async Task<RescueDialSendResult> SendRescueDialAsync(
+        RescueDialPlan plan, EntityId rescueId, int attempt, DateTimeOffset startedAt, DateTimeOffset deadline, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
+        var tenantId = plan.Tenant;
+        var rescuedFrom = plan.OriginalId;
+        var dialNumber = plan.DialNumber;
+
+        // The rescue id comes from the worker (design D1): it IS the conversation id the bridge links by
+        // (VERBARA_OUTBOUND_ID), and "rescue-" + it is both the action id and the pre-assigned channel id. The row is
         // persisted before the Originate (see the class remarks, #759) and never saved again by this method: once the
         // dial is out the bridge may already have stamped the call's linked id on it, and a second save of this copy
         // would clear that link.
-        var conversationId = EntityId.New();
+        var dialId = RescueDialEntry.IdFor(rescueId);
 
         // Same customer as the dropped call → reuse the original conversation's ContactId. The original
         // is in WrapUp (the dead-leg flow parks it there) so it should always load; if it is gone, resolve
@@ -143,7 +188,7 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
 
         var conversation = new Conversation
         {
-            ConversationId = conversationId,
+            ConversationId = rescueId,
             TenantId = tenantId,
             ContactId = contactId,
             Channel = ChannelType.Voice,
@@ -156,55 +201,89 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         };
         conversation.SetMetadata(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
         conversation.SetMetadata("rescuedFrom", rescuedFrom.Value);
-        conversation.SetMetadata("callbackAttempts", callbackAttempts.ToString(CultureInfo.InvariantCulture));
+        conversation.SetMetadata(CallbackRescueKeys.CallbackAttempts, attempt.ToString(CultureInfo.InvariantCulture));
         await _conversations.SaveAsync(conversation, ct).ConfigureAwait(false);
 
         var action = new OriginateAction
         {
-            Channel = resolution.Target!.Channel(dialNumber),
+            ActionId = dialId,
+            ChannelId = dialId,
+            Channel = plan.Target.Channel(dialNumber),
             Context = StasisInboundConsumer.StasisQueueContext,
             Exten = StasisInboundConsumer.QueueEntryExtension,
             Priority = 1,
             IsAsync = true,
             Timeout = OriginateTimeoutMs,
         };
-        if (!string.IsNullOrEmpty(callerId))
-            action.CallerId = callerId;
+        if (!string.IsNullOrEmpty(plan.CallerId))
+            action.CallerId = plan.CallerId;
         action.SetVariable(TenantVariable, tenantId.Value);
-        action.SetVariable(StasisInboundConsumer.QueueNameVariable, asteriskQueue);
-        action.SetVariable(OutboundIdVariable, conversationId.Value);
+        action.SetVariable(StasisInboundConsumer.QueueNameVariable, plan.AsteriskQueue);
+        action.SetVariable(OutboundIdVariable, rescueId.Value);
         action.SetVariable(QueuePrioVariable, FrontOfQueuePriority);
-        // csat-reaches-the-customer (design D-voice-moment "Correlation"): a rescue callback on a CSAT-enabled queue is
-        // marked like an inbound call, so the rescued customer is surveyed on the rescue conversation, which the bridge
-        // links by the call's linked id (cell 0.3b, PLT-CSAT-10, after #760). Unmarked otherwise.
-        if (CsatQueueMark.Applies(queue))
+        if (plan.CsatMark)
         {
             action.SetVariable(CsatQueueMark.OfferVariable, CsatQueueMark.OfferValue);
             action.SetVariable(CsatQueueMark.QueueOptionsVariable, CsatQueueMark.QueueOptionsValue);
         }
 
+        // Registered before the send (design D1, D2): an outcome that beats the action response still finds its entry.
+        var entry = new RescueDialEntry
+        {
+            Tenant = tenantId,
+            OriginalId = rescuedFrom,
+            RescueId = rescueId,
+            Attempt = attempt,
+            ActionId = dialId,
+            ChannelId = dialId,
+            StartedAt = startedAt,
+            Deadline = deadline,
+        };
+
         OriginateResult result;
         try
         {
-            result = await _originate.ExecuteAsync(action, PrimaryNode, ct).ConfigureAwait(false);
+            result = await _registry.DialAsync(
+                entry, sendCt => _originate.ExecuteAsync(action, PrimaryNode, sendCt).AsTask(), ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // The outcome is unknown and the call may exist: keep the row so the bridge can link it. If no call
-            // follows, the queue-timeout sweep closes it Abandoned.
-            LogOriginateThrew(conversationId.Value, dialNumber, ex.Message);
-            return false;
+            // The outcome is unknown and the call may exist (an action-response timeout, the caller's cancellation, any
+            // other throw: design D8): keep the row so the bridge can link it, and the entry so its outcome still routes.
+            // The attempt stays counted until an outcome or its deadline.
+            LogOriginateThrew(rescueId.Value, dialNumber, ex.Message);
+            return new RescueDialSendResult(RescueDialSendState.Uncertain, Error: ex.Message);
         }
 
-        if (!result.Success)
+        if (result.Success)
         {
-            LogOriginateRejected(conversationId.Value, dialNumber, result.ErrorMessage ?? "rejected");
-            await RemoveRejectedAsync(tenantId, conversationId).ConfigureAwait(false);
-            return false;
+            LogCallback(rescueId.Value, dialNumber, plan.AsteriskQueue, rescuedFrom.Value);
+            return new RescueDialSendResult(RescueDialSendState.Accepted);
         }
 
-        LogCallback(conversationId.Value, dialNumber, asteriskQueue, rescuedFrom.Value);
-        return true;
+        var error = result.ErrorMessage ?? "rejected";
+        if (result.SkipReason is { } skip)
+        {
+            var state = RescueDialSkipReasons.StateOf(skip);
+            if (state == RescueDialSendState.Unsent)
+            {
+                // Definitely never sent: no call can exist (design D8), so the row and the entry go and the attempt is refunded.
+                LogOriginateUnsent(rescueId.Value, dialNumber, skip.ToString(), error);
+                _registry.Forget(dialId);
+                await RemoveRejectedAsync(tenantId, rescueId).ConfigureAwait(false);
+                return new RescueDialSendResult(RescueDialSendState.Unsent, skip, error);
+            }
+
+            // FailedAfterWrite, or a reason this table does not name: the call may exist.
+            LogOriginateUncertain(rescueId.Value, dialNumber, skip.ToString(), error);
+            return new RescueDialSendResult(RescueDialSendState.Uncertain, skip, error);
+        }
+
+        // Asterisk refused the action (or the node is missing): no channel was created, nothing can have linked the row.
+        LogOriginateRejected(rescueId.Value, dialNumber, error);
+        _registry.Forget(dialId);
+        await RemoveRejectedAsync(tenantId, rescueId).ConfigureAwait(false);
+        return new RescueDialSendResult(RescueDialSendState.Refused, Error: error);
     }
 
     /// <summary>
@@ -240,6 +319,10 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         Message = "[VOICE-RESCUE] Origin queue {QueueId} not found for rescue of {RescuedFrom} — aborting callback")]
     private partial void LogQueueNotFound(string queueId, string rescuedFrom);
 
+    [LoggerMessage(EventId = 9151, Level = LogLevel.Warning,
+        Message = "[VOICE-RESCUE] The callback number of {RescuedFrom} normalizes to nothing — aborting callback")]
+    private partial void LogNoNumber(string rescuedFrom);
+
     [LoggerMessage(EventId = 9152, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] No trunk available to call back {Number} (rescue of {RescuedFrom}) — aborting")]
     private partial void LogNoTrunk(string number, string rescuedFrom);
@@ -263,4 +346,12 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
     [LoggerMessage(EventId = 9157, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] Rescue conversation {ConversationId} of a rejected callback could not be removed: {Reason}")]
     private partial void LogRejectedCleanupFailed(string conversationId, string reason);
+
+    [LoggerMessage(EventId = 9158, Level = LogLevel.Warning,
+        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({Number}) never sent ({SkipReason}): {Reason}")]
+    private partial void LogOriginateUnsent(string conversationId, string number, string skipReason, string reason);
+
+    [LoggerMessage(EventId = 9159, Level = LogLevel.Warning,
+        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({Number}) may have been sent ({SkipReason}): {Reason}")]
+    private partial void LogOriginateUncertain(string conversationId, string number, string skipReason, string reason);
 }

@@ -168,23 +168,23 @@ public sealed class ClickToDialProbeCancellationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task OriginateCallbackAsync_ShouldHandTheProbeToTheNextDial_WhenTheCallbackHeldTheProbeAndWasCancelled()
+    public async Task SendRescueDialAsync_ShouldHandTheProbeToTheNextDial_WhenTheCallbackHeldTheProbeAndWasCancelled()
     {
         // The callback originator shares the click-to-dial executor: the circuit a click-to-dial tripped is the one
         // the callback probes, and the slot a cancelled callback probe gives up goes to the next click-to-dial.
         var clickToDial = CreateClickToDial();
         var callbacks = CreateCallbackOriginator();
         await TripPrimaryAsync(clickToDial);
-        (await callbacks.OriginateCallbackAsync(TenantId, "+15551234567", _queueId, EntityId.New(), 1, CancellationToken.None))
-            .Should().BeFalse("precondition: the callback shares the open circuit");
+        (await SendCallbackAsync(callbacks, CancellationToken.None))
+            .State.Should().Be(RescueDialSendState.Unsent, "precondition: the callback shares the open circuit");
         _time.Advance(PastTheOpenWindow);
 
         var probeStarted = HoldNextOriginateUntilCancelled();
         using var cancel = new CancellationTokenSource();
-        var probe = callbacks.OriginateCallbackAsync(TenantId, "+15551234567", _queueId, EntityId.New(), 1, cancel.Token);
+        var probe = SendCallbackAsync(callbacks, cancel.Token);
         await probeStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await cancel.CancelAsync();
-        (await probe).Should().BeFalse("precondition: the cancelled callback probe placed no call");
+        (await probe).State.Should().NotBe(RescueDialSendState.Accepted, "precondition: the cancelled callback probe placed no call");
         var sentBefore = Volatile.Read(ref _originatesSent);
 
         var next = await clickToDial.DialAsync(TenantId, _agentId, "+15551234567", null, CancellationToken.None);
@@ -239,8 +239,16 @@ public sealed class ClickToDialProbeCancellationTests : IAsyncLifetime
 
     /// <summary>The callback originator over the same host executor.</summary>
     private CallbackOriginator CreateCallbackOriginator() => new(
-        Substitute.For<IConversationStore>(), _queues, _tenants, _contacts, _executor!, Trunks(), _clock,
-        NullLogger<CallbackOriginator>.Instance);
+        Substitute.For<IConversationStore>(), _queues, _tenants, _contacts, _executor!, Trunks(),
+        new Verbara.Platform.Api.Tests.Services.RecordingRescueDialRegistry(), _clock, NullLogger<CallbackOriginator>.Instance);
+
+    /// <summary>One rescue dial through both steps of the originator (task 2.2).</summary>
+    private async Task<RescueDialSendResult> SendCallbackAsync(CallbackOriginator callbacks, CancellationToken ct)
+    {
+        var resolution = await callbacks.ResolveRescueDialAsync(TenantId, EntityId.New(), "+15551234567", _queueId, CancellationToken.None);
+        return await callbacks.SendRescueDialAsync(
+            resolution.Plan!, EntityId.New(), 1, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMinutes(1), ct);
+    }
 
     private static ILicenseGuard AllowEverything()
     {

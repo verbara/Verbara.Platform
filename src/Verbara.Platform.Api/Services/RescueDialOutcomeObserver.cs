@@ -29,7 +29,7 @@ namespace Verbara.Platform.Api.Services;
 /// <see cref="StaleAfterDeadline"/> ago is dropped (the deadline sweep has settled it). The event handler never throws.
 /// </para>
 /// </summary>
-internal sealed partial class RescueDialOutcomeObserver : IDisposable
+internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, IDisposable
 {
     private const string PrimaryNode = "primary";
     private const string UnknownUniqueId = "<unknown>";

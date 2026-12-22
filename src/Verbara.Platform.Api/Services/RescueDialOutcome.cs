@@ -41,6 +41,16 @@ internal sealed record RescueDialEntry
     /// <summary>When the deadline sweep decides the attempt as <c>no_outcome</c> (<c>callbackDialDeadline</c>).</summary>
     public required DateTimeOffset Deadline { get; init; }
 
+    /// <summary>The AMI action-response timeout counted into an attempt's deadline (design D2).</summary>
+    public static readonly TimeSpan ActionResponseTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// An attempt's deadline (design D2): its persist time + the action-response timeout + the ring timeout +
+    /// <c>VoiceRescue:OutcomeMargin</c>.
+    /// </summary>
+    public static DateTimeOffset DeadlineFor(DateTimeOffset startedAt, TimeSpan outcomeMargin) =>
+        startedAt + ActionResponseTimeout + RescueDialClassifier.RingTimeout + outcomeMargin;
+
     /// <summary>The action id and channel id of a rescue dial: <c>"rescue-" + rescueId</c> (design D1).</summary>
     public static string IdFor(EntityId rescueId) => IdPrefix + rescueId.Value;
 
@@ -127,6 +137,16 @@ internal interface IRescueDialOutcomeSink
 {
     /// <summary>Applies one outcome. Called off the AMI event loop; an exception is logged by the observer, never rethrown.</summary>
     Task OnOutcomeAsync(RescueDialOutcome outcome, CancellationToken ct);
+}
+
+/// <summary>
+/// The sink registered until task 2.4's outcome application replaces it: the observer has already logged the outcome
+/// (event 9180), and nothing is applied, which is today's behaviour (the unfixed rescue reads no outcome). Registered
+/// with <c>TryAdd</c>, so the real sink registered first wins.
+/// </summary>
+internal sealed class UnappliedRescueDialOutcomeSink : IRescueDialOutcomeSink
+{
+    public Task OnOutcomeAsync(RescueDialOutcome outcome, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>

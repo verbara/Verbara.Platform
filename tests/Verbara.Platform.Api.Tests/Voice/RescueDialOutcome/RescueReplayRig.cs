@@ -70,8 +70,13 @@ internal sealed class RescueReplayRig : IDisposable
         // The lab's trunk t-1: an IP trunk with a host is dialable; credentials only (no host) is not (task 0.4).
         var trunks = new FakeTrunkStore().Add(tenant, dialableTrunk ? IpTrunk(1, "pstn-default", TrunkHost) : AuthOnlyTrunk(1, "pstn-default"));
         var executor = new DefaultOriginateExecutor(Pool, NullLogger<DefaultOriginateExecutor>.Instance, timeProvider: Time);
+        // Task 2.2: the send step registers each dial with the outcome observer before it sends. The observer's sink is
+        // the unapplied one until task 2.4 wires the outcome application here.
+        Observer = new RescueDialOutcomeObserver(
+            Pool, new UnappliedRescueDialOutcomeSink(), Options.Create(new VoiceRescueOptions()), Time,
+            NullLogger<RescueDialOutcomeObserver>.Instance);
         Originator = new CallbackOriginator(
-            Store, _queues, _tenants, Contacts, executor, Resolver(null, trunks, "pstn-default"), Clock,
+            Store, _queues, _tenants, Contacts, executor, Resolver(null, trunks, "pstn-default"), Observer, Clock,
             NullLogger<CallbackOriginator>.Instance);
 
         var leader = Substitute.For<IClusterLeader>();
@@ -115,6 +120,8 @@ internal sealed class RescueReplayRig : IDisposable
     public PlatformEventBus EventBus { get; } = new();
 
     public IClusterLeader Leader { get; }
+
+    public RescueDialOutcomeObserver Observer { get; }
 
     public CallbackOriginator Originator { get; }
 
@@ -227,6 +234,7 @@ internal sealed class RescueReplayRig : IDisposable
     {
         _timeouts?.Dispose();
         Worker.Dispose();
+        Observer.Dispose();
         EventBus.Dispose();
     }
 
