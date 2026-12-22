@@ -51,6 +51,16 @@ internal sealed partial class ErrorHandlingMiddleware
 
         var traceId = Activity.Current?.Id ?? context.TraceIdentifier;
 
+        // The status line and headers are already on the wire (an SSE stream, a large JSON result that
+        // flushed): setting the status throws a second exception out of this middleware and the fault is
+        // logged twice. Log it once and abort the connection, so the client sees a cut response.
+        if (context.Response.HasStarted)
+        {
+            LogFaultAfterResponseStarted(_logger, traceId, exception);
+            context.Abort();
+            return;
+        }
+
         if (status == StatusCodes.Status500InternalServerError)
             LogUnhandledException(_logger, traceId, exception);
         else
@@ -89,6 +99,10 @@ internal sealed partial class ErrorHandlingMiddleware
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Unhandled exception (traceId {TraceId})")]
     private static partial void LogUnhandledException(ILogger logger, string traceId, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Exception after the response started; connection aborted (traceId {TraceId})")]
+    private static partial void LogFaultAfterResponseStarted(ILogger logger, string traceId, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Request error: {Title} (traceId {TraceId})")]
     private static partial void LogRequestError(ILogger logger, string title, string traceId, Exception exception);
