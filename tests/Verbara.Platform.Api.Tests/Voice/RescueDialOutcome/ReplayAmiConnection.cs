@@ -38,6 +38,15 @@ internal sealed class ReplayAmiConnection : IAmiConnection
 
     public event Func<ManagerEvent, ValueTask>? OnEvent;
 
+    /// <summary>How many handlers are attached to <see cref="OnEvent"/> (task 2.1: the observer subscribes once, on first use).</summary>
+    public int EventHandlerCount => OnEvent?.GetInvocationList().Length ?? 0;
+
+    /// <summary>
+    /// Called with each Originate as it is sent, before its action response is returned (task 2.1: a test starts the
+    /// dial's events from here, so they race the response as on the wire).
+    /// </summary>
+    public Action<OriginateAction>? AfterOriginate { get; set; }
+
     public event Action? Reconnected
     {
         add { }
@@ -56,6 +65,9 @@ internal sealed class ReplayAmiConnection : IAmiConnection
             if (action is OriginateAction originate)
                 _originates.Add(originate);
         }
+
+        if (action is OriginateAction sent)
+            AfterOriginate?.Invoke(sent);
 
         var response = action is GetVarAction
             ? new ManagerResponse { ActionId = action.ActionId, Response = "Error", Message = "No such channel" }

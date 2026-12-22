@@ -59,7 +59,8 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
     private const string QueuePrioVariable = "QUEUE_PRIO";
     private const string FrontOfQueuePriority = "10";
     private const string PrimaryNode = "primary";
-    private const long OriginateTimeoutMs = 30_000;
+    // The ring timeout the dial-outcome classifier counts with (design D3's elapsed-time rule): one value for both.
+    private static readonly long OriginateTimeoutMs = (long)RescueDialClassifier.RingTimeout.TotalMilliseconds;
 
     // A refused Originate never created a channel: the row can only still be Queued (design D11's removal rule).
     private static readonly ConversationState[] s_rejectedRowStates = [ConversationState.Queued];
