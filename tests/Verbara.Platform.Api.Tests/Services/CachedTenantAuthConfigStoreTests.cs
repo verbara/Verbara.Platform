@@ -1,5 +1,6 @@
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Identity;
+using Verbara.Platform.Storage.InMemory;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Time.Testing;
@@ -99,6 +100,38 @@ public sealed class CachedTenantAuthConfigStoreTests : IDisposable
         _ = await sut.GetAsync("t1", CancellationToken.None);
 
         await inner.Received(2).GetAsync("t1", Arg.Any<CancellationToken>());
+    }
+
+    // rescue-callback-follows-the-dial-outcome task 1.3 (design D5): the two voice-rescue columns are set by SQL only.
+    // An operator's UPDATE invalidates nothing, so an unrelated settings save (the AuthAdminEndpoints path) loads the
+    // cached, pre-UPDATE entity and saves it whole; the stored rescue values must survive it.
+
+    [Fact]
+    public async Task SaveAsync_ShouldKeepTheSqlSetRescueValues_WhenAnUnrelatedSaveWritesTheCachedEntity()
+    {
+        var inner = new InMemoryTenantAuthConfigStore();
+        await inner.SaveAsync(new TenantAuthConfig { TenantId = "t1" }, CancellationToken.None);
+        var sut = new CachedTenantAuthConfigStore(inner, _cache);
+
+        var cached = await sut.GetAsync("t1", CancellationToken.None);
+        cached!.VoiceCallbackMaxRetries.Should().Be(2);
+        cached.VoiceCallbackGraceSeconds.Should().Be(25);
+
+        inner.SeedVoiceCallbackMaxRetries("t1", 0); // the SQL UPDATE: invalidates nothing
+        inner.SeedVoiceCallbackGraceSeconds("t1", 0);
+
+        var loaded = await sut.GetAsync("t1", CancellationToken.None);
+        // The in-memory store hands out its own instance, so the seed reached it; a Postgres read materializes a new
+        // entity per read. Put back what the cached pre-UPDATE row carried before the unrelated save writes it whole.
+        loaded!.VoiceCallbackMaxRetries = 2;
+        loaded.VoiceCallbackGraceSeconds = 25;
+        loaded.LockoutThreshold = 7;
+        await sut.SaveAsync(loaded, CancellationToken.None);
+
+        var stored = await inner.GetAsync("t1", CancellationToken.None);
+        stored!.VoiceCallbackMaxRetries.Should().Be(0, "the whole-row save never writes the retries (D5)");
+        stored.VoiceCallbackGraceSeconds.Should().Be(0, "the whole-row save never writes the grace (D5)");
+        stored.LockoutThreshold.Should().Be(7, "the unrelated field changed");
     }
 
     public void Dispose() => _cache.Dispose();

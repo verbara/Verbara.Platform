@@ -327,10 +327,10 @@ public sealed class CallbackRescueWorkerTests
 
         public void MarkAgentAlive(Conversation conv) => SeedOwningAgent(conv, AgentState.Available, alive: true);
 
+        // rescue-callback-follows-the-dial-outcome (design D5): the grace is set by SQL only, so the whole-row SaveAsync
+        // no longer writes it; the test seeds it the way an operator's UPDATE does.
         public void SetTenantGrace(int graceSeconds) =>
-            AuthConfigStore.SaveAsync(
-                new TenantAuthConfig { TenantId = Tenant, VoiceCallbackGraceSeconds = graceSeconds },
-                CancellationToken.None).GetAwaiter().GetResult();
+            AuthConfigStore.SeedVoiceCallbackGraceSeconds(Tenant, graceSeconds);
 
         public async Task AssertEscalatedAsync(Conversation conv, string reason) =>
             await Audit.Received(1).RecordAsync(
