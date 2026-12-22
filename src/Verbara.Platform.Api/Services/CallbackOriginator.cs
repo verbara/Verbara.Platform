@@ -61,6 +61,9 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
     private const string PrimaryNode = "primary";
     private const long OriginateTimeoutMs = 30_000;
 
+    // A refused Originate never created a channel: the row can only still be Queued (design D11's removal rule).
+    private static readonly ConversationState[] s_rejectedRowStates = [ConversationState.Queued];
+
     private readonly IConversationStore _conversations;
     private readonly IQueueStore _queues;
     private readonly ITenantStore _tenants;
@@ -150,7 +153,7 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
             // not this column (which only orders the digital QueueDistributionWorker).
             QueuePriority = -1,
         };
-        conversation.SetMetadata("direction", "callback-rescue");
+        conversation.SetMetadata(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
         conversation.SetMetadata("rescuedFrom", rescuedFrom.Value);
         conversation.SetMetadata("callbackAttempts", callbackAttempts.ToString(CultureInfo.InvariantCulture));
         await _conversations.SaveAsync(conversation, ct).ConfigureAwait(false);
@@ -204,14 +207,17 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
     }
 
     /// <summary>
-    /// Removes the rescue Conversation of a rejected dial, so a refused callback leaves no orphan. Only an empty row is
-    /// removed; a failure is logged, never thrown, and leaves the row to the queue-timeout sweep.
+    /// Removes the rescue Conversation of a rejected dial, so a refused callback leaves no orphan. Only an empty rescue row
+    /// still <c>Queued</c> is removed (rescue-callback-follows-the-dial-outcome, design D11's removal rule: a refused
+    /// action has no channel, so nothing can have linked it); a failure is logged, never thrown, and leaves the row to the
+    /// queue-timeout sweep.
     /// </summary>
     private async Task RemoveRejectedAsync(TenantId tenantId, EntityId conversationId)
     {
         try
         {
-            await _conversations.DeleteIfNoMessagesAsync(tenantId, conversationId, CancellationToken.None).ConfigureAwait(false);
+            await _conversations.TryRemoveRescueRowAsync(
+                tenantId, conversationId, s_rejectedRowStates, requireUnlinked: false, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

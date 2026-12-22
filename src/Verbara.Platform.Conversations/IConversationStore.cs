@@ -102,6 +102,25 @@ public interface IConversationStore
     Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct);
 
     /// <summary>
+    /// Removes the rescue conversation <paramref name="rescueId"/> (rescue-callback-follows-the-dial-outcome, design D11's
+    /// removal rule) <b>only if</b> the stored row is the tenant's, carries
+    /// <c>direction = callback-rescue</c> (<see cref="CallbackRescueRow"/>), is in one of
+    /// <paramref name="allowedStates"/>, holds no message and, with <paramref name="requireUnlinked"/>, has no voice
+    /// linked id; returns whether it was removed. A missing row returns <see langword="false"/>.
+    /// </summary>
+    /// <remarks>
+    /// One statement on the stored row, so a row an agent took is never removed whoever calls:
+    /// <paramref name="allowedStates"/> may only name <c>Queued</c> and <c>Abandoned</c>
+    /// (<see cref="CallbackRescueRow.RemovableStates"/>; anything else, or none, throws). The voice bridge saves a row it
+    /// loaded whole, so a removal between its load and its save is undone by the upsert (re-created <c>Abandoned</c> by
+    /// the call-end save, or <c>Queued</c> and linked by the link save until its call-end save); the processor that
+    /// removed the row repeats this call once after <c>VoiceRescue:RowSettle</c> to remove what such a save re-created.
+    /// </remarks>
+    Task<bool> TryRemoveRescueRowAsync(
+        TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked,
+        CancellationToken ct);
+
+    /// <summary>
     /// Retention purge: deletes the tenant's conversations in a terminal state (Closed, Abandoned, Merged, Spam —
     /// <see cref="ConversationStateMachine.IsTerminal"/>) whose <see cref="Conversation.ClosedAt"/> is before
     /// <paramref name="cutoff"/>, plus the <see cref="ConversationState.Resolved"/> ones, which count as terminal for the

@@ -143,3 +143,38 @@ public sealed record RescueStepChange
             throw new ArgumentException("A rescue step that sets the state needs the instant it happens.", nameof(At));
     }
 }
+
+/// <summary>
+/// The rescue conversation a rescue call is placed for (rescue-callback-follows-the-dial-outcome, design D11's removal
+/// rule): its marker and the states <see cref="IConversationStore.TryRemoveRescueRowAsync"/> may remove it in.
+/// </summary>
+public static class CallbackRescueRow
+{
+    /// <summary>The metadata key that marks a rescue row.</summary>
+    public const string DirectionKey = "direction";
+
+    /// <summary>The value of <see cref="DirectionKey"/> on a rescue row (written by the originator).</summary>
+    public const string Direction = "callback-rescue";
+
+    /// <summary>
+    /// The only states a rescue row may be removed in: never offered to an agent (<c>Queued</c>), or left without one
+    /// (<c>Abandoned</c>). A row an agent took (<c>Offered</c>, <c>Active</c> and later) is never removed, whoever asks.
+    /// </summary>
+    public static readonly IReadOnlyList<ConversationState> RemovableStates =
+        [ConversationState.Queued, ConversationState.Abandoned];
+
+    /// <summary>
+    /// Throws when <paramref name="allowedStates"/> is empty or names a state outside <see cref="RemovableStates"/>.
+    /// </summary>
+    public static void ValidateRemovableStates(IReadOnlyCollection<ConversationState> allowedStates)
+    {
+        ArgumentNullException.ThrowIfNull(allowedStates);
+        if (allowedStates.Count == 0)
+            throw new ArgumentException("A rescue row removal must name at least one state.", nameof(allowedStates));
+        foreach (var state in allowedStates)
+        {
+            if (!RemovableStates.Contains(state))
+                throw new ArgumentException($"A rescue row is never removed in state {state}.", nameof(allowedStates));
+        }
+    }
+}

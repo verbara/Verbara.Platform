@@ -111,6 +111,7 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<DateTimeOffset?> FindLastInboundAtAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) => inner.FindLastInboundAtAsync(tenantId, contactId, channel, ct);
     public Task<int> DeleteByContactAsync(TenantId tenantId, EntityId contactId, CancellationToken ct) => inner.DeleteByContactAsync(tenantId, contactId, ct);
     public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) => inner.DeleteIfNoMessagesAsync(tenantId, conversationId, ct);
+    public Task<bool> TryRemoveRescueRowAsync(TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct) => inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
     public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) => inner.DeleteClosedBeforeAsync(tenantId, cutoff, ct);
     public Task<bool> TryConditionalCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) => inner.TryConditionalCloseWrapUpAsync(tenantId, conversationId, now, ct);
     public Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct) => OutAll(inner.ListExpiredWrapUpAsync(tenantId, idleBefore, limit, ct));

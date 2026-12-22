@@ -168,14 +168,21 @@ public sealed class CallbackOriginatorTests
 
         accepted.Should().BeFalse();
         saved.Should().NotBeNull();
-        await _conversations.Received(1).DeleteIfNoMessagesAsync(TenantId, saved!.ConversationId, Arg.Any<CancellationToken>());
+        await _conversations.Received(1).TryRemoveRescueRowAsync(
+            TenantId, saved!.ConversationId,
+            Arg.Is<IReadOnlyCollection<ConversationState>>(s => s.SequenceEqual(new[] { ConversationState.Queued })),
+            false, Arg.Any<CancellationToken>());
+        await _conversations.DidNotReceive().DeleteIfNoMessagesAsync(
+            Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task OriginateCallbackAsync_ShouldReturnFalse_WhenTheRejectedConversationCannotBeRemoved()
     {
         _executor.Result = new OriginateResult(false, null, "trunk-down");
-        _conversations.DeleteIfNoMessagesAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>())
+        _conversations.TryRemoveRescueRowAsync(
+                Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<IReadOnlyCollection<ConversationState>>(), Arg.Any<bool>(),
+                Arg.Any<CancellationToken>())
             .Returns<Task<bool>>(_ => throw new InvalidOperationException("db down"));
         var sut = CreateService();
 
@@ -198,8 +205,9 @@ public sealed class CallbackOriginatorTests
 
         accepted.Should().BeFalse();
         await _conversations.Received(1).SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
-        await _conversations.DidNotReceive().DeleteIfNoMessagesAsync(
-            Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>());
+        await _conversations.DidNotReceive().TryRemoveRescueRowAsync(
+            Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<IReadOnlyCollection<ConversationState>>(), Arg.Any<bool>(),
+            Arg.Any<CancellationToken>());
     }
 
     [Fact]

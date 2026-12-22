@@ -592,6 +592,34 @@ internal sealed class PostgresConversationStore : IConversationStore
         return deleted > 0;
     }
 
+    // rescue-callback-follows-the-dial-outcome (design D11's removal rule): the marker, the state and the link are
+    // predicates of the DELETE itself, so no caller can remove a row an agent took. Compile-time constants.
+    private const string RemoveRescueRowSql =
+        "DELETE FROM conversations WHERE tenant_id = @TenantId AND conversation_id = @RescueId " +
+        $"AND metadata->>'{CallbackRescueRow.DirectionKey}' = @Direction AND state = ANY(@States) " +
+        "AND NOT EXISTS (SELECT 1 FROM messages WHERE tenant_id = @TenantId AND conversation_id = @RescueId)";
+
+    private const string RemoveRescueRowUnlinkedPredicate = " AND voice_linked_id IS NULL";
+
+    public async Task<bool> TryRemoveRescueRowAsync(
+        TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked,
+        CancellationToken ct)
+    {
+        CallbackRescueRow.ValidateRemovableStates(allowedStates);
+        var states = allowedStates.Select(s => (int)s).ToArray();
+        var deleted = await _dataSource.ExecuteAsync(
+            requireUnlinked ? RemoveRescueRowSql + RemoveRescueRowUnlinkedPredicate : RemoveRescueRowSql,
+            p =>
+            {
+                p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                p.Add(new NpgsqlParameter("RescueId", NpgsqlDbType.Text) { Value = rescueId.Value });
+                p.Add(new NpgsqlParameter("Direction", NpgsqlDbType.Text) { Value = CallbackRescueRow.Direction });
+                p.Add(new NpgsqlParameter("States", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = states });
+            },
+            ct);
+        return deleted > 0;
+    }
+
     public async Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct)
     {
         // A terminal row is purged counted from its close. Every terminal write stamps closed_at; a row without one

@@ -74,6 +74,9 @@ internal sealed class DoubleClaimConversationStore(IConversationStore inner) : I
         inner.DeleteByContactAsync(tenantId, contactId, ct);
     public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) =>
         inner.DeleteIfNoMessagesAsync(tenantId, conversationId, ct);
+    public Task<bool> TryRemoveRescueRowAsync(
+        TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct) =>
+        inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
     public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) =>
         inner.DeleteClosedBeforeAsync(tenantId, cutoff, ct);
     public Task<IReadOnlyList<Conversation>> ListQueuedAsync(TenantId tenantId, int limit, CancellationToken ct) =>

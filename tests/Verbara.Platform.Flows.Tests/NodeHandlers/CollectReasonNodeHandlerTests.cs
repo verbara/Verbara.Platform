@@ -390,6 +390,11 @@ public sealed class CollectReasonNodeHandlerTests
         public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) =>
             Task.FromResult(false);
 
+        public Task<bool> TryRemoveRescueRowAsync(
+            TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked,
+            CancellationToken ct) =>
+            Task.FromResult(false);
+
         public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) =>
             Task.FromResult(0);
 
