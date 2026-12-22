@@ -48,11 +48,15 @@ internal sealed class RescueReplayRig : IDisposable
     private readonly IQueueStore _queues = Substitute.For<IQueueStore>();
     private readonly ITenantStore _tenants = Substitute.For<ITenantStore>();
     private readonly ITenantStore _activeTenants = Substitute.For<ITenantStore>();
-    private readonly EntityId _queueId = EntityId.New();
+    private readonly EntityId _queueId;
     private readonly ConversationTimeoutWorker? _timeouts;
 
-    public RescueReplayRig(IConversationStore? store = null, string tenant = "m1", bool dialableTrunk = true, bool withTimeoutWorker = false)
+    public RescueReplayRig(
+        IConversationStore? store = null, string tenant = "m1", bool dialableTrunk = true, bool withTimeoutWorker = false,
+        EntityId? queueId = null)
     {
+        // Two rigs over one database are two replicas of one tenant: they share the origin queue (task 2.4).
+        _queueId = queueId ?? EntityId.New();
         Tenant = new TenantId(tenant);
         Store = store ?? new InMemoryConversationStore();
         Clock = new FakeClock(Time);
@@ -229,8 +233,8 @@ internal sealed class RescueReplayRig : IDisposable
     /// A voice bridge over the rig's store and pool, for the call-start link (<c>GetVar VERBARA_OUTBOUND_ID</c>, which the
     /// replay connection answers empty).
     /// </summary>
-    public VoiceConversationBridge CreateBridge(ICallSessionManager sessions) =>
-        new(sessions, Pool, Store, Contacts, Substitute.For<IContactStore>(), Substitute.For<IAgentStore>(), _queues,
+    public VoiceConversationBridge CreateBridge(ICallSessionManager sessions, IConversationStore? store = null) =>
+        new(sessions, Pool, store ?? Store, Contacts, Substitute.For<IContactStore>(), Substitute.For<IAgentStore>(), _queues,
             Substitute.For<IAgentCapacityService>(), EventBus, Leader, Clock, NullLogger<VoiceConversationBridge>.Instance, Time);
 
     public static CallSession Session(string sessionId, string linkedId) =>

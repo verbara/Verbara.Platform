@@ -121,6 +121,19 @@ public interface IConversationStore
         CancellationToken ct);
 
     /// <summary>
+    /// Links the rescue conversation <paramref name="rescueId"/> to the answered call <paramref name="voiceLinkedId"/>
+    /// (rescue-callback-follows-the-dial-outcome, design D4) <b>only if</b> the stored row is the tenant's, carries
+    /// <c>direction = callback-rescue</c> (<see cref="CallbackRescueRow"/>), holds no voice linked id yet, and no other
+    /// conversation of the tenant holds <paramref name="voiceLinkedId"/>; returns whether it linked. Idempotent: an existing
+    /// link is never replaced, and a missing row returns <see langword="false"/>.
+    /// </summary>
+    /// <remarks>
+    /// One statement on the stored row that writes only the link (never a stale copy of the rest of the row), so it can
+    /// run beside the voice bridge's own whole-row link save: whichever lands first, the row ends linked to the call.
+    /// </remarks>
+    Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct);
+
+    /// <summary>
     /// Retention purge: deletes the tenant's conversations in a terminal state (Closed, Abandoned, Merged, Spam —
     /// <see cref="ConversationStateMachine.IsTerminal"/>) whose <see cref="Conversation.ClosedAt"/> is before
     /// <paramref name="cutoff"/>, plus the <see cref="ConversationState.Resolved"/> ones, which count as terminal for the

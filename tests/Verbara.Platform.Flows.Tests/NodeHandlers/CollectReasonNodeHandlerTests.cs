@@ -395,6 +395,9 @@ public sealed class CollectReasonNodeHandlerTests
             CancellationToken ct) =>
             Task.FromResult(false);
 
+        public Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct) =>
+            Task.FromResult(false);
+
         public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) =>
             Task.FromResult(0);
 

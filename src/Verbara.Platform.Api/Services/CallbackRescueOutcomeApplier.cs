@@ -110,7 +110,12 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         ArgumentNullException.ThrowIfNull(outcome);
         var entry = outcome.Entry;
         if (outcome.Class == RescueDialOutcomeClass.Answered)
+        {
+            // D4: the answered call is linked first, won or lost (an observed answer proves the row is that call's), so no
+            // processor that inferred a failure can ever find this row Queued and unlinked once the answer is applied.
+            await LinkRowAsync(entry, ct).ConfigureAwait(false);
             return await ApplyAnsweredAsync(entry.Tenant, entry.OriginalId, entry.ActionId, entry.Attempt, ct).ConfigureAwait(false);
+        }
 
         bool won;
         try
@@ -294,6 +299,24 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         }
     }
 
+    /// <summary>
+    /// Links the answered rescue row to its call (design D4): an originated channel's linked id is its own uniqueid, which
+    /// is the pre-assigned <see cref="RescueDialEntry.ChannelId"/> (design P9). Only an empty link is written; a failure is
+    /// logged, never thrown, since the bridge's own link and the deadline's rules still hold.
+    /// </summary>
+    private async Task LinkRowAsync(RescueDialEntry entry, CancellationToken ct)
+    {
+        try
+        {
+            if (await _conversations.TryLinkRescueRowAsync(entry.Tenant, entry.RescueId, entry.ChannelId, ct).ConfigureAwait(false))
+                LogRowLinked(entry.RescueId.Value, entry.ChannelId);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+        {
+            LogRowLinkFailed(entry.RescueId.Value, ex.Message);
+        }
+    }
+
     private async Task TryRemoveRowAsync(TenantId tenant, EntityId rescueId, ConversationState[] states, bool requireUnlinked)
     {
         try
@@ -381,6 +404,14 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     [LoggerMessage(EventId = 9191, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] The rescue conversation {ConversationId} could not be removed: {Reason}")]
     private partial void LogRowRemovalFailed(string conversationId, string reason);
+
+    [LoggerMessage(EventId = 9192, Level = LogLevel.Information,
+        Message = "[VOICE-RESCUE] The answered rescue conversation {ConversationId} was linked to its call {LinkedId} by the dial outcome")]
+    private partial void LogRowLinked(string conversationId, string linkedId);
+
+    [LoggerMessage(EventId = 9193, Level = LogLevel.Warning,
+        Message = "[VOICE-RESCUE] The answered rescue conversation {ConversationId} could not be linked to its call: {Reason}")]
+    private partial void LogRowLinkFailed(string conversationId, string reason);
 
     [LoggerMessage(EventId = 9141, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] The {Action} audit of conversation {ConversationId} could not be written.")]

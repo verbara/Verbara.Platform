@@ -307,6 +307,38 @@ internal sealed class InMemoryConversationStore : IConversationStore
         }
     }
 
+    public Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(voiceLinkedId);
+
+        // rescue-callback-follows-the-dial-outcome (design D4): mirrors the Postgres UPDATE under the lock of the STORED
+        // entity, every predicate read from it, and writes only the link. A whole-row save may replace the stored instance
+        // between the lookup and the lock; the link then re-reads the current one.
+        var key = (tenantId, rescueId);
+        while (true)
+        {
+            if (!_items.TryGetValue(key, out var conv))
+                return Task.FromResult(false);
+
+            lock (conv)
+            {
+                if (!_items.TryGetValue(key, out var current) || !ReferenceEquals(current, conv))
+                    continue;
+
+                if (!conv.Metadata.TryGetValue(CallbackRescueRow.DirectionKey, out var direction)
+                    || !string.Equals(direction, CallbackRescueRow.Direction, StringComparison.Ordinal)
+                    || conv.VoiceLinkedId is not null
+                    || _items.Values.Any(c => c.TenantId == tenantId && c.VoiceLinkedId == voiceLinkedId))
+                {
+                    return Task.FromResult(false);
+                }
+
+                conv.VoiceLinkedId = voiceLinkedId;
+                return Task.FromResult(true);
+            }
+        }
+    }
+
     // Mirrors the Postgres purge filter: a terminal row counts from its close; a Resolved row (terminal for the purge)
     // from its close when set, else its last change, else its creation, and only with no message at or after the
     // cutoff (a customer reply lands in the message store, not on the row); any other state is live and never past

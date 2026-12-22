@@ -620,6 +620,40 @@ internal sealed class PostgresConversationStore : IConversationStore
         return deleted > 0;
     }
 
+    // rescue-callback-follows-the-dial-outcome (design D4): writes only the link, and only on an unlinked rescue row while
+    // no other conversation of the tenant holds the call; the unique index uq_conversations_voice_linked_id settles a
+    // concurrent link of another row. Compile-time constant.
+    private const string LinkRescueRowSql =
+        "UPDATE conversations SET voice_linked_id = @LinkedId " +
+        "WHERE tenant_id = @TenantId AND conversation_id = @RescueId " +
+        $"AND metadata->>'{CallbackRescueRow.DirectionKey}' = @Direction AND voice_linked_id IS NULL " +
+        "AND NOT EXISTS (SELECT 1 FROM conversations o WHERE o.tenant_id = @TenantId AND o.voice_linked_id = @LinkedId)";
+
+    public async Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(voiceLinkedId);
+        try
+        {
+            var linked = await _dataSource.ExecuteAsync(
+                LinkRescueRowSql,
+                p =>
+                {
+                    p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                    p.Add(new NpgsqlParameter("RescueId", NpgsqlDbType.Text) { Value = rescueId.Value });
+                    p.Add(new NpgsqlParameter("Direction", NpgsqlDbType.Text) { Value = CallbackRescueRow.Direction });
+                    p.Add(new NpgsqlParameter("LinkedId", NpgsqlDbType.Text) { Value = voiceLinkedId });
+                },
+                ct);
+            return linked > 0;
+        }
+        catch (PostgresException ex) when (ex.SqlState == "23505" && ex.ConstraintName == "uq_conversations_voice_linked_id")
+        {
+            // Another conversation of the tenant took the call between the NOT EXISTS and the write: the call is tracked
+            // once, by that conversation, and this row stays unlinked.
+            return false;
+        }
+    }
+
     public async Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct)
     {
         // A terminal row is purged counted from its close. Every terminal write stamps closed_at; a row without one

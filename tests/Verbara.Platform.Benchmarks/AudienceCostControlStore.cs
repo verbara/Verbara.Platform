@@ -72,6 +72,7 @@ internal sealed class DoubleSaveConversationStore(IConversationStore inner) : IC
         inner.DeleteByContactAsync(tenantId, contactId, ct);
     public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) =>
         inner.DeleteIfNoMessagesAsync(tenantId, conversationId, ct);
+    public Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct) => inner.TryLinkRescueRowAsync(tenantId, rescueId, voiceLinkedId, ct);
     public Task<bool> TryRemoveRescueRowAsync(
         TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct) =>
         inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);

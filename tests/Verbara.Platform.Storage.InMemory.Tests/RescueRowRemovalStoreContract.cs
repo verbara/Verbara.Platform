@@ -283,4 +283,84 @@ public abstract class RescueRowRemovalStoreContract
             .Should().BeTrue("the settle repeat removes what the bridge re-created");
         (await store.GetByIdAsync(Tenant, row.ConversationId, CancellationToken.None)).Should().BeNull();
     }
+
+    // ─── task 2.4: the answered rescue is linked by its outcome (design D4) ─────────────
+
+    [Theory]
+    [InlineData(ConversationState.Queued)]
+    [InlineData(ConversationState.Active)]
+    public async Task TryLinkRescueRowAsync_ShouldLinkTheRowAndChangeNothingElse_WhenItIsAnUnlinkedRescueRow(ConversationState state)
+    {
+        var (store, _) = await NewStoresAsync();
+        var row = await SeedAsync(store, NewRescueRow(state));
+        var linkedId = $"rescue-{Guid.NewGuid():N}";
+
+        (await store.TryLinkRescueRowAsync(Tenant, row.ConversationId, linkedId, CancellationToken.None)).Should().BeTrue();
+
+        var linked = (await store.GetByIdAsync(Tenant, row.ConversationId, CancellationToken.None))!;
+        linked.VoiceLinkedId.Should().Be(linkedId);
+        linked.State.Should().Be(state, "the link writes only the linked id");
+        linked.UpdatedAt.Should().Be(Dialed);
+        linked.Metadata.Should().Contain(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction)
+            .And.Contain(CallbackRescueKeys.CallbackAttempts, "1");
+        (await store.FindByVoiceLinkedIdAsync(Tenant, linkedId, CancellationToken.None))!.ConversationId
+            .Should().Be(row.ConversationId);
+    }
+
+    [Fact]
+    public async Task TryLinkRescueRowAsync_ShouldKeepTheExistingLink_WhenTheRowIsAlreadyLinked()
+    {
+        var (store, _) = await NewStoresAsync();
+        var bridgeLink = $"linked-{Guid.NewGuid():N}";
+        var row = await SeedAsync(store, NewRescueRow(linkedId: bridgeLink));
+
+        (await store.TryLinkRescueRowAsync(Tenant, row.ConversationId, $"rescue-{Guid.NewGuid():N}", CancellationToken.None))
+            .Should().BeFalse("an existing link is never replaced");
+        (await store.TryLinkRescueRowAsync(Tenant, row.ConversationId, bridgeLink, CancellationToken.None))
+            .Should().BeFalse("a repeat of the same link changes nothing");
+
+        (await store.GetByIdAsync(Tenant, row.ConversationId, CancellationToken.None))!.VoiceLinkedId.Should().Be(bridgeLink);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("outbound")]
+    public async Task TryLinkRescueRowAsync_ShouldLinkNothing_WhenTheRowIsNotARescueRow(string? direction)
+    {
+        var (store, _) = await NewStoresAsync();
+        var row = await SeedAsync(store, NewRescueRow(direction: direction));
+
+        (await store.TryLinkRescueRowAsync(Tenant, row.ConversationId, $"rescue-{Guid.NewGuid():N}", CancellationToken.None))
+            .Should().BeFalse();
+        (await store.GetByIdAsync(Tenant, row.ConversationId, CancellationToken.None))!.VoiceLinkedId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TryLinkRescueRowAsync_ShouldLinkNothing_WhenAnotherConversationHoldsTheCall()
+    {
+        // Spec "The call-start read lost the race": exactly one conversation holds the answered call's linked id.
+        var (store, _) = await NewStoresAsync();
+        var linkedId = $"rescue-{Guid.NewGuid():N}";
+        var other = await SeedAsync(store, NewRescueRow(linkedId: linkedId, direction: "outbound"));
+        var row = await SeedAsync(store, NewRescueRow());
+
+        (await store.TryLinkRescueRowAsync(Tenant, row.ConversationId, linkedId, CancellationToken.None)).Should().BeFalse();
+
+        (await store.GetByIdAsync(Tenant, row.ConversationId, CancellationToken.None))!.VoiceLinkedId.Should().BeNull();
+        (await store.FindByVoiceLinkedIdAsync(Tenant, linkedId, CancellationToken.None))!.ConversationId
+            .Should().Be(other.ConversationId);
+    }
+
+    [Fact]
+    public async Task TryLinkRescueRowAsync_ShouldLinkNothing_WhenTheIdIsAnotherTenantsOrMissing()
+    {
+        var (store, _) = await NewStoresAsync();
+        var row = await SeedAsync(store, NewRescueRow(tenant: OtherTenant));
+
+        (await store.TryLinkRescueRowAsync(Tenant, row.ConversationId, $"rescue-{Guid.NewGuid():N}", CancellationToken.None))
+            .Should().BeFalse();
+        (await store.TryLinkRescueRowAsync(Tenant, EntityId.From("rescue-never-saved"), "rescue-x", CancellationToken.None))
+            .Should().BeFalse();
+        (await store.GetByIdAsync(OtherTenant, row.ConversationId, CancellationToken.None))!.VoiceLinkedId.Should().BeNull();
+    }
 }

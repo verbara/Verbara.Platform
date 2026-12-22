@@ -47,6 +47,12 @@ internal sealed class ReplayAmiConnection : IAmiConnection
     /// </summary>
     public Action<OriginateAction>? AfterOriginate { get; set; }
 
+    /// <summary>
+    /// The value a <c>GetVar</c> reads for a variable (task 2.4: the bridge's call-start link reads
+    /// <c>VERBARA_OUTBOUND_ID</c> and <c>TENANT_ID</c>), or <see langword="null"/> for the default empty read.
+    /// </summary>
+    public Func<string, string?>? GetVarValue { get; set; }
+
     public event Action? Reconnected
     {
         add { }
@@ -84,6 +90,9 @@ internal sealed class ReplayAmiConnection : IAmiConnection
         where TResponse : ManagerResponse
     {
         var plain = await SendActionAsync(action, cancellationToken).ConfigureAwait(false);
+        if (typeof(TResponse) == typeof(GetVarResponse)
+            && action is GetVarAction { Variable: { } variable } && GetVarValue?.Invoke(variable) is { } value)
+            return (TResponse)(ManagerResponse)new GetVarResponse { ActionId = plain.ActionId, Response = "Success", Value = value };
         if (typeof(TResponse) == typeof(GetVarResponse))
             return (TResponse)(ManagerResponse)new GetVarResponse { ActionId = plain.ActionId, Response = plain.Response, Message = plain.Message };
         return plain as TResponse

@@ -20,6 +20,7 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
 {
     private readonly ConcurrentDictionary<EntityId, byte> _hidden = new();
     private readonly ConcurrentDictionary<EntityId, Action<Conversation?, CancellationToken>> _onRead = new();
+    private readonly ConcurrentDictionary<EntityId, Func<Conversation, Task>> _beforeSave = new();
 
     public bool Detached { get; } = detached;
 
@@ -59,8 +60,20 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
             : page;
     }
 
-    public Task SaveAsync(Conversation conversation, CancellationToken ct) =>
-        inner.SaveAsync(Detached ? Copy(conversation)! : conversation, ct);
+    /// <summary>
+    /// From now on every <see cref="SaveAsync"/> of <paramref name="conversationId"/> first awaits
+    /// <paramref name="beforeSave"/> with the row about to be saved (rescue-callback-follows-the-dial-outcome task 2.4: a
+    /// competing writer runs between a caller's load and its save).
+    /// </summary>
+    public void BeforeSave(EntityId conversationId, Func<Conversation, Task> beforeSave) =>
+        _beforeSave[conversationId] = beforeSave;
+
+    public async Task SaveAsync(Conversation conversation, CancellationToken ct)
+    {
+        if (_beforeSave.TryGetValue(conversation.ConversationId, out var beforeSave))
+            await beforeSave(conversation);
+        await inner.SaveAsync(Detached ? Copy(conversation)! : conversation, ct);
+    }
 
     public async Task<Conversation?> FindActiveByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) =>
         Out(await inner.FindActiveByContactAsync(tenantId, contactId, channel, ct));
@@ -111,6 +124,7 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<DateTimeOffset?> FindLastInboundAtAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) => inner.FindLastInboundAtAsync(tenantId, contactId, channel, ct);
     public Task<int> DeleteByContactAsync(TenantId tenantId, EntityId contactId, CancellationToken ct) => inner.DeleteByContactAsync(tenantId, contactId, ct);
     public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) => inner.DeleteIfNoMessagesAsync(tenantId, conversationId, ct);
+    public Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct) => inner.TryLinkRescueRowAsync(tenantId, rescueId, voiceLinkedId, ct);
     public Task<bool> TryRemoveRescueRowAsync(TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct) => inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
     public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) => inner.DeleteClosedBeforeAsync(tenantId, cutoff, ct);
     public Task<bool> TryConditionalCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) => inner.TryConditionalCloseWrapUpAsync(tenantId, conversationId, now, ct);

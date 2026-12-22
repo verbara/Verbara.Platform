@@ -68,7 +68,7 @@ public sealed class RescueDialOutcomeRedFirstTests
     }
 
     // (b) An answered dial whose call-start read (GetVar VERBARA_OUTBOUND_ID) returned empty: the outcome links the row.
-    [RedFirstFact("task 2.4 links the answered rescue by its ChannelId (design D4)")]
+    [Fact] // green since task 2.4 (red-first, task 1.5)
     public async Task SweepOnceAsync_ShouldLinkTheRescueRowToTheCall_WhenTheDialIsAnsweredAndTheCallStartReadWasEmpty()
     {
         using var rig = new RescueReplayRig();

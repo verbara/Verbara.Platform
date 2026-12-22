@@ -145,6 +145,58 @@ public sealed class RescueOwnedOriginalCloseEndpointTests : IClassFixture<Conver
         _factory.Load(original.ConversationId)!.State.Should().Be(ConversationState.Closed);
     }
 
+    [Fact]
+    public async Task Close_ShouldWinAgainstAPendingFailedDialThatStillRemovesItsRow_WhenTheAgentClosesTheOriginalBeforeTheOutcome()
+    {
+        // rescue-callback-follows-the-dial-outcome task 2.4 (design D10, D11): a human close of the original and the failed
+        // outcome of its call in flight. The close wins; the outcome's transition loses, so nothing is audited, scheduled or
+        // escalated on the original, and the failed dial's rescue row is still removed (an observed failure removes it won
+        // or lost).
+        var (user, agent) = _factory.NewAgent("former");
+        var rescueId = EntityId.New();
+        var startedAt = DateTimeOffset.UtcNow;
+        var metadata = MetadataOf(Ownership.Pending);
+        metadata[CallbackRescueKeys.DialRescueId] = rescueId.Value;
+        metadata[CallbackRescueKeys.DialActionId] = Verbara.Platform.Api.Services.RescueDialEntry.IdFor(rescueId);
+        metadata[CallbackRescueKeys.DialAttempt] = "1";
+        metadata[CallbackRescueKeys.DialStartedAt] = startedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        metadata[CallbackRescueKeys.DialDeadline] = startedAt.AddMinutes(1).ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        metadata[CallbackRescueKeys.DialState] = CallbackRescueDialState.Accepted;
+        var original = _factory.SeedConversation(ConversationOwner.ForAgent(agent.AgentId), ConversationState.WrapUp, metadata, ChannelType.Voice);
+        var row = new Conversation
+        {
+            ConversationId = rescueId,
+            TenantId = ConversationOwnershipApiFactory.Tenant,
+            ContactId = original.ContactId,
+            Channel = ChannelType.Voice,
+            State = ConversationState.Queued,
+            CreatedAt = startedAt,
+            UpdatedAt = startedAt,
+            QueuePriority = -1,
+        };
+        row.SetMetadata(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
+        row.SetMetadata("rescuedFrom", original.ConversationId.Value);
+        await Store().SaveAsync(row, CancellationToken.None);
+        var entry = Verbara.Platform.Api.Services.RescueDialEntry.FromRecord(
+            ConversationOwnershipApiFactory.Tenant, original.ConversationId, metadata)!;
+        using var observer = new OutcomeApplierRig(Store());
+        using var client = _factory.ClientFor(user);
+
+        var response = await client.PostAsync(ConversationOwnershipEndpointTests.Route(original, "close"), content: null);
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        var auditAtClose = _factory.AuditOf(original.ConversationId).Count;
+        var won = await observer.Applier.ApplyOutcomeAsync(
+            observer.Outcome(entry, Verbara.Platform.Api.Services.RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None);
+
+        won.Should().BeFalse("the close won the original");
+        var closed = _factory.Load(original.ConversationId)!;
+        closed.State.Should().Be(ConversationState.Closed);
+        closed.Metadata.Should().NotContainKey(CallbackRescueKeys.NextAttemptAt).And.NotContainKey(CallbackRescueKeys.CallbackStuck);
+        observer.AuditActions().Should().BeEmpty("no rescue audit on the original after the close");
+        _factory.AuditOf(original.ConversationId).Should().HaveCount(auditAtClose);
+        _factory.Load(rescueId).Should().BeNull("the failed dial's rescue row is still removed");
+    }
+
     // The persist step a worker would apply next: attempt 2 with a new action id.
     private static RescueStepChange PersistNextAttempt() => new()
     {
