@@ -687,6 +687,80 @@ internal sealed class PostgresConversationStore : IConversationStore
         return rows.Select(r => r.ToConversation()).ToList();
     }
 
+    // rescue-callback-follows-the-dial-outcome (design D11): the predicates of one rescue step, every value bound. The
+    // keys are the compile-time constants of CallbackRescueKeys; an absent key reads as '' (as '0' for the attempts).
+    private const string RescuePendingPredicate =
+        $" AND metadata->>'{CallbackRescueKeys.PendingCallbackEval}' = 'true' AND metadata->>'{CallbackRescueKeys.CallbackStuck}' IS NULL";
+
+    private const string RescueStuckPredicate =
+        $" AND metadata->>'{CallbackRescueKeys.CallbackStuck}' = 'true'";
+
+    private const string RescueNotTakenPredicate =
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.CallbackRescueTaken}', '') <> 'true'";
+
+    private const string RescueDialPredicate =
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.DialActionId}', '') = @ExpectedActionId" +
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.DialState}', '') = ANY(@ExpectedDialStates)";
+
+    private const string RescueAttemptsPredicate =
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.CallbackAttempts}', '0') = @ExpectedAttempts";
+
+    public async Task<bool> TryApplyRescueStepAsync(
+        TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(change);
+        expected.Validate();
+        change.Validate();
+
+        // One UPDATE: the check and the write are one statement on the stored row (design D11), so two processors that
+        // loaded the row separately cannot both win. Only the named keys change: (metadata - @RemoveKeys) || @SetKeys
+        // keeps every other key as stored, never a stale copy of the caller's. State, updated_at and closed_at move only
+        // on a terminal step; closed_at is stamped only when the new state is terminal and none is stored.
+        var terminal = change.NewState is { } s && ConversationStateMachine.IsTerminal(s);
+        var sql =
+            "UPDATE conversations SET metadata = (metadata - @RemoveKeys) || @SetKeys::jsonb" +
+            (change.NewState is null
+                ? string.Empty
+                : ", state = @NewState, updated_at = @At" + (terminal ? ", closed_at = COALESCE(closed_at, @At)" : string.Empty)) +
+            " WHERE tenant_id = @TenantId AND conversation_id = @ConversationId AND state = @WrapUpState" +
+            (expected.Ownership == RescueOwnership.Stuck ? RescueStuckPredicate : RescuePendingPredicate) +
+            (expected.NotTaken ? RescueNotTakenPredicate : string.Empty) +
+            RescueDialPredicate +
+            (expected.Attempts is null ? string.Empty : RescueAttemptsPredicate);
+
+        var setJson = JsonSerializer.Serialize(change.Set, PostgresJson.Ctx.IReadOnlyDictionaryStringString);
+        var removeKeys = change.Remove.ToArray();
+        var dialStates = expected.DialStates.ToArray();
+
+        var affected = await _dataSource.ExecuteAsync(
+            sql,
+            p =>
+            {
+                p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                p.Add(new NpgsqlParameter("ConversationId", NpgsqlDbType.Text) { Value = conversationId.Value });
+                p.Add(new NpgsqlParameter("WrapUpState", NpgsqlDbType.Integer) { Value = (int)ConversationState.WrapUp });
+                p.Add(new NpgsqlParameter("RemoveKeys", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = removeKeys });
+                p.Add(new NpgsqlParameter("SetKeys", NpgsqlDbType.Text) { Value = setJson });
+                p.Add(new NpgsqlParameter("ExpectedActionId", NpgsqlDbType.Text) { Value = expected.DialActionId });
+                p.Add(new NpgsqlParameter("ExpectedDialStates", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = dialStates });
+                if (expected.Attempts is { } attempts)
+                {
+                    p.Add(new NpgsqlParameter("ExpectedAttempts", NpgsqlDbType.Text)
+                    {
+                        Value = attempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    });
+                }
+                if (change.NewState is { } newState)
+                {
+                    p.Add(new NpgsqlParameter("NewState", NpgsqlDbType.Integer) { Value = (int)newState });
+                    p.Add(new NpgsqlParameter("At", NpgsqlDbType.TimestampTz) { Value = change.At!.Value.UtcDateTime });
+                }
+            },
+            ct);
+        return affected == 1;
+    }
+
     // ── conversations-close-after-inactivity (design D3, D4, D7, D8, D9, D12) ─────────────────────────────
 
     // The sendable states of a claim (D9): FailoverWorkStates {Active, OnHold, Consulting}.

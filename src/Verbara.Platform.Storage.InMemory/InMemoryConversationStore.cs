@@ -411,6 +411,82 @@ internal sealed class InMemoryConversationStore : IConversationStore
         return Task.FromResult(result);
     }
 
+    public Task<bool> TryApplyRescueStepAsync(
+        TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(change);
+        expected.Validate();
+        change.Validate();
+
+        // rescue-callback-follows-the-dial-outcome (design D11): mirrors the Postgres UPDATE under the lock of the STORED
+        // entity, with every predicate read from it, never from the caller's instance. A whole-row save may replace the
+        // stored instance between the lookup and the lock; the step then re-reads the current one.
+        var key = (tenantId, conversationId);
+        while (true)
+        {
+            if (!_items.TryGetValue(key, out var conv))
+                return Task.FromResult(false);
+
+            lock (conv)
+            {
+                if (!_items.TryGetValue(key, out var current) || !ReferenceEquals(current, conv))
+                    continue;
+
+                if (!RescueStepMatches(conv, expected))
+                    return Task.FromResult(false);
+
+                foreach (var removed in change.Remove)
+                    conv.RemoveMetadata(removed);
+                foreach (var (name, value) in change.Set)
+                    conv.SetMetadata(name, value);
+                if (change.NewState is { } newState)
+                {
+                    conv.State = newState;
+                    if (ConversationStateMachine.IsTerminal(newState))
+                        conv.ClosedAt ??= change.At;
+                    conv.UpdatedAt = change.At;
+                }
+
+                return Task.FromResult(true);
+            }
+        }
+    }
+
+    // The predicates of TryApplyRescueStepAsync, as PostgresConversationStore's: an absent key reads as "" ("0" for the
+    // attempts).
+    private static bool RescueStepMatches(Conversation conv, RescueStepExpectation expected)
+    {
+        if (conv.State != ConversationState.WrapUp)
+            return false;
+
+        var metadata = conv.Metadata;
+        string Read(string name, string absent) => metadata.TryGetValue(name, out var v) ? v : absent;
+
+        var ownershipHolds = expected.Ownership == RescueOwnership.Stuck
+            ? Read(CallbackRescueKeys.CallbackStuck, string.Empty) == "true"
+            : Read(CallbackRescueKeys.PendingCallbackEval, string.Empty) == "true"
+                && !metadata.ContainsKey(CallbackRescueKeys.CallbackStuck);
+        if (!ownershipHolds)
+            return false;
+
+        if (expected.NotTaken && Read(CallbackRescueKeys.CallbackRescueTaken, string.Empty) == "true")
+            return false;
+
+        if (!string.Equals(Read(CallbackRescueKeys.DialActionId, string.Empty), expected.DialActionId, StringComparison.Ordinal))
+            return false;
+
+        var dialState = Read(CallbackRescueKeys.DialState, string.Empty);
+        if (!expected.DialStates.Contains(dialState, StringComparer.Ordinal))
+            return false;
+
+        return expected.Attempts is not { } attempts
+            || string.Equals(
+                Read(CallbackRescueKeys.CallbackAttempts, "0"),
+                attempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                StringComparison.Ordinal);
+    }
+
     // ── conversations-close-after-inactivity (design D3, D4, D7, D8, D9, D12) ─────────────────────────────
     // Each conditional write mirrors its Postgres UPDATE under the stored entity's lock, as TryCommitWrapUpAsync does.
     // State is assigned directly, never through Conversation.TransitionTo (the table has no agent-held → Closed edge).

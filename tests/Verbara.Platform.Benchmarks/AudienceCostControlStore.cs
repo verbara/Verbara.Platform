@@ -91,6 +91,8 @@ internal sealed class DoubleSaveConversationStore(IConversationStore inner) : IC
         inner.ListPendingCallbackEvalAsync(ct);
     public Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct) =>
         inner.ListCallbackStuckAsync(tenantId, ct);
+    public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct) =>
+        inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
     public Task<IReadOnlyList<Conversation>> ListInactiveAsync(
         TenantId tenantId, IReadOnlyCollection<ConversationState> states, DateTimeOffset cutoff, int limit, CancellationToken ct) =>
         inner.ListInactiveAsync(tenantId, states, cutoff, limit, ct);

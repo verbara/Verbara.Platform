@@ -101,6 +101,8 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct) =>
         OutAll(inner.ListCallbackStuckAsync(tenantId, ct));
 
+    public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct) => inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
+
     public Task<IReadOnlyList<Conversation>> ListInactiveAsync(TenantId tenantId, IReadOnlyCollection<ConversationState> states, DateTimeOffset cutoff, int limit, CancellationToken ct) =>
         OutAll(inner.ListInactiveAsync(tenantId, states, cutoff, limit, ct));
 

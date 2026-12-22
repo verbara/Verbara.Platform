@@ -421,6 +421,9 @@ public sealed class CollectReasonNodeHandlerTests
         public Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<Conversation>>([]);
 
+        public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct) =>
+            Task.FromResult(false);
+
         public Task<IReadOnlyList<Conversation>> ListInactiveAsync(
             TenantId tenantId, IReadOnlyCollection<ConversationState> states, DateTimeOffset cutoff, int limit, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<Conversation>>([]);

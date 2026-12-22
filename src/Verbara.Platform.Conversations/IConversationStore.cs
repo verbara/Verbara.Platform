@@ -195,6 +195,24 @@ public interface IConversationStore
     /// </summary>
     Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct);
 
+    /// <summary>
+    /// One conditional rescue step on the original <paramref name="conversationId"/> (rescue-callback-follows-the-dial-outcome,
+    /// design D11): applies <paramref name="change"/> <b>only if</b> the row is the tenant's, still in
+    /// <see cref="ConversationState.WrapUp"/> and every predicate of <paramref name="expected"/> holds on the stored row,
+    /// and returns whether this caller won. Only the winner may audit, publish, schedule or escalate.
+    /// </summary>
+    /// <remarks>
+    /// One statement: the check and the write cannot be split by another writer, and the predicates read the stored
+    /// row, never the caller's loaded copy, so two processors that loaded the row separately (the observer and the
+    /// deadline sweep, two leaders across a lease hand-off) cannot both win one step. The write patches only the keys
+    /// the change names; every other metadata key is kept as stored, so a key another writer added after the caller's
+    /// load survives. The state, <c>updated_at</c> and <c>closed_at</c> change only on a terminal step
+    /// (<see cref="RescueStepChange.NewState"/>). An absent <c>callbackAttempts</c> reads as 0; an absent action id or
+    /// dial state reads as empty.
+    /// </remarks>
+    Task<bool> TryApplyRescueStepAsync(
+        TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct);
+
     // ── conversations-close-after-inactivity (design D3, D4, D7, D8, D9, D12) ─────────────────────────────
 
     /// <summary>

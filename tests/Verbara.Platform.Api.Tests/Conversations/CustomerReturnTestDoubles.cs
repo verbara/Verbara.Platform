@@ -361,6 +361,7 @@ internal sealed class HookedConversationStore(IConversationStore inner) : IConve
     public Task<IReadOnlyList<Conversation>> ListFailoverWorkByOwnerAsync(TenantId tenantId, EntityId agentId, CancellationToken ct) => inner.ListFailoverWorkByOwnerAsync(tenantId, agentId, ct);
     public Task<IReadOnlyList<Conversation>> ListPendingCallbackEvalAsync(CancellationToken ct) => inner.ListPendingCallbackEvalAsync(ct);
     public Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct) => inner.ListCallbackStuckAsync(tenantId, ct);
+    public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct) => inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
     public Task<IReadOnlyList<Conversation>> ListInactiveAsync(TenantId tenantId, IReadOnlyCollection<ConversationState> states, DateTimeOffset cutoff, int limit, CancellationToken ct) => inner.ListInactiveAsync(tenantId, states, cutoff, limit, ct);
     public Task<InactivityCloseOutcome?> TryCloseInactiveAsync(TenantId tenantId, InactivityCloseRequest request, CancellationToken ct) => inner.TryCloseInactiveAsync(tenantId, request, ct);
     public Task<bool> TryClaimForSendAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, bool advanceClock, CancellationToken ct) => inner.TryClaimForSendAsync(tenantId, conversationId, now, advanceClock, ct);

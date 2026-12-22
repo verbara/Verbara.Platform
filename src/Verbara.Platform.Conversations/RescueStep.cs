@@ -1,0 +1,145 @@
+namespace Verbara.Platform.Conversations;
+
+/// <summary>
+/// The metadata keys the voice callback rescue keeps on the original conversation (rescue-callback-follows-the-dial-outcome,
+/// design D2, D10, D11). Every key holds a string; an absent key and an empty value read the same in the predicates of
+/// <see cref="IConversationStore.TryApplyRescueStepAsync"/>.
+/// </summary>
+public static class CallbackRescueKeys
+{
+    /// <summary><c>"true"</c> while the rescue evaluates or owns the original (stamped by the voice bridge on a drop).</summary>
+    public const string PendingCallbackEval = "pendingCallbackEval";
+
+    /// <summary><c>"true"</c> once the rescue escalated the original to the supervisor.</summary>
+    public const string CallbackStuck = "callbackStuck";
+
+    /// <summary><c>"true"</c> once the worker found the drop worth a rescue (design D10's take step).</summary>
+    public const string CallbackRescueTaken = "callbackRescueTaken";
+
+    /// <summary>The number of rescue calls counted so far, invariant-culture digits; absent before the first call (read as 0).</summary>
+    public const string CallbackAttempts = "callbackAttempts";
+
+    /// <summary>The id of the rescue conversation of the attempt in flight (design D2).</summary>
+    public const string DialRescueId = "callbackDialRescueId";
+
+    /// <summary>The AMI action id (= the channel id) of the attempt in flight (design D1, D2).</summary>
+    public const string DialActionId = "callbackDialActionId";
+
+    /// <summary>The attempt number of the attempt in flight (design D2).</summary>
+    public const string DialAttempt = "callbackDialAttempt";
+
+    /// <summary>When the attempt in flight was persisted, round-trip format (design D2).</summary>
+    public const string DialStartedAt = "callbackDialStartedAt";
+
+    /// <summary>When the attempt in flight is decided as <c>no_outcome</c> if nothing arrived, round-trip format (design D2).</summary>
+    public const string DialDeadline = "callbackDialDeadline";
+
+    /// <summary>The send state of the attempt in flight: <c>sending</c>, <c>accepted</c> or <c>uncertain</c> (design D2).</summary>
+    public const string DialState = "callbackDialState";
+
+    /// <summary>When the next rescue call is due, round-trip format (design D5).</summary>
+    public const string NextAttemptAt = "callbackNextAttemptAt";
+}
+
+/// <summary>Which rescue ownership a <see cref="RescueStepExpectation"/> requires of the original.</summary>
+public enum RescueOwnership
+{
+    /// <summary>A worker step: <c>pendingCallbackEval = "true"</c> and no <c>callbackStuck</c> key.</summary>
+    Pending = 0,
+
+    /// <summary>The supervisor re-arm: <c>callbackStuck = "true"</c>.</summary>
+    Stuck = 1,
+}
+
+/// <summary>
+/// What a rescue step expects of the original when it writes (design D11): the store applies the step only when every
+/// predicate holds on the stored row, in one statement. The row must also be the tenant's, the conversation's and in
+/// <see cref="ConversationState.WrapUp"/>.
+/// </summary>
+public sealed record RescueStepExpectation
+{
+    /// <summary>The rescue ownership the original must still be under.</summary>
+    public required RescueOwnership Ownership { get; init; }
+
+    /// <summary>
+    /// When set, the original must not carry <c>callbackRescueTaken = "true"</c> (design D10's take step).
+    /// </summary>
+    public bool NotTaken { get; init; }
+
+    /// <summary>
+    /// The action id of the attempt in flight as the caller read it; empty when no attempt is in flight. Compared with
+    /// the stored <see cref="CallbackRescueKeys.DialActionId"/>, an absent key read as empty.
+    /// </summary>
+    public required string DialActionId { get; init; }
+
+    /// <summary>
+    /// The send states the attempt in flight may be in; an empty string in the list stands for no attempt in flight (an
+    /// absent <see cref="CallbackRescueKeys.DialState"/>). Must not be empty.
+    /// </summary>
+    public required IReadOnlyList<string> DialStates { get; init; }
+
+    /// <summary>
+    /// When set, the stored <see cref="CallbackRescueKeys.CallbackAttempts"/> must equal it, an absent key read as 0
+    /// (the persist step and the <c>voice_unavailable</c> escalation). <see langword="null"/>: not checked.
+    /// </summary>
+    public int? Attempts { get; init; }
+
+    /// <summary>Throws when the expectation cannot match any row: a null action id, or no dial state allowed.</summary>
+    public void Validate()
+    {
+        ArgumentNullException.ThrowIfNull(DialActionId);
+        ArgumentNullException.ThrowIfNull(DialStates);
+        if (DialStates.Count == 0)
+            throw new ArgumentException("A rescue step must name at least one dial state it expects.", nameof(DialStates));
+    }
+
+    /// <summary>The expectation of a worker step on an original with no attempt in flight.</summary>
+    public static RescueStepExpectation PendingWithNoAttemptInFlight(int? attempts = null) => new()
+    {
+        Ownership = RescueOwnership.Pending,
+        DialActionId = string.Empty,
+        DialStates = [string.Empty],
+        Attempts = attempts,
+    };
+}
+
+/// <summary>
+/// What a won rescue step writes (design D11): a patch of the rescue keys (<c>metadata = (metadata - Remove) || Set</c>,
+/// every other metadata key kept as stored) and, on a terminal step only, the state.
+/// </summary>
+public sealed record RescueStepChange
+{
+    private static readonly IReadOnlyDictionary<string, string> s_noKeys = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>The keys written, their values replacing the stored ones. Applied after <see cref="Remove"/>.</summary>
+    public IReadOnlyDictionary<string, string> Set { get; init; } = s_noKeys;
+
+    /// <summary>The keys removed.</summary>
+    public IReadOnlyList<string> Remove { get; init; } = [];
+
+    /// <summary>
+    /// The state a terminal step moves the original to (<c>Resolved</c> or <c>Closed</c>, an edge out of
+    /// <see cref="ConversationState.WrapUp"/>); <see langword="null"/> leaves the state, <c>updated_at</c> and
+    /// <c>closed_at</c> as stored. Requires <see cref="At"/>.
+    /// </summary>
+    public ConversationState? NewState { get; init; }
+
+    /// <summary>
+    /// The instant a terminal step stamps as <c>updated_at</c>, and as <c>closed_at</c> when the new state is terminal
+    /// and none is stored. Ignored without <see cref="NewState"/>.
+    /// </summary>
+    public DateTimeOffset? At { get; init; }
+
+    /// <summary>Throws when the change cannot be applied: a state that is no edge out of <c>WrapUp</c>, or one without <see cref="At"/>.</summary>
+    public void Validate()
+    {
+        ArgumentNullException.ThrowIfNull(Set);
+        ArgumentNullException.ThrowIfNull(Remove);
+        if (NewState is not { } state)
+            return;
+        if (!ConversationStateMachine.CanTransition(ConversationState.WrapUp, state))
+            throw new ArgumentException($"A rescue step cannot move a WrapUp original to {state}.", nameof(NewState));
+        if (At is null)
+            throw new ArgumentException("A rescue step that sets the state needs the instant it happens.", nameof(At));
+    }
+}
