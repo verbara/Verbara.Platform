@@ -69,7 +69,7 @@ public sealed class PostgresRescueRowRemovalRaceTests : IClassFixture<Conversati
             requireUnlinked: false, CancellationToken.None);
         if (!SettleRepeat)
             return (first, false);
-        await Task.Delay(RowSettle);
+        await Task.Delay(RowSettle); // fence-allow: SETTLE — the settle repeat of design D11 is time-based (VoiceRescue:RowSettle); this is the behaviour under test
         var repeat = await observer.TryRemoveRescueRowAsync(
             RescueRowRemovalStoreContract.Tenant, row.ConversationId, RescueRowRemovalStoreContract.ObserverStates,
             requireUnlinked: false, CancellationToken.None);
@@ -97,7 +97,7 @@ public sealed class PostgresRescueRowRemovalRaceTests : IClassFixture<Conversati
                 loaded.SetResult();
                 if (mine is null)
                     return;
-                await Task.Delay(BridgeWindow);
+                await Task.Delay(BridgeWindow); // fence-allow: SIMULATED-WORK — the bridge's window between its load and its save (zero here; the widened-window control sets it)
                 await RescueRowRemovalStoreContract.BridgeEndSaveAsync(bridgePod, mine);
             });
             var observer = Task.Run(() => ObserverRemovesAsync(observerPod, row, loaded.Task));
@@ -136,7 +136,7 @@ public sealed class PostgresRescueRowRemovalRaceTests : IClassFixture<Conversati
                 loaded.SetResult();
                 if (mine is null)
                     return;
-                await Task.Delay(BridgeWindow);
+                await Task.Delay(BridgeWindow); // fence-allow: SIMULATED-WORK — the bridge's window between its load and its save (zero here; the widened-window control sets it)
                 await RescueRowRemovalStoreContract.BridgeLinkSaveAsync(bridgePod, mine, linkedId);
                 var atEnd = await RescueRowRemovalStoreContract.BridgeEndLoadAsync(bridgePod, linkedId);
                 if (atEnd is null)
