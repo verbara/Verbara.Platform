@@ -1,8 +1,11 @@
 // contact-history-opens-by-assignment task 3.6, cell T-1 control (B only, AUDIENCE_COST_CONTROL=true in the environment): the
 // conversation store is wrapped so every SaveAsync (the whole-row upsert that carries the D7 CASE) runs twice. A `Save`
-// run that shows no added bytes per op with this wrapper cannot see the upsert. Every other member forwards the inner
-// store's task unchanged. The other half of the control, a 2 KiB buffer per ConversationOffer.AudienceOf call, is a local
-// patch of the measured tree (never committed), recorded in the cell's run.json.
+// run that shows no added bytes per op with this wrapper cannot see the upsert. The other half of that control, a 2 KiB
+// buffer per ConversationOffer.AudienceOf call, is a local patch of the measured tree (never committed), recorded in the
+// cell's run.json.
+// rescue-callback-follows-the-dial-outcome task 3.5, cell S-1 control: CountActiveWorkAsync and
+// FindOpenOutsideRescueChainAsync also run twice, the control of the CountActiveWork and RescueCancelLookup operations.
+// Every other member forwards the inner store's task unchanged.
 #if AUDIENCE_COST_CONTROL
 using Microsoft.Extensions.DependencyInjection;
 using Verbara.Platform.Conversations;
@@ -49,8 +52,11 @@ internal sealed class DoubleSaveConversationStore(IConversationStore inner) : IC
     public Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct) => inner.FindOpenBySessionAddressAsync(tenantId, contactId, sessionAddress, ct);
     public Task<int> CountOpenByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) =>
         inner.CountOpenByContactAsync(tenantId, contactId, channel, ct);
-    public Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct) =>
-        inner.FindOpenOutsideRescueChainAsync(tenantId, contactId, originalId, ct);
+    public async Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct)
+    {
+        await inner.FindOpenOutsideRescueChainAsync(tenantId, contactId, originalId, ct).ConfigureAwait(false);
+        return await inner.FindOpenOutsideRescueChainAsync(tenantId, contactId, originalId, ct).ConfigureAwait(false);
+    }
     public Task<DateTimeOffset?> FindLastInboundAtAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) =>
         inner.FindLastInboundAtAsync(tenantId, contactId, channel, ct);
     public Task<Conversation?> FindByVoiceLinkedIdAsync(TenantId tenantId, string voiceLinkedId, CancellationToken ct) =>
@@ -93,8 +99,11 @@ internal sealed class DoubleSaveConversationStore(IConversationStore inner) : IC
     public Task<bool> TryCommitWrapUpAsync(
         TenantId tenantId, EntityId conversationId, EntityId ownerAgentId, DateTimeOffset now, CancellationToken ct) =>
         inner.TryCommitWrapUpAsync(tenantId, conversationId, ownerAgentId, now, ct);
-    public Task<int> CountActiveWorkAsync(TenantId tenantId, EntityId agentId, CancellationToken ct) =>
-        inner.CountActiveWorkAsync(tenantId, agentId, ct);
+    public async Task<int> CountActiveWorkAsync(TenantId tenantId, EntityId agentId, CancellationToken ct)
+    {
+        await inner.CountActiveWorkAsync(tenantId, agentId, ct).ConfigureAwait(false);
+        return await inner.CountActiveWorkAsync(tenantId, agentId, ct).ConfigureAwait(false);
+    }
     public Task<IReadOnlyList<Conversation>> ListFailoverWorkByOwnerAsync(TenantId tenantId, EntityId agentId, CancellationToken ct) =>
         inner.ListFailoverWorkByOwnerAsync(tenantId, agentId, ct);
     public Task<IReadOnlyList<Conversation>> ListPendingCallbackEvalAsync(CancellationToken ct) =>
