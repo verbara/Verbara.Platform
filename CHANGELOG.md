@@ -70,6 +70,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   columns, `voice_callback_grace_seconds` (`0` switches the rescue off) and `voice_callback_max_retries`, are set by
   SQL only. New host options `VoiceRescue:*`, every duration written `hh:mm:ss` (a bare `2` is 2 days, and the Api
   refuses to start). Migration `040`. Operation: `docs/operations/voice-callback-rescue.md`.
+- **A fault after a response has started cuts the connection instead of throwing twice.** When a route had already
+  sent its status and headers (an SSE stream, a large JSON result such as an audit page) and then threw, the error
+  middleware still set the status code and wrote a problem body; setting the status threw a second exception, so the
+  log carried two errors for one fault. The middleware now checks `Response.HasStarted`: it logs the fault once, at
+  Error with its `traceId`, and aborts the connection without touching the status or headers. A client sees the
+  original status and a cut body, as before, and no longer a second error in the Api log.
+
 - **The file-based JWT signing key is never seen half-written.** On the default file-based key path the Api wrote
   `jwt-signing-key.xml` in place, so a host reading it during the write, or any start after a crash or power loss
   mid-write, failed with "Root element is missing" (and deleting the file invalidated every issued token). The key is
