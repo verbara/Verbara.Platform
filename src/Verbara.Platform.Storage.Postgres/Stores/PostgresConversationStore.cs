@@ -228,16 +228,12 @@ internal sealed class PostgresConversationStore : IConversationStore
         return affected == 1;
     }
 
-    // rescue-callback-follows-the-dial-outcome (design D10): the two predicates over the rescue keys, compile-time
-    // constants. "Under rescue evaluation or ownership" guards the timeout's closes; "taken by the rescue" guards the
-    // former agent's active work. An absent key reads as ''.
+    // rescue-callback-follows-the-dial-outcome (design D10): "under rescue evaluation or ownership", a compile-time
+    // constant, guards the timeout's closes; an absent key reads as ''. "Taken by the rescue", which guards the former
+    // agent's active work, lives in CountActiveWorkSql.
     private const string NotUnderRescuePredicate =
         $" AND COALESCE(metadata->>'{CallbackRescueKeys.PendingCallbackEval}', '') <> 'true'" +
         $" AND COALESCE(metadata->>'{CallbackRescueKeys.CallbackStuck}', '') <> 'true'";
-
-    private const string TakenByRescuePredicate =
-        $"(COALESCE(metadata->>'{CallbackRescueKeys.CallbackRescueTaken}', '') = 'true'" +
-        $" OR COALESCE(metadata->>'{CallbackRescueKeys.CallbackStuck}', '') = 'true')";
 
     public async Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(
         TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct)
@@ -759,21 +755,31 @@ internal sealed class PostgresConversationStore : IConversationStore
         // evaluation (pendingCallbackEval, every answered call for the grace) is still counted.
         var activeWorkStates = ConversationStateMachine.ActiveWorkStates.Select(s => (int)s).ToArray();
         var count = await _dataSource.ExecuteScalarAsync<long?>(
-            "SELECT COUNT(*) FROM conversations " +
-            "WHERE tenant_id = @TenantId AND owner_kind = @OwnerKind AND owner_id = @AgentId " +
-            "  AND state = ANY(@States) " +
-            "  AND NOT (state = @WrapUpState AND " + TakenByRescuePredicate + ")",
+            CountActiveWorkSql,
             p =>
             {
                 p.Add(new NpgsqlParameter("TenantId", tenantId.Value));
                 p.Add(new NpgsqlParameter("OwnerKind", (int)ConversationOwnerKind.Agent));
                 p.Add(new NpgsqlParameter("AgentId", agentId.Value));
                 p.Add(new NpgsqlParameter("States", activeWorkStates));
-                p.Add(new NpgsqlParameter("WrapUpState", NpgsqlDbType.Integer) { Value = (int)ConversationState.WrapUp });
             },
             ct);
         return (int)(count ?? 0L);
     }
+
+    // The statement is built once per process, not per call: the WrapUp state is a literal, not a fifth bound
+    // parameter, and the "taken by the rescue" test is JSONB containment, the shortest form that cannot read NULL
+    // inside the NOT (metadata is JSONB NOT NULL, and every metadata value is a JSON string: the column holds a
+    // serialized IReadOnlyDictionary<string, string>, so metadata @> '{"k":"true"}' holds exactly when
+    // COALESCE(metadata->>'k', '') = 'true' does). Task 3.5's store-cost ABAB measured the bound-parameter form at
+    // +952 B/op over v2.45.0 (+23 %), over its 15 % flip rule (design D10).
+    private static readonly string CountActiveWorkSql =
+        "SELECT COUNT(*) FROM conversations " +
+        "WHERE tenant_id = @TenantId AND owner_kind = @OwnerKind AND owner_id = @AgentId " +
+        "  AND state = ANY(@States) " +
+        $"  AND NOT (state = {(int)ConversationState.WrapUp}" +
+        $" AND (metadata @> '{{\"{CallbackRescueKeys.CallbackRescueTaken}\":\"true\"}}'" +
+        $" OR metadata @> '{{\"{CallbackRescueKeys.CallbackStuck}\":\"true\"}}'))";
 
     public async Task<IReadOnlyList<Conversation>> ListFailoverWorkByOwnerAsync(TenantId tenantId, EntityId agentId, CancellationToken ct)
     {
