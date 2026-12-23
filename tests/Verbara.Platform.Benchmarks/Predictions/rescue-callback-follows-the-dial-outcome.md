@@ -53,3 +53,24 @@ The text between the two markers is the plan. Every run records its sha256. Re-c
     - *Not concluded here.* That the `RescueCancelLookup` plan uses `idx_conversations_contact`: the seeded table holds
       a handful of rows, where the planner may read them all. The index claim stays the store's comment (class L).
 <!-- frozen-plan:end -->
+
+## Re-run after review (2026-12-23, appended; the frozen text above is unchanged)
+
+The first ABAB (run 2026-12-23, plan sha256 `19d681ad…b135`, B = `5810dc31`) tripped the flip rule on
+`CountActiveWork`: both B runs allocated 5048/5047 B against A's 4096 B, +952 B = +23.2 %, over 15 %. The review the
+rule asks for (D10) found the cost in how the statement was bound, not in what it means: B bound a fifth, typed
+parameter (`WrapUpState`) and carried two `COALESCE(metadata->>'…', '') = 'true'` tests.
+
+Code change, commit `04c41896` (`perf(rescue): bind no WrapUp parameter in CountActiveWorkAsync`): the statement is
+one `static readonly` string, built once per process; the WrapUp state is the literal `20` from
+`(int)ConversationState.WrapUp`, not a bound parameter; the "taken by the rescue" test is
+`metadata @> '{"callbackRescueTaken":"true"}' OR metadata @> '{"callbackStuck":"true"}'`. Same meaning: `metadata`
+is JSONB NOT NULL and holds a serialized `IReadOnlyDictionary<string, string>`, so every value is a JSON string and
+containment holds exactly when the `COALESCE` form did; containment on a NOT NULL column never reads NULL inside the
+`NOT`. `ListExpiredWrapUpAsync` and `TryTimeoutCloseWrapUpAsync` keep their predicate. The store contract tests
+(`WrapUpOwnershipStoreContract`, InMemory and Postgres) pass unchanged.
+
+The re-run keeps the frozen plan as written: the same six operations, predictions, flip rule, control and order (one
+`xr-heavy-lock.sh --quiet` hold: control, A1, B1, A2, B2; A = `v2.45.0` with B's `ConversationClaimCostBench.cs`
+copied in). Only B moves: B is the `git archive` of the commit that adds this section (on `04c41896`). Every run
+records the plan sha256, which this section does not change (it lies outside the markers).
