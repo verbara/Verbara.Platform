@@ -16,6 +16,10 @@ internal sealed class RescueCapture
 {
     private static int s_uniqueSeq;
 
+    /// <summary>A fresh Asterisk-shaped uniqueid, for an Originate that set no ChannelId.</summary>
+    private static string NextUniqueId() =>
+        string.Create(CultureInfo.InvariantCulture, $"1797900000.{Interlocked.Increment(ref s_uniqueSeq)}");
+
     private RescueCapture(string file, string? actionToken, string? channelToken, IReadOnlyList<CapturedFrame> frames)
     {
         File = file;
@@ -65,8 +69,7 @@ internal sealed class RescueCapture
     {
         ArgumentNullException.ThrowIfNull(sent);
         var actionId = sent.ActionId ?? throw new InvalidOperationException("the replay connection assigns every ActionId");
-        var channelId = sent.ChannelId
-            ?? string.Create(CultureInfo.InvariantCulture, $"1797900000.{Interlocked.Increment(ref s_uniqueSeq)}");
+        var channelId = sent.ChannelId ?? NextUniqueId();
 
         var events = new List<ManagerEvent>(Frames.Count);
         foreach (var frame in Frames)

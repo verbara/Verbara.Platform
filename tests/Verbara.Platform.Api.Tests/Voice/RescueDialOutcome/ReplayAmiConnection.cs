@@ -93,12 +93,17 @@ internal sealed class ReplayAmiConnection : IAmiConnection
         var plain = await SendActionAsync(action, cancellationToken).ConfigureAwait(false);
         if (typeof(TResponse) == typeof(GetVarResponse)
             && action is GetVarAction { Variable: { } variable } && GetVarValue?.Invoke(variable) is { } value)
-            return (TResponse)(ManagerResponse)new GetVarResponse { ActionId = plain.ActionId, Response = "Success", Value = value };
+            return AsResponse<TResponse>(new GetVarResponse { ActionId = plain.ActionId, Response = "Success", Value = value });
         if (typeof(TResponse) == typeof(GetVarResponse))
-            return (TResponse)(ManagerResponse)new GetVarResponse { ActionId = plain.ActionId, Response = plain.Response, Message = plain.Message };
+            return AsResponse<TResponse>(new GetVarResponse { ActionId = plain.ActionId, Response = plain.Response, Message = plain.Message });
         return plain as TResponse
             ?? throw new NotSupportedException($"the replay connection does not answer {typeof(TResponse).Name}");
     }
+
+    private static TResponse AsResponse<TResponse>(ManagerResponse response)
+        where TResponse : ManagerResponse =>
+        response as TResponse
+            ?? throw new NotSupportedException($"the replay connection does not answer {typeof(TResponse).Name}");
 
     public async IAsyncEnumerable<ManagerEvent> SendEventGeneratingActionAsync(
         ManagerAction action, [EnumeratorCancellation] CancellationToken cancellationToken = default)

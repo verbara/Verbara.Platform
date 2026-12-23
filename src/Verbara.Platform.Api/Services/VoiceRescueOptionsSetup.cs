@@ -91,17 +91,11 @@ internal static class VoiceRescueOptionsSetup
     /// The <c>RetryDelays</c> elements that carry a value, in index order (the configuration orders numeric keys
     /// numerically). Empty elements count as unset.
     /// </summary>
-    private static List<(string Index, string Value)> SetRetryDelayElements(IConfiguration section)
-    {
-        var elements = new List<(string, string)>();
-        foreach (var child in section.GetSection("RetryDelays").GetChildren())
-        {
-            if (!string.IsNullOrWhiteSpace(child.Value))
-                elements.Add((child.Key, child.Value));
-        }
-
-        return elements;
-    }
+    private static List<(string Index, string Value)> SetRetryDelayElements(IConfiguration section) =>
+        section.GetSection("RetryDelays").GetChildren()
+            .Where(child => !string.IsNullOrWhiteSpace(child.Value))
+            .Select(child => (child.Key, child.Value!))
+            .ToList();
 
     private static void AddIfNotDuration(List<string> failures, string key, string? value)
     {

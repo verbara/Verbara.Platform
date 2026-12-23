@@ -277,15 +277,7 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
     /// <summary>Caller holds <see cref="_gate"/>.</summary>
     private void PruneStale(DateTimeOffset now)
     {
-        List<PendingDial>? stale = null;
-        foreach (var pending in _byActionId.Values)
-        {
-            if (now - pending.Entry.Deadline > StaleAfterDeadline)
-                (stale ??= []).Add(pending);
-        }
-
-        if (stale is null)
-            return;
+        var stale = _byActionId.Values.Where(pending => now - pending.Entry.Deadline > StaleAfterDeadline).ToList();
         foreach (var pending in stale)
             Remove(pending);
     }

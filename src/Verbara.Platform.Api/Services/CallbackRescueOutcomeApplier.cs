@@ -324,7 +324,8 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     private bool IsLinkedToALiveCall(Conversation row) =>
         !string.IsNullOrEmpty(row.VoiceLinkedId) && _calls.IsCallUp(row.VoiceLinkedId);
 
-    private static string FormerAgent(Conversation? original) => original?.Owner?.OwnerId?.Value ?? "";
+    private static string FormerAgent(Conversation? original) =>
+        original?.Owner?.OwnerId is { } ownerId ? ownerId.Value : "";
 
     /// <summary>Removes the rescue row now and once more after <see cref="VoiceRescueOptions.RowSettle"/> (design D11).</summary>
     private async Task RemoveRowAsync(TenantId tenant, EntityId rescueId, ConversationState[] states, bool requireUnlinked)

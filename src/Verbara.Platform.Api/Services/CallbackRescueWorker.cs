@@ -186,7 +186,7 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 // One original's failure (a store blip) must not stop the sweep for every other pending rescue.
                 LogEvaluateFailed(conv.ConversationId.Value, ex);

@@ -151,7 +151,7 @@ public sealed class CallbackOriginatorTests
     [Fact]
     public async Task ResolveRescueDialAsync_ShouldReturnNoNumberOrQueue_WhenTheOriginQueueIsMissing()
     {
-        _queues.GetByIdAsync(TenantId, _queueId, Arg.Any<CancellationToken>()).Returns((Queue?)null);
+        _queues.GetByIdAsync(TenantId, _queueId, Arg.Any<CancellationToken>()).Returns(Task.FromResult<Queue?>(null));
         var sut = CreateService();
 
         var resolution = await sut.ResolveRescueDialAsync(TenantId, _rescuedFrom, "+15551234567", _queueId, CancellationToken.None);
@@ -332,7 +332,7 @@ public sealed class CallbackOriginatorTests
         _queues.ClearReceivedCalls();
         _tenants.ClearReceivedCalls();
         // The trunk and the queue change between the two steps: the send dials what was resolved.
-        _queues.GetByIdAsync(TenantId, _queueId, Arg.Any<CancellationToken>()).Returns((Queue?)null);
+        _queues.GetByIdAsync(TenantId, _queueId, Arg.Any<CancellationToken>()).Returns(Task.FromResult<Queue?>(null));
         var edited = plan with { Target = new Verbara.Platform.Api.Services.OutboundTrunk.DialableTrunkTarget(9, "t-9", "192.0.2.9") };
 
         var result = await sut.SendRescueDialAsync(edited, _rescueId, 1, StartedAt, Deadline, CancellationToken.None);
