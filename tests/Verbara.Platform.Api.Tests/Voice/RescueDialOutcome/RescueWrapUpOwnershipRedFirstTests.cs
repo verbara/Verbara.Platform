@@ -10,11 +10,10 @@ namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
 /// rescue-callback-follows-the-dial-outcome task 1.5 (d): design D10, who closes the original while the rescue owns it.
 /// A fake clock drives the <see cref="Verbara.Platform.Api.Services.ConversationTimeoutWorker"/> wrap-up pass and the
 /// <see cref="Verbara.Platform.Api.Services.CallbackRescueWorker"/> together, every 5 s, over the host's conversation
-/// store; the re-arm is the real <c>POST /api/v1/supervisor/conversations/{id}/retry-callback</c>. Today the wrap-up
+/// store; the re-arm is the real <c>POST /api/v1/supervisor/conversations/{id}/retry-callback</c>. Before D10 the wrap-up
 /// timeout (120 s from the drop) closes both a pending and an escalated original; task 0.4 measured the escalated one
 /// ending <c>Closed</c> (state 50) with <c>callbackStuck</c> true.
 /// </summary>
-[Trait("RedFirst", RedFirstFactAttribute.Change)]
 public sealed class RescueWrapUpOwnershipRedFirstTests : IClassFixture<AuthenticatedPlatformApiFactory>
 {
     private readonly AuthenticatedPlatformApiFactory _factory;

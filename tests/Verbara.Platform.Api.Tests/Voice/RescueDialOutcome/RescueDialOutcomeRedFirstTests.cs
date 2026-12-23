@@ -12,7 +12,6 @@ namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
 /// executor (<see cref="RescueReplayRig"/>) and asserts what the design promises the customer's phone decides
 /// (design D1-D4, D11; spec voice-callback-rescue).
 /// </summary>
-[Trait("RedFirst", RedFirstFactAttribute.Change)]
 public sealed class RescueDialOutcomeRedFirstTests
 {
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(25);
