@@ -22,7 +22,8 @@ internal sealed class ReplayAmiConnection : IAmiConnection
     private readonly List<OriginateAction> _originates = [];
     private int _actionSeq;
 
-    public AmiConnectionState State => AmiConnectionState.Connected;
+    /// <summary>The connection's state; a test sets it to take the primary voice connection down (task 2.8).</summary>
+    public AmiConnectionState State { get; set; } = AmiConnectionState.Connected;
 
     public string? AsteriskVersion => "22.9.0";
 

@@ -102,8 +102,25 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<IReadOnlyList<Conversation>> ListQueuedAsync(TenantId tenantId, int limit, CancellationToken ct) =>
         OutAll(inner.ListQueuedAsync(tenantId, limit, ct));
 
-    public Task<IReadOnlyList<Conversation>> ListByStateAsync(TenantId tenantId, ConversationState state, int limit, CancellationToken ct) =>
-        OutAll(inner.ListByStateAsync(tenantId, state, limit, ct));
+    public async Task<IReadOnlyList<Conversation>> ListByStateAsync(TenantId tenantId, ConversationState state, int limit, CancellationToken ct)
+    {
+        var rows = await OutAll(inner.ListByStateAsync(tenantId, state, limit, ct));
+        if (state == ConversationState.WrapUp)
+            await AfterWrapUpListedAsync();
+        return rows;
+    }
+
+    /// <summary>
+    /// From now on, every list of the wrap-up timeout pass (<see cref="ListExpiredWrapUpAsync"/>, or a
+    /// <see cref="ListByStateAsync"/> of <see cref="ConversationState.WrapUp"/>) first reads its rows and then awaits
+    /// <paramref name="afterList"/> before answering (rescue-callback-follows-the-dial-outcome task 2.8: a human close
+    /// lands between the pass's read and its closes).
+    /// </summary>
+    public void AfterWrapUpList(Func<Task> afterList) => _afterWrapUpList = afterList;
+
+    private Func<Task>? _afterWrapUpList;
+
+    private Task AfterWrapUpListedAsync() => _afterWrapUpList?.Invoke() ?? Task.CompletedTask;
 
     public Task<IReadOnlyList<Conversation>> ListFailoverWorkByOwnerAsync(TenantId tenantId, EntityId agentId, CancellationToken ct) =>
         OutAll(inner.ListFailoverWorkByOwnerAsync(tenantId, agentId, ct));
@@ -130,7 +147,13 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<bool> TryRemoveRescueRowAsync(TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct) => inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
     public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) => inner.DeleteClosedBeforeAsync(tenantId, cutoff, ct);
     public Task<bool> TryConditionalCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) => inner.TryConditionalCloseWrapUpAsync(tenantId, conversationId, now, ct);
-    public Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct) => OutAll(inner.ListExpiredWrapUpAsync(tenantId, idleBefore, limit, ct));
+    public async Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct)
+    {
+        var rows = await OutAll(inner.ListExpiredWrapUpAsync(tenantId, idleBefore, limit, ct));
+        await AfterWrapUpListedAsync();
+        return rows;
+    }
+
     public Task<bool> TryTimeoutCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) => inner.TryTimeoutCloseWrapUpAsync(tenantId, conversationId, now, ct);
     public Task<bool> TryCommitWrapUpAsync(TenantId tenantId, EntityId conversationId, EntityId ownerAgentId, DateTimeOffset now, CancellationToken ct) => inner.TryCommitWrapUpAsync(tenantId, conversationId, ownerAgentId, now, ct);
     public Task<int> CountActiveWorkAsync(TenantId tenantId, EntityId agentId, CancellationToken ct) => inner.CountActiveWorkAsync(tenantId, agentId, ct);

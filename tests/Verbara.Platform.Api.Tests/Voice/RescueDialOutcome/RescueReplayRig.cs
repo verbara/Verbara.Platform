@@ -53,8 +53,11 @@ internal sealed class RescueReplayRig : IDisposable
 
     public RescueReplayRig(
         IConversationStore? store = null, string tenant = "m1", bool dialableTrunk = true, bool withTimeoutWorker = false,
-        EntityId? queueId = null)
+        EntityId? queueId = null, FakeTimeProvider? time = null, IAgentLivenessStore? liveness = null, IAgentStore? agents = null)
     {
+        // Task 2.8: a test that drives the host's endpoints too passes the host's clock, and the agent stores the
+        // worthiness check reads (an agent alive and online makes a clean drop unworthy).
+        Time = time ?? new FakeTimeProvider(DateTimeOffset.Parse("2026-12-21T04:00:00Z", CultureInfo.InvariantCulture));
         // Two rigs over one database are two replicas of one tenant: they share the origin queue (task 2.4).
         _queueId = queueId ?? EntityId.New();
         Tenant = new TenantId(tenant);
@@ -76,6 +79,7 @@ internal sealed class RescueReplayRig : IDisposable
         // The lab's trunk t-1: an IP trunk with a host is dialable; credentials only (no host) is not (task 0.4).
         var trunks = new FakeTrunkStore().Add(tenant, dialableTrunk ? IpTrunk(1, "pstn-default", TrunkHost) : AuthOnlyTrunk(1, "pstn-default"));
         var executor = new DefaultOriginateExecutor(Pool, NullLogger<DefaultOriginateExecutor>.Instance, timeProvider: Time);
+        Executor = executor;
         // Task 2.2: the send step registers each dial with the outcome observer before it sends. Task 2.3: the observer's
         // sink is the outcome applier, which also decides the deadline and the escalations for the worker.
         Applier = new CallbackRescueOutcomeApplier(
@@ -93,7 +97,7 @@ internal sealed class RescueReplayRig : IDisposable
         Leader = leader;
 
         Worker = new CallbackRescueWorker(
-            Store, Originator, Observer, Applier, AuthConfig, new InMemoryAgentLivenessStore(Time), new InMemoryAgentStore(),
+            Store, Originator, Observer, Applier, AuthConfig, liveness ?? new InMemoryAgentLivenessStore(Time), agents ?? new InMemoryAgentStore(),
             new PrimaryAmiVoiceConnectionStatus(Pool, new ConfigurationBuilder().Build()), Options.Create(Rescue), leader,
             NullLogger<CallbackRescueWorker>.Instance, Time);
 
@@ -108,7 +112,10 @@ internal sealed class RescueReplayRig : IDisposable
         }
     }
 
-    public FakeTimeProvider Time { get; } = new(DateTimeOffset.Parse("2026-12-21T04:00:00Z", CultureInfo.InvariantCulture));
+    public FakeTimeProvider Time { get; }
+
+    /// <summary>Pro's executor the originator sends through (task 2.8 opens its per-node circuit).</summary>
+    public DefaultOriginateExecutor Executor { get; }
 
     public IClock Clock { get; }
 

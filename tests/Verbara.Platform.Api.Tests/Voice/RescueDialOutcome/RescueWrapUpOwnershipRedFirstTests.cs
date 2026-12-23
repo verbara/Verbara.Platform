@@ -27,7 +27,7 @@ public sealed class RescueWrapUpOwnershipRedFirstTests : IClassFixture<Authentic
         dialableTrunk,
         withTimeoutWorker: true);
 
-    [RedFirstFact("tasks 1.7 and 2.8 keep a rescue-owned original out of the wrap-up timeout")]
+    [Fact] // green since task 2.8 (red-first, task 1.5 (d))
     public async Task WrapUpTimeout_ShouldLeaveThePendingOriginalInWrapUp_WhenTheFirstCallWasBusyAndTheSecondIsDue()
     {
         using var rig = Rig(dialableTrunk: true);
@@ -43,7 +43,7 @@ public sealed class RescueWrapUpOwnershipRedFirstTests : IClassFixture<Authentic
         parked.Metadata.Should().Contain("pendingCallbackEval", "true");
     }
 
-    [RedFirstFact("tasks 1.7 and 2.8 keep a rescue-owned original out of the wrap-up timeout")]
+    [Fact] // green since task 2.8 (red-first, task 1.5 (d))
     public async Task WrapUpTimeout_ShouldKeepTheEscalatedOriginalForTheSupervisor_WhenTheRescueEscalated()
     {
         using var rig = Rig(dialableTrunk: false);   // the 0.4 shape: a trunk with no dialable host

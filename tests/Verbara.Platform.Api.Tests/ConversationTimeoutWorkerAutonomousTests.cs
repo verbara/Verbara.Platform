@@ -126,7 +126,7 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
     }
 
     private void SeedWrapUp(params Conversation[] convs) =>
-        _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.WrapUp, 100, Arg.Any<CancellationToken>())
+        _conversationStore.ListExpiredWrapUpAsync(Arg.Any<TenantId>(), Arg.Any<DateTimeOffset>(), 100, Arg.Any<CancellationToken>())
             .Returns(convs);
 
     // ─── Tests ───────────────────────────────────────────────────────────────
@@ -146,7 +146,7 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
         await _conversationStore.Received(1).SaveAsync(conv, Arg.Any<CancellationToken>());
         await _submissionStore.DidNotReceive().TryInsertAsync(Arg.Any<TypificationSubmission>(), Arg.Any<DialerDispositionDispatch?>(), Arg.Any<CancellationToken>());
         await _policy.DidNotReceiveWithAnyArgs().EvaluateAsync(default!, default, default);
-        await _conversationStore.DidNotReceive().TryConditionalCloseWrapUpAsync(
+        await _conversationStore.DidNotReceive().TryTimeoutCloseWrapUpAsync(
             Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
     }
 
@@ -164,7 +164,7 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
         _policy.EvaluateAsync(conv, suggestion, Arg.Any<CancellationToken>())
             .Returns(AutonomousDispositionDecision.Commit(
                 EntityId.From("leaf-9"), ["root", "sales", "completed"], 0.97));
-        _conversationStore.TryConditionalCloseWrapUpAsync(
+        _conversationStore.TryTimeoutCloseWrapUpAsync(
                 Arg.Any<TenantId>(), conv.ConversationId, _now, Arg.Any<CancellationToken>())
             .Returns(true);
 
@@ -219,7 +219,7 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
         _policy.EvaluateAsync(conv, suggestion, Arg.Any<CancellationToken>())
             .Returns(AutonomousDispositionDecision.Commit(
                 EntityId.From("leaf-9"), ["root", "sales", "completed"], 0.97));
-        _conversationStore.TryConditionalCloseWrapUpAsync(
+        _conversationStore.TryTimeoutCloseWrapUpAsync(
                 Arg.Any<TenantId>(), conv.ConversationId, _now, Arg.Any<CancellationToken>())
             .Returns(false); // human won the race
 
@@ -255,7 +255,7 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
         conv.State.Should().Be(ConversationState.Closed);
         await _conversationStore.Received(1).SaveAsync(conv, Arg.Any<CancellationToken>());
         await _submissionStore.DidNotReceive().TryInsertAsync(Arg.Any<TypificationSubmission>(), Arg.Any<DialerDispositionDispatch?>(), Arg.Any<CancellationToken>());
-        await _conversationStore.DidNotReceive().TryConditionalCloseWrapUpAsync(
+        await _conversationStore.DidNotReceive().TryTimeoutCloseWrapUpAsync(
             Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
 
         await _audit.Received(1).RecordAsync(
@@ -391,7 +391,7 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
         _policy.EvaluateAsync(conv, suggestion, Arg.Any<CancellationToken>())
             .Returns(AutonomousDispositionDecision.Commit(
                 EntityId.From("leaf-9"), ["root", "sales", "completed"], 0.97));
-        _conversationStore.TryConditionalCloseWrapUpAsync(
+        _conversationStore.TryTimeoutCloseWrapUpAsync(
                 Arg.Any<TenantId>(), conv.ConversationId, _now, Arg.Any<CancellationToken>())
             .Returns(true);
 
@@ -420,7 +420,7 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
             _policy.EvaluateAsync(c, s, Arg.Any<CancellationToken>())
                 .Returns(AutonomousDispositionDecision.Commit(
                     EntityId.From("leaf-9"), ["root", "sales", "completed"], 0.97));
-            _conversationStore.TryConditionalCloseWrapUpAsync(
+            _conversationStore.TryTimeoutCloseWrapUpAsync(
                     Arg.Any<TenantId>(), c.ConversationId, _now, Arg.Any<CancellationToken>())
                 .Returns(true);
         }
@@ -431,7 +431,7 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
 
         // At most 2 stamps + 2 conditional closes; the 3rd candidate is deferred (no CAS, no stamp).
         await _submissionStore.Received(2).TryInsertAsync(Arg.Any<TypificationSubmission>(), null, Arg.Any<CancellationToken>());
-        await _conversationStore.Received(2).TryConditionalCloseWrapUpAsync(
+        await _conversationStore.Received(2).TryTimeoutCloseWrapUpAsync(
             Arg.Any<TenantId>(), Arg.Any<EntityId>(), _now, Arg.Any<CancellationToken>());
     }
 
@@ -461,7 +461,7 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
             .Returns(suggestion);
         _policy.EvaluateAsync(conv, suggestion, Arg.Any<CancellationToken>())
             .Returns(AutonomousDispositionDecision.Commit(EntityId.From("leaf-9"), ["root", "sales", "completed"], 0.97));
-        _conversationStore.TryConditionalCloseWrapUpAsync(Arg.Any<TenantId>(), conv.ConversationId, _now, Arg.Any<CancellationToken>())
+        _conversationStore.TryTimeoutCloseWrapUpAsync(Arg.Any<TenantId>(), conv.ConversationId, _now, Arg.Any<CancellationToken>())
             .Returns(true);
     }
 
@@ -508,6 +508,36 @@ public sealed class ConversationTimeoutWorkerAutonomousTests : IDisposable
         await AuditedAsync(0, "typification.autonomous.commit", conv);
         skips.Total.Should().Be(1);
         commits.Total.Should().Be(0);
+    }
+
+    // rescue-callback-follows-the-dial-outcome task 2.8 (spec audit round 3, F3): the already-typified branch closes through the
+    // timeout's own close, which refuses a row under rescue evaluation or ownership, never through the human close. A typified
+    // voice original the rescue owns is left in WrapUp: typification alone does not end the rescue (ADR-0054 §6).
+    [Fact]
+    public async Task ProcessTimeoutsAsync_ShouldLeaveATypifiedOriginalToTheRescue_WhenTheTimeoutCloseRefusesARescueOwnedRow()
+    {
+        var conv = MakeExpiredWrapUp(ChannelType.Voice);
+        conv.SetMetadata(Verbara.Platform.Conversations.CallbackRescueKeys.PendingCallbackEval, "true");
+        conv.SetMetadata(Verbara.Platform.Conversations.CallbackRescueKeys.CallbackRescueTaken, "true");
+        SeedWrapUp(conv);
+        ArrangeCommit(conv);
+        _conversationStore.TryTimeoutCloseWrapUpAsync(Arg.Any<TenantId>(), conv.ConversationId, _now, Arg.Any<CancellationToken>())
+            .Returns(false);   // the store's rescue predicate refuses it
+        _conversationStore.TryConditionalCloseWrapUpAsync(Arg.Any<TenantId>(), conv.ConversationId, _now, Arg.Any<CancellationToken>())
+            .Returns(true);    // the human close would close it
+        var store = new Verbara.Platform.Storage.InMemory.InMemoryTypificationSubmissionStore();
+        await store.SaveAsync(AgentSubmission(conv, SubmissionSource.Manual), CancellationToken.None);
+        using var skips = new TypifyEndpointTests.InstrumentCounter(_metrics.Skipped);
+        var sut = CreateWorker(autonomousEnabled: true, submissionStore: store);
+
+        await sut.ProcessTimeoutsAsync(CancellationToken.None);
+
+        conv.State.Should().Be(ConversationState.WrapUp, "the rescue, or a human close, ends a rescue-owned original");
+        await _conversationStore.DidNotReceive().TryConditionalCloseWrapUpAsync(
+            Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+        await _conversationStore.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+        await AuditedAsync(0, "typification.autonomous.skipped", conv);
+        skips.Total.Should().Be(0);
     }
 
     [Fact]
