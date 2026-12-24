@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -24,13 +25,14 @@ internal sealed class OutcomeApplierRig : IDisposable
     public static readonly TenantId Tenant = new("t-rescue-apply");
     public static readonly DateTimeOffset Start = new(2026, 12, 22, 10, 0, 0, TimeSpan.Zero);
 
-    public OutcomeApplierRig(IConversationStore? store = null, DateTimeOffset? start = null)
+    public OutcomeApplierRig(
+        IConversationStore? store = null, DateTimeOffset? start = null, ILogger<CallbackRescueOutcomeApplier>? logger = null)
     {
         Store = store ?? new InMemoryConversationStore();
         Time = new FakeTimeProvider(start ?? Start);
         Applier = new CallbackRescueOutcomeApplier(
             Store, AuthConfig, Audit, EventBus, CallLiveness, Options.Create(Rescue), Time,
-            NullLogger<CallbackRescueOutcomeApplier>.Instance);
+            logger ?? NullLogger<CallbackRescueOutcomeApplier>.Instance);
         _subscription = EventBus.Events.Subscribe(e =>
         {
             if (e is ConversationStateChangedEvent changed)

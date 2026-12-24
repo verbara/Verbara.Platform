@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.Sse;
 using Verbara.Platform.Conversations;
@@ -187,6 +188,53 @@ public sealed class CallbackRescueOutcomeApplierTests
         await rig.PassRowSettleAsync();
 
         (await rig.RowAsync(entry)).Should().BeNull("the settle repeat removes what the bridge re-created");
+    }
+
+    [Fact]
+    public async Task ApplyOutcomeAsync_ShouldLogEachRowRemovalWithItsPassAndResult_WhenTheFailureRemovesTheRow()
+    {
+        // Owner ruling 2026-12-23 (Q1 = A): the hardened re-run reads, per rescue row, whether the first pass and the settle
+        // repeat each removed it, so a late stale read is told apart from a row written again after the repeat.
+        var logger = new RemovalLogger();
+        using var rig = new OutcomeApplierRig(logger: logger);
+        var entry = await rig.SeedAttemptAsync(rowLinkedId: "linked");
+
+        await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None);
+        logger.Removals.Should().ContainSingle()
+            .Which.Should().Contain(entry.RescueId.Value).And.Contain("first pass").And.Contain("removed: True");
+        await rig.PassRowSettleAsync();
+
+        logger.Removals.Should().HaveCount(2);
+        logger.Removals[1].Should().Contain(entry.RescueId.Value).And.Contain("settle repeat").And.Contain("removed: False");
+    }
+
+    private sealed class RemovalLogger : ILogger<CallbackRescueOutcomeApplier>
+    {
+        private const int RowRemovalEventId = 9197;
+        private readonly Lock _gate = new();
+        private readonly List<string> _removals = [];
+
+        public IReadOnlyList<string> Removals
+        {
+            get
+            {
+                lock (_gate)
+                    return [.. _removals];
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Id != RowRemovalEventId)
+                return;
+            lock (_gate)
+                _removals.Add(formatter(state, exception));
+        }
     }
 
     // ─── D2: the deadline rules, one by one ───────────────────────────────────

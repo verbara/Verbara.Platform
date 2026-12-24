@@ -179,17 +179,42 @@ public sealed class RescueDialOutcomeObserverTests : IDisposable
     }
 
     [Theory]
+    [InlineData(29.999)]
+    [InlineData(30.0)]
+    [InlineData(31.5)]
+    public async Task Handle_ShouldClassNoAnswerWithCause19_WhenAReason3ResponseIsFollowedByHangupCause19(double seconds)
+    {
+        // Q2 = B (owner ruling 2026-12-23): a ring timeout reported as Reason 3 waits for its leg's cause like Reason 0/1,
+        // so cause 19 names no_answer by rule 2 and the class never rests on the 30 s elapsed-time margin.
+        var entry = _h.Register();
+        await _h.AdvanceAsync(TimeSpan.FromSeconds(seconds));
+
+        await _h.SendAsync(Harness.Response(entry.ActionId, "Failure", 3, entry.ChannelId));
+        _h.Sink.Outcomes.Should().BeEmpty("a Reason 3 failure waits for the leg's cause");
+        await _h.SendAsync(Harness.Hangup(entry.ChannelId, 19));
+
+        var outcome = _h.Sink.Outcomes.Should().ContainSingle().Subject;
+        outcome.Class.Should().Be(RescueDialOutcomeClass.NoAnswer);
+        outcome.Reason.Should().Be(3);
+        outcome.Cause.Should().Be(19);
+    }
+
+    [Theory]
     [InlineData(29.999, "undialable")]
     [InlineData(30.0, "no_answer")]
-    public async Task Handle_ShouldDecideReason3AtOnceByTheElapsedTime_WhenNoCauseIsStored(double seconds, string expected)
+    public async Task Handle_ShouldDecideReason3ByTheElapsedTimeOnlyAfterTheWait_WhenNoHangupArrives(double seconds, string expected)
     {
         var entry = _h.Register();
         await _h.AdvanceAsync(TimeSpan.FromSeconds(seconds));
 
         await _h.SendAsync(Harness.Response(entry.ActionId, "Failure", 3, entry.ChannelId));
+        await _h.AdvanceAsync(Wait - TimeSpan.FromMilliseconds(1));
+        _h.Sink.Outcomes.Should().BeEmpty("a Reason 3 failure waits up to HangupCauseWait for a cause");
+        await _h.AdvanceAsync(TimeSpan.FromMilliseconds(1));
 
-        _h.Sink.Outcomes.Should().ContainSingle("a Reason 3 response does not wait for a cause")
-            .Which.ClassName.Should().Be(expected);
+        var outcome = _h.Sink.Outcomes.Should().ContainSingle().Subject;
+        outcome.ClassName.Should().Be(expected);
+        outcome.Cause.Should().BeNull();
     }
 
     [Theory]

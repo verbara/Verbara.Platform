@@ -178,11 +178,12 @@ internal static class RescueDialClassifier
     };
 
     /// <summary>
-    /// Whether a response waits for the dialed leg's cause before it is classed: a failure with <c>Reason</c> 0 or 1
-    /// (under PJSIP every SIP final failure arrives as <c>Reason 0</c>; design P4). Any other reason decides at once with
-    /// whatever cause is stored.
+    /// Whether a response waits for the dialed leg's cause before it is classed: a failure with <c>Reason</c> 0, 1 or 3
+    /// (under PJSIP every SIP final failure arrives as <c>Reason 0</c>, design P4; a ring timeout reported as
+    /// <c>Reason 3</c> waits too, so its cause 19 names no answer by rule 2 instead of resting on the elapsed-time margin:
+    /// design D3 amendment 2026-12-23). Any other reason decides at once with whatever cause is stored.
     /// </summary>
-    public static bool WaitsForCause(bool success, int? reason) => !success && reason is 0 or 1;
+    public static bool WaitsForCause(bool success, int? reason) => !success && reason is 0 or 1 or ReasonNoAnswer;
 
     /// <summary>Classes a dial outcome; <paramref name="elapsed"/> is the response's arrival minus the attempt's persist.</summary>
     public static RescueDialOutcomeClass Classify(bool success, int? reason, int? cause, TimeSpan elapsed)

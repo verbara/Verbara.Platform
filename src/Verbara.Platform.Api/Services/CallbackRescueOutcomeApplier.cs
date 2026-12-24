@@ -330,7 +330,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     /// <summary>Removes the rescue row now and once more after <see cref="VoiceRescueOptions.RowSettle"/> (design D11).</summary>
     private async Task RemoveRowAsync(TenantId tenant, EntityId rescueId, ConversationState[] states, bool requireUnlinked)
     {
-        await TryRemoveRowAsync(tenant, rescueId, states, requireUnlinked).ConfigureAwait(false);
+        await TryRemoveRowAsync(tenant, rescueId, states, requireUnlinked, settleRepeat: false).ConfigureAwait(false);
         lock (_gate)
         {
             if (_disposed)
@@ -359,12 +359,18 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         }
     }
 
-    private async Task TryRemoveRowAsync(TenantId tenant, EntityId rescueId, ConversationState[] states, bool requireUnlinked)
+    /// <summary>
+    /// One removal pass. Every pass that reaches the store logs whether it removed the row and which pass it was (owner
+    /// ruling 2026-12-23, Q1 = A: the hardened re-run tells a late stale read from a row written again after the repeat).
+    /// </summary>
+    private async Task TryRemoveRowAsync(
+        TenantId tenant, EntityId rescueId, ConversationState[] states, bool requireUnlinked, bool settleRepeat)
     {
         try
         {
-            await _conversations.TryRemoveRescueRowAsync(tenant, rescueId, states, requireUnlinked, CancellationToken.None)
+            var removed = await _conversations.TryRemoveRescueRowAsync(tenant, rescueId, states, requireUnlinked, CancellationToken.None)
                 .ConfigureAwait(false);
+            LogRowRemoval(rescueId.Value, settleRepeat ? "settle repeat" : "first pass", removed);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -381,7 +387,8 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
             repeat.Timer?.Dispose();
             _running.RemoveAll(static t => t.IsCompleted);
             _running.Add(Task.Run(
-                () => TryRemoveRowAsync(repeat.Tenant, repeat.RescueId, repeat.States, repeat.RequireUnlinked), CancellationToken.None));
+                () => TryRemoveRowAsync(repeat.Tenant, repeat.RescueId, repeat.States, repeat.RequireUnlinked, settleRepeat: true),
+                CancellationToken.None));
         }
     }
 
@@ -450,6 +457,10 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     [LoggerMessage(EventId = 9191, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] The rescue conversation {ConversationId} could not be removed: {Reason}")]
     private partial void LogRowRemovalFailed(string conversationId, string reason);
+
+    [LoggerMessage(EventId = 9197, Level = LogLevel.Information,
+        Message = "[VOICE-RESCUE] The rescue conversation {ConversationId} removal ({Pass}) ran, removed: {Removed}")]
+    private partial void LogRowRemoval(string conversationId, string pass, bool removed);
 
     [LoggerMessage(EventId = 9192, Level = LogLevel.Information,
         Message = "[VOICE-RESCUE] The answered rescue conversation {ConversationId} was linked to its call {LinkedId} by the dial outcome")]

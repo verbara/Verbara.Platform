@@ -23,7 +23,7 @@ public sealed class VoiceRescueOptions
     public TimeSpan RescueWindow { get; set; } = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// How long a <c>Reason 0</c>/<c>1</c> response waits for the dialed leg's <c>Hangup</c> cause (D3). 1 s to 10 s.
+    /// How long a <c>Reason 0</c>/<c>1</c>/<c>3</c> failure waits for the dialed leg's <c>Hangup</c> cause (D3). 1 s to 10 s.
     /// </summary>
     public TimeSpan HangupCauseWait { get; set; } = TimeSpan.FromSeconds(2);
 

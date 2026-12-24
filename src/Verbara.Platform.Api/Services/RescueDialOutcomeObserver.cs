@@ -17,7 +17,7 @@ namespace Verbara.Platform.Api.Services;
 ///   <item><c>Hangup</c> by <c>Uniqueid</c> = the entry's pre-assigned channel id: the dialed leg's Q.850 cause.</item>
 /// </list>
 /// Unknown ids and every other event are ignored. A <c>Hangup</c> that arrives first stores its cause and decides
-/// nothing alone (an answered leg's hangup is the bridge's); a <c>Reason 0</c>/<c>1</c> failure decides from a stored
+/// nothing alone (an answered leg's hangup is the bridge's); a <c>Reason 0</c>/<c>1</c>/<c>3</c> failure decides from a stored
 /// cause, or waits up to <see cref="VoiceRescueOptions.HangupCauseWait"/> for one; any other response decides at once.
 /// The decided outcome (<see cref="RescueDialClassifier"/>) is handed to the <see cref="IRescueDialOutcomeSink"/> off the
 /// AMI event loop, and the entry is forgotten, so a duplicate or a later event of that dial is ignored.
