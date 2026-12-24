@@ -114,14 +114,12 @@ public sealed class PersistentAgentCapacityService : IAgentCapacityService
                 .ListByStateAsync(tenantId, state, 10_000, ct)
                 .ConfigureAwait(false);
 
-            foreach (var conv in conversations)
-            {
-                if (conv.Owner is not { Kind: ConversationOwnerKind.Agent, OwnerId: { } ownerId })
-                    continue;
+            var heldByAgent = conversations
+                .Where(c => c.Owner is { Kind: ConversationOwnerKind.Agent, OwnerId: not null })
+                .Select(c => (AgentId: c.Owner!.OwnerId!.Value.Value, c.Channel));
 
-                var key = (ownerId.Value, conv.Channel);
+            foreach (var key in heldByAgent)
                 loads[key] = loads.GetValueOrDefault(key) + 1;
-            }
         }
 
         // Persist the reconciled values BEFORE applying them in memory: a failure here leaves memory untouched,
