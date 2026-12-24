@@ -75,7 +75,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   middleware still set the status code and wrote a problem body; setting the status threw a second exception, so the
   log carried two errors for one fault. The middleware now checks `Response.HasStarted`: it logs the fault once, at
   Error with its `traceId`, and aborts the connection without touching the status or headers. A client sees the
-  original status and a cut body, as before, and no longer a second error in the Api log.
+  original status and a cut body, as before, and no longer a second error in the Api log. (#823)
 
 - **The file-based JWT signing key is never seen half-written.** On the default file-based key path the Api wrote
   `jwt-signing-key.xml` in place, so a host reading it during the write, or any start after a crash or power loss
