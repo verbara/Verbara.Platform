@@ -69,7 +69,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `POST /api/v1/supervisor/conversations/{id}/reassign` answers 400 for a voice original in `WrapUp`. Both rescue
   columns, `voice_callback_grace_seconds` (`0` switches the rescue off) and `voice_callback_max_retries`, are set by
   SQL only. New host options `VoiceRescue:*`, every duration written `hh:mm:ss` (a bare `2` is 2 days, and the Api
-  refuses to start). Migration `040`. Operation: `docs/operations/voice-callback-rescue.md`.
+  refuses to start). Migration `040`. Operation: `docs/operations/voice-callback-rescue.md`. (#834)
 - **A fault after a response has started cuts the connection instead of throwing twice.** When a route had already
   sent its status and headers (an SSE stream, a large JSON result such as an audit page) and then threw, the error
   middleware still set the status code and wrote a problem body; setting the status threw a second exception, so the
