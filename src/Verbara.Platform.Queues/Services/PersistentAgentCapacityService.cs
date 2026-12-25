@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
 
@@ -5,8 +6,8 @@ namespace Verbara.Platform.Queues.Services;
 
 /// <summary>
 /// Wraps the in-memory <see cref="InMemoryAgentCapacityService"/> with write-through persistence
-/// via <see cref="IAgentCapacityStore"/>. On first use, reconciles in-memory state against
-/// active conversations to recover from server restarts.
+/// via <see cref="IAgentCapacityStore"/>. On each tenant's first use, reconciles that tenant's in-memory
+/// state against the conversations its agents hold, to recover from server restarts (#478).
 /// </summary>
 public sealed class PersistentAgentCapacityService : IAgentCapacityService
 {
@@ -14,7 +15,9 @@ public sealed class PersistentAgentCapacityService : IAgentCapacityService
     private readonly IAgentCapacityStore _store;
     private readonly IConversationStore _conversationStore;
 
-    private int _reconciled;
+    // One reconcile per tenant (#478): the entry holds the tenant's in-flight or completed reconcile, so every
+    // first use of a tenant awaits the same run. A run that fails is removed, and the next use runs it again.
+    private readonly ConcurrentDictionary<TenantId, Lazy<Task>> _reconciles = new();
 
     public PersistentAgentCapacityService(
         IAgentCapacityResolver resolver,
@@ -75,45 +78,52 @@ public sealed class PersistentAgentCapacityService : IAgentCapacityService
         return await _inner.GetCurrentLoadAsync(tenantId, agentId, channel, ct).ConfigureAwait(false);
     }
 
-    private async Task EnsureReconciledAsync(TenantId tenantId, CancellationToken ct)
+    private Task EnsureReconciledAsync(TenantId tenantId, CancellationToken ct)
     {
-        if (Interlocked.CompareExchange(ref _reconciled, 1, 0) == 0)
+        var entry = _reconciles.GetOrAdd(
+            tenantId,
+            static (tenant, self) => new Lazy<Task>(() => self.ReconcileAsync(tenant, CancellationToken.None)),
+            this);
+        return entry.Value.IsCompletedSuccessfully ? Task.CompletedTask : AwaitReconcileAsync(tenantId, entry, ct);
+    }
+
+    private async Task AwaitReconcileAsync(TenantId tenantId, Lazy<Task> entry, CancellationToken ct)
+    {
+        try
         {
-            await ReconcileAsync(tenantId, ct).ConfigureAwait(false);
+            // The run itself ignores the caller's token (other callers share it); a cancelled caller stops waiting.
+            await entry.Value.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch when (entry.Value.IsFaulted || entry.Value.IsCanceled)
+        {
+            // Remove only this failed run, never a newer one another caller already started.
+            _reconciles.TryRemove(new KeyValuePair<TenantId, Lazy<Task>>(tenantId, entry));
+            throw;
         }
     }
 
-    internal async Task ReconcileAsync(TenantId tenantId, CancellationToken ct)
+    private async Task ReconcileAsync(TenantId tenantId, CancellationToken ct)
     {
-        // Load all active conversations and count per agent per channel
-        var activeConversations = await _conversationStore
-            .ListByStateAsync(tenantId, ConversationState.Active, 10_000, ct)
-            .ConfigureAwait(false);
-
+        // Count every conversation an agent holds, per agent per channel. Active, OnHold and Consulting each
+        // hold one unit of the agent's capacity (#478) — ConversationStateMachine.FailoverWorkStates.
         var loads = new Dictionary<(string AgentId, ChannelType Channel), int>();
 
-        foreach (var conv in activeConversations)
+        foreach (var state in ConversationStateMachine.FailoverWorkStates)
         {
-            if (conv.Owner is not { Kind: ConversationOwnerKind.Agent, OwnerId: { } ownerId })
-                continue;
+            var conversations = await _conversationStore
+                .ListByStateAsync(tenantId, state, 10_000, ct)
+                .ConfigureAwait(false);
 
-            var key = (ownerId.Value, conv.Channel);
-            loads[key] = loads.GetValueOrDefault(key) + 1;
+            var heldByAgent = conversations
+                .Where(c => c.Owner is { Kind: ConversationOwnerKind.Agent, OwnerId: not null })
+                .Select(c => (AgentId: c.Owner!.OwnerId!.Value.Value, c.Channel));
+
+            foreach (var key in heldByAgent)
+                loads[key] = loads.GetValueOrDefault(key) + 1;
         }
 
-        // Set in-memory capacity to match actual ownership. W6 — the inner ReserveAsync
-        // normalizes each raw chat-family channel onto the canonical WebChat bucket, so
-        // these per-raw-channel reserves funnel into the same pooled slot the live gate reads.
-        foreach (var ((agentIdStr, channel), count) in loads)
-        {
-            var agentId = EntityId.From(agentIdStr);
-            for (var i = 0; i < count; i++)
-            {
-                await _inner.ReserveAsync(tenantId, agentId, channel, ct).ConfigureAwait(false);
-            }
-        }
-
-        // Persist reconciled values to store
+        // Persist the reconciled values BEFORE applying them in memory: a failure here leaves memory untouched,
+        // so the retry the next use runs cannot count a conversation twice (the upserts write absolute values).
         var agentRecords = new Dictionary<string, AgentCapacityRecord>();
         foreach (var ((agentIdStr, channel), count) in loads)
         {
@@ -155,6 +165,18 @@ public sealed class PersistentAgentCapacityService : IAgentCapacityService
         foreach (var record in agentRecords.Values)
         {
             await _store.UpsertAsync(record, ct).ConfigureAwait(false);
+        }
+
+        // Set in-memory capacity to match actual ownership. W6 — the inner ReserveAsync
+        // normalizes each raw chat-family channel onto the canonical WebChat bucket, so
+        // these per-raw-channel reserves funnel into the same pooled slot the live gate reads.
+        foreach (var ((agentIdStr, channel), count) in loads)
+        {
+            var agentId = EntityId.From(agentIdStr);
+            for (var i = 0; i < count; i++)
+            {
+                await _inner.ReserveAsync(tenantId, agentId, channel, ct).ConfigureAwait(false);
+            }
         }
     }
 

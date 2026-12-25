@@ -70,6 +70,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   columns, `voice_callback_grace_seconds` (`0` switches the rescue off) and `voice_callback_max_retries`, are set by
   SQL only. New host options `VoiceRescue:*`, every duration written `hh:mm:ss` (a bare `2` is 2 days, and the Api
   refuses to start). Migration `040`. Operation: `docs/operations/voice-callback-rescue.md`. (#834)
+
+- **Every tenant's agent load is rebuilt after a restart.** The Api rebuilds each agent's in-memory capacity load
+  from the conversations it holds on first use after a start, but it did so once per process: only the first tenant
+  to touch capacity was rebuilt, and every other tenant started at load 0, so its agents could be offered more work
+  than their capacity allows. The rebuild also counted only `Active` conversations, while one `OnHold` or
+  `Consulting` holds a unit too. Now each tenant is rebuilt on its own first use, counting `Active`, `OnHold` and
+  `Consulting` conversations an agent owns; concurrent first uses of one tenant wait for a single rebuild, and a
+  rebuild that fails runs again on the next use. Closes #478.
+
 - **A fault after a response has started cuts the connection instead of throwing twice.** When a route had already
   sent its status and headers (an SSE stream, a large JSON result such as an audit page) and then threw, the error
   middleware still set the status code and wrote a problem body; setting the status threw a second exception, so the
