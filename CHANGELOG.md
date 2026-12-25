@@ -77,7 +77,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   than their capacity allows. The rebuild also counted only `Active` conversations, while one `OnHold` or
   `Consulting` holds a unit too. Now each tenant is rebuilt on its own first use, counting `Active`, `OnHold` and
   `Consulting` conversations an agent owns; concurrent first uses of one tenant wait for a single rebuild, and a
-  rebuild that fails runs again on the next use. Closes #478.
+  rebuild that fails runs again on the next use. Closes #478. (#831)
 
 - **A fault after a response has started cuts the connection instead of throwing twice.** When a route had already
   sent its status and headers (an SSE stream, a large JSON result such as an audit page) and then threw, the error
