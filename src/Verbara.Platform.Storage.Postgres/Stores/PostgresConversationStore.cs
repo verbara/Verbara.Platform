@@ -228,6 +228,57 @@ internal sealed class PostgresConversationStore : IConversationStore
         return affected == 1;
     }
 
+    // rescue-callback-follows-the-dial-outcome (design D10): "under rescue evaluation or ownership", a compile-time
+    // constant, guards the timeout's closes; an absent key reads as ''. "Taken by the rescue", which guards the former
+    // agent's active work, lives in CountActiveWorkSql.
+    private const string NotUnderRescuePredicate =
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.PendingCallbackEval}', '') <> 'true'" +
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.CallbackStuck}', '') <> 'true'";
+
+    public async Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(
+        TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct)
+    {
+        // The idle cutoff and the rescue exclusion are in the query, not a skip in the caller's loop: with the LIMIT,
+        // skipped rescue-owned rows would starve every other wrap-up close of the tenant (design D10).
+        // COALESCE(updated_at, created_at) is the reference ConversationTimeoutWorker.IsWrapUpExpired reads.
+        var rows = await _dataSource.QueryListAsync(
+            "SELECT conversation_id, tenant_id, contact_id, channel, state, owner_kind, owner_id, case_id, " +
+            "metadata, created_at, closed_at, updated_at, created_by, updated_by, voice_linked_id, queue_priority, last_message_at, queue_id " +
+            "FROM conversations WHERE tenant_id = @TenantId AND state = @WrapUpState " +
+            "AND COALESCE(updated_at, created_at) < @IdleBefore" + NotUnderRescuePredicate +
+            " ORDER BY queue_priority ASC, created_at ASC LIMIT @Limit",
+            p =>
+            {
+                p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                p.Add(new NpgsqlParameter("WrapUpState", NpgsqlDbType.Integer) { Value = (int)ConversationState.WrapUp });
+                p.Add(new NpgsqlParameter("IdleBefore", NpgsqlDbType.TimestampTz) { Value = idleBefore.UtcDateTime });
+                p.Add(new NpgsqlParameter("Limit", NpgsqlDbType.Integer) { Value = limit });
+            },
+            ConversationRow.Map, ct);
+        return rows.Select(r => r.ToConversation()).ToList();
+    }
+
+    public async Task<bool> TryTimeoutCloseWrapUpAsync(
+        TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct)
+    {
+        // TryConditionalCloseWrapUpAsync's compare-and-set plus the rescue exclusion (design D10): the timeout never
+        // closes an original the rescue evaluates or owns. A separate method, so no human close can carry the exclusion.
+        var affected = await _dataSource.ExecuteAsync(
+            "UPDATE conversations SET state = @ClosedState, updated_at = @Now, closed_at = @Now " +
+            "WHERE conversation_id = @ConversationId AND tenant_id = @TenantId AND state = @WrapUpState" +
+            NotUnderRescuePredicate,
+            p =>
+            {
+                p.Add(new NpgsqlParameter("ConversationId", NpgsqlDbType.Text) { Value = conversationId.Value });
+                p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                p.Add(new NpgsqlParameter("ClosedState", NpgsqlDbType.Integer) { Value = (int)ConversationState.Closed });
+                p.Add(new NpgsqlParameter("WrapUpState", NpgsqlDbType.Integer) { Value = (int)ConversationState.WrapUp });
+                p.Add(new NpgsqlParameter("Now", NpgsqlDbType.TimestampTz) { Value = now.UtcDateTime });
+            },
+            ct);
+        return affected == 1;
+    }
+
     public async Task<bool> TryCommitWrapUpAsync(
         TenantId tenantId, EntityId conversationId, EntityId ownerAgentId, DateTimeOffset now, CancellationToken ct)
     {
@@ -268,6 +319,35 @@ internal sealed class PostgresConversationStore : IConversationStore
             },
             ct);
         return (int)(open ?? 0L);
+    }
+
+    // rescue-callback-follows-the-dial-outcome (design D7): every terminal state plus Resolved, which nothing closes on
+    // its own and which every rescue that reached the customer leaves its original in.
+    private static readonly int[] s_notBeingServedStateValues =
+        [.. s_terminalStateValues, (int)ConversationState.Resolved];
+
+    public async Task<EntityId?> FindOpenOutsideRescueChainAsync(
+        TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct)
+    {
+        // Any channel; the original and the rescue rows of its chain (metadata rescuedFrom = the original) are not the
+        // customer being back. Served by idx_conversations_contact (tenant_id, contact_id, state).
+        var found = await _dataSource.ExecuteScalarAsync<string?>(
+            "SELECT conversation_id FROM conversations " +
+            "WHERE tenant_id = @TenantId AND contact_id = @ContactId " +
+            "  AND state <> ALL(@NotServedStates) " +
+            "  AND conversation_id <> @OriginalId " +
+            $"  AND COALESCE(metadata->>'{CallbackRescueRow.RescuedFromKey}', '') <> @OriginalId " +
+            "ORDER BY created_at DESC, conversation_id DESC " +
+            "LIMIT 1",
+            p =>
+            {
+                p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                p.Add(new NpgsqlParameter("ContactId", NpgsqlDbType.Text) { Value = contactId.Value });
+                p.Add(new NpgsqlParameter("OriginalId", NpgsqlDbType.Text) { Value = originalId.Value });
+                p.Add(new NpgsqlParameter("NotServedStates", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = s_notBeingServedStateValues });
+            },
+            ct);
+        return found is null ? null : EntityId.From(found);
     }
 
     public async Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct)
@@ -537,6 +617,68 @@ internal sealed class PostgresConversationStore : IConversationStore
         return deleted > 0;
     }
 
+    // rescue-callback-follows-the-dial-outcome (design D11's removal rule): the marker, the state and the link are
+    // predicates of the DELETE itself, so no caller can remove a row an agent took. Compile-time constants.
+    private const string RemoveRescueRowSql =
+        "DELETE FROM conversations WHERE tenant_id = @TenantId AND conversation_id = @RescueId " +
+        $"AND metadata->>'{CallbackRescueRow.DirectionKey}' = @Direction AND state = ANY(@States) " +
+        "AND NOT EXISTS (SELECT 1 FROM messages WHERE tenant_id = @TenantId AND conversation_id = @RescueId)";
+
+    private const string RemoveRescueRowUnlinkedPredicate = " AND voice_linked_id IS NULL";
+
+    public async Task<bool> TryRemoveRescueRowAsync(
+        TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked,
+        CancellationToken ct)
+    {
+        CallbackRescueRow.ValidateRemovableStates(allowedStates);
+        var states = allowedStates.Select(s => (int)s).ToArray();
+        var deleted = await _dataSource.ExecuteAsync(
+            requireUnlinked ? RemoveRescueRowSql + RemoveRescueRowUnlinkedPredicate : RemoveRescueRowSql,
+            p =>
+            {
+                p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                p.Add(new NpgsqlParameter("RescueId", NpgsqlDbType.Text) { Value = rescueId.Value });
+                p.Add(new NpgsqlParameter("Direction", NpgsqlDbType.Text) { Value = CallbackRescueRow.Direction });
+                p.Add(new NpgsqlParameter("States", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = states });
+            },
+            ct);
+        return deleted > 0;
+    }
+
+    // rescue-callback-follows-the-dial-outcome (design D4): writes only the link, and only on an unlinked rescue row while
+    // no other conversation of the tenant holds the call; the unique index uq_conversations_voice_linked_id settles a
+    // concurrent link of another row. Compile-time constant.
+    private const string LinkRescueRowSql =
+        "UPDATE conversations SET voice_linked_id = @LinkedId " +
+        "WHERE tenant_id = @TenantId AND conversation_id = @RescueId " +
+        $"AND metadata->>'{CallbackRescueRow.DirectionKey}' = @Direction AND voice_linked_id IS NULL " +
+        "AND NOT EXISTS (SELECT 1 FROM conversations o WHERE o.tenant_id = @TenantId AND o.voice_linked_id = @LinkedId)";
+
+    public async Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(voiceLinkedId);
+        try
+        {
+            var linked = await _dataSource.ExecuteAsync(
+                LinkRescueRowSql,
+                p =>
+                {
+                    p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                    p.Add(new NpgsqlParameter("RescueId", NpgsqlDbType.Text) { Value = rescueId.Value });
+                    p.Add(new NpgsqlParameter("Direction", NpgsqlDbType.Text) { Value = CallbackRescueRow.Direction });
+                    p.Add(new NpgsqlParameter("LinkedId", NpgsqlDbType.Text) { Value = voiceLinkedId });
+                },
+                ct);
+            return linked > 0;
+        }
+        catch (PostgresException ex) when (ex.SqlState == "23505" && ex.ConstraintName == "uq_conversations_voice_linked_id")
+        {
+            // Another conversation of the tenant took the call between the NOT EXISTS and the write: the call is tracked
+            // once, by that conversation, and this row stays unlinked.
+            return false;
+        }
+    }
+
     public async Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct)
     {
         // A terminal row is purged counted from its close. Every terminal write stamps closed_at; a row without one
@@ -608,12 +750,12 @@ internal sealed class PostgresConversationStore : IConversationStore
     {
         // W4 — owner-scoped + tenant-scoped count of engaged conversations
         // (ConversationStateMachine.ActiveWorkStates). Covers voice + digital; the
-        // voice bridge models a live call as a Conversation owned by the agent.
+        // voice bridge models a live call as a Conversation owned by the agent. A WrapUp original taken by the voice
+        // rescue is not the former agent's work (rescue-callback-follows-the-dial-outcome, design D10); one only under
+        // evaluation (pendingCallbackEval, every answered call for the grace) is still counted.
         var activeWorkStates = ConversationStateMachine.ActiveWorkStates.Select(s => (int)s).ToArray();
         var count = await _dataSource.ExecuteScalarAsync<long?>(
-            "SELECT COUNT(*) FROM conversations " +
-            "WHERE tenant_id = @TenantId AND owner_kind = @OwnerKind AND owner_id = @AgentId " +
-            "  AND state = ANY(@States)",
+            CountActiveWorkSql,
             p =>
             {
                 p.Add(new NpgsqlParameter("TenantId", tenantId.Value));
@@ -624,6 +766,20 @@ internal sealed class PostgresConversationStore : IConversationStore
             ct);
         return (int)(count ?? 0L);
     }
+
+    // The statement is built once per process, not per call: the WrapUp state is a literal, not a fifth bound
+    // parameter, and the "taken by the rescue" test is JSONB containment, the shortest form that cannot read NULL
+    // inside the NOT (metadata is JSONB NOT NULL, and every metadata value is a JSON string: the column holds a
+    // serialized IReadOnlyDictionary<string, string>, so metadata @> '{"k":"true"}' holds exactly when
+    // COALESCE(metadata->>'k', '') = 'true' does). Task 3.5's store-cost ABAB measured the bound-parameter form at
+    // +952 B/op over v2.45.0 (+23 %), over its 15 % flip rule (design D10).
+    private static readonly string CountActiveWorkSql =
+        "SELECT COUNT(*) FROM conversations " +
+        "WHERE tenant_id = @TenantId AND owner_kind = @OwnerKind AND owner_id = @AgentId " +
+        "  AND state = ANY(@States) " +
+        $"  AND NOT (state = {(int)ConversationState.WrapUp}" +
+        $" AND (metadata @> '{{\"{CallbackRescueKeys.CallbackRescueTaken}\":\"true\"}}'" +
+        $" OR metadata @> '{{\"{CallbackRescueKeys.CallbackStuck}\":\"true\"}}'))";
 
     public async Task<IReadOnlyList<Conversation>> ListFailoverWorkByOwnerAsync(TenantId tenantId, EntityId agentId, CancellationToken ct)
     {
@@ -685,6 +841,80 @@ internal sealed class PostgresConversationStore : IConversationStore
             },
             ConversationRow.Map, ct);
         return rows.Select(r => r.ToConversation()).ToList();
+    }
+
+    // rescue-callback-follows-the-dial-outcome (design D11): the predicates of one rescue step, every value bound. The
+    // keys are the compile-time constants of CallbackRescueKeys; an absent key reads as '' (as '0' for the attempts).
+    private const string RescuePendingPredicate =
+        $" AND metadata->>'{CallbackRescueKeys.PendingCallbackEval}' = 'true' AND metadata->>'{CallbackRescueKeys.CallbackStuck}' IS NULL";
+
+    private const string RescueStuckPredicate =
+        $" AND metadata->>'{CallbackRescueKeys.CallbackStuck}' = 'true'";
+
+    private const string RescueNotTakenPredicate =
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.CallbackRescueTaken}', '') <> 'true'";
+
+    private const string RescueDialPredicate =
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.DialActionId}', '') = @ExpectedActionId" +
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.DialState}', '') = ANY(@ExpectedDialStates)";
+
+    private const string RescueAttemptsPredicate =
+        $" AND COALESCE(metadata->>'{CallbackRescueKeys.CallbackAttempts}', '0') = @ExpectedAttempts";
+
+    public async Task<bool> TryApplyRescueStepAsync(
+        TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(change);
+        expected.Validate();
+        change.Validate();
+
+        // One UPDATE: the check and the write are one statement on the stored row (design D11), so two processors that
+        // loaded the row separately cannot both win. Only the named keys change: (metadata - @RemoveKeys) || @SetKeys
+        // keeps every other key as stored, never a stale copy of the caller's. State, updated_at and closed_at move only
+        // on a terminal step; closed_at is stamped only when the new state is terminal and none is stored.
+        var terminal = change.NewState is { } s && ConversationStateMachine.IsTerminal(s);
+        var sql =
+            "UPDATE conversations SET metadata = (metadata - @RemoveKeys) || @SetKeys::jsonb" +
+            (change.NewState is null
+                ? string.Empty
+                : ", state = @NewState, updated_at = @At" + (terminal ? ", closed_at = COALESCE(closed_at, @At)" : string.Empty)) +
+            " WHERE tenant_id = @TenantId AND conversation_id = @ConversationId AND state = @WrapUpState" +
+            (expected.Ownership == RescueOwnership.Stuck ? RescueStuckPredicate : RescuePendingPredicate) +
+            (expected.NotTaken ? RescueNotTakenPredicate : string.Empty) +
+            RescueDialPredicate +
+            (expected.Attempts is null ? string.Empty : RescueAttemptsPredicate);
+
+        var setJson = JsonSerializer.Serialize(change.Set, PostgresJson.Ctx.IReadOnlyDictionaryStringString);
+        var removeKeys = change.Remove.ToArray();
+        var dialStates = expected.DialStates.ToArray();
+
+        var affected = await _dataSource.ExecuteAsync(
+            sql,
+            p =>
+            {
+                p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+                p.Add(new NpgsqlParameter("ConversationId", NpgsqlDbType.Text) { Value = conversationId.Value });
+                p.Add(new NpgsqlParameter("WrapUpState", NpgsqlDbType.Integer) { Value = (int)ConversationState.WrapUp });
+                p.Add(new NpgsqlParameter("RemoveKeys", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = removeKeys });
+                p.Add(new NpgsqlParameter("SetKeys", NpgsqlDbType.Text) { Value = setJson });
+                p.Add(new NpgsqlParameter("ExpectedActionId", NpgsqlDbType.Text) { Value = expected.DialActionId });
+                p.Add(new NpgsqlParameter("ExpectedDialStates", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = dialStates });
+                if (expected.Attempts is { } attempts)
+                {
+                    p.Add(new NpgsqlParameter("ExpectedAttempts", NpgsqlDbType.Text)
+                    {
+                        Value = attempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    });
+                }
+                if (change.NewState is { } newState)
+                {
+                    p.Add(new NpgsqlParameter("NewState", NpgsqlDbType.Integer) { Value = (int)newState });
+                    p.Add(new NpgsqlParameter("At", NpgsqlDbType.TimestampTz) { Value = change.At!.Value.UtcDateTime });
+                }
+            },
+            ct);
+        return affected == 1;
     }
 
     // ── conversations-close-after-inactivity (design D3, D4, D7, D8, D9, D12) ─────────────────────────────

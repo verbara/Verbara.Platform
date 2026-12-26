@@ -27,6 +27,14 @@
     <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\ConversationClockReconcileStoreContract.cs" Link="Stores\ConversationClockReconcileStoreContract.cs" />
     <!-- contact-history-opens-by-assignment 1.4, 1.5: queue_id and the owner-kind filter on both stores. -->
     <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\ConversationOwnershipStoreContract.cs" Link="Stores\ConversationOwnershipStoreContract.cs" />
+    <!-- rescue-callback-follows-the-dial-outcome 1.6: the conditional rescue step on both stores. -->
+    <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\RescueStepStoreContract.cs" Link="Stores\RescueStepStoreContract.cs" />
+    <!-- rescue-callback-follows-the-dial-outcome 1.7: the wrap-up ownership predicates (design D10) on both stores. -->
+    <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\WrapUpOwnershipStoreContract.cs" Link="Stores\WrapUpOwnershipStoreContract.cs" />
+    <!-- rescue-callback-follows-the-dial-outcome 1.8: the predicated rescue-row removal (design D11) on both stores. -->
+    <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\RescueRowRemovalStoreContract.cs" Link="Stores\RescueRowRemovalStoreContract.cs" />
+    <!-- rescue-callback-follows-the-dial-outcome 2.5: the cancel-on-return lookup (design D7) on both stores. -->
+    <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\RescueCancelLookupStoreContract.cs" Link="Stores\RescueCancelLookupStoreContract.cs" />
     <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\ContactConversationSummaryStoreContract.cs" Link="Stores\ContactConversationSummaryStoreContract.cs" />
     <!-- contact-history-opens-by-assignment 2.4: the newest-first keyset history on both stores. -->
     <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\MessageHistoryStoreContract.cs" Link="Stores\MessageHistoryStoreContract.cs" />

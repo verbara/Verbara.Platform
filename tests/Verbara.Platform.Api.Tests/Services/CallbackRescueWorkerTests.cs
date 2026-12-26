@@ -1,395 +1,1153 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
+using Verbara.Platform.Api.Health;
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
-using Verbara.Platform.Identity;
 using Verbara.Platform.Queues;
 using Verbara.Platform.Queues.Services;
 using Verbara.Platform.Storage.InMemory;
+using Verbara.Sdk.Enums;
 using Verbara.Sdk.Pro.Cluster.Leadership;
+using Verbara.Sdk.Pro.Dialer.Execution;
 
 namespace Verbara.Platform.Api.Tests.Services;
 
 /// <summary>
-/// W5b — unit tests for the leader-gated voice callback-rescue worker. Driven through the
-/// public <c>SweepOnceAsync</c> hook so the loop's <see cref="PeriodicTimer"/> never fires
-/// (deterministic + fast). A substituted <see cref="IConversationStore"/> gives precise
-/// control over the list snapshot vs the per-conversation re-load (idempotency), while real
-/// in-memory agent + liveness + tenant-auth-config stores back the worthiness checks. The
-/// originator is a hand-rolled recording fake (it is an internal Api interface, not
-/// DynamicProxy-visible), and audit + leader are substituted, so we can assert the
-/// originate + clear + escalate contract.
+/// W5b voice callback rescue, as rescue-callback-follows-the-dial-outcome task 2.3 schedules it (design D2, D5, D8, D10,
+/// D11): the real <see cref="CallbackRescueWorker"/> and <see cref="CallbackRescueOutcomeApplier"/> over the InMemory
+/// conversation store (every write is a conditional rescue transition), a scripted originator that saves and removes the
+/// rescue row as the real one does, a recording dial registry, and a <see cref="FakeTimeProvider"/>. The sweep runs every
+/// 5 s of fake time; a dial outcome is handed to the applier the way the observer hands it (tests of the observer itself
+/// are <c>RescueDialOutcomeObserverTests</c>).
 /// </summary>
 public sealed class CallbackRescueWorkerTests
 {
     private const string Tenant = "tenant-1";
     private const string OriginQueue = "queue-origin-1";
     private const string Number = "+15551230000";
+    private static readonly TimeSpan Grace = TimeSpan.FromSeconds(25);
+
+    // ─── Grace, worthiness, take, clear ─────────────────────────────────────────
 
     [Fact]
     public async Task SweepOnceAsync_ShouldNoOp_WhenNotLeader()
     {
-        var ctx = new TestContext(isLeader: false);
-        var conv = ctx.SeedPending(agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromMinutes(1));
+        using var ctx = new TestContext(isLeader: false);
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - TimeSpan.FromMinutes(1));
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.SweepAsync();
 
-        ctx.Originator.Calls.Should().BeEmpty();
-        conv.Metadata.ContainsKey("pendingCallbackEval").Should().BeTrue();   // untouched
+        ctx.Originator.Sends.Should().BeEmpty();
+        (await ctx.GetAsync(original)).Metadata.Should().Contain("pendingCallbackEval", "true").And.NotContainKey("callbackRescueTaken");
     }
 
     [Fact]
-    public async Task SweepOnceAsync_ShouldNotCallback_WhenWithinGrace()
+    public async Task SweepOnceAsync_ShouldNotCall_WhenWithinGrace()
     {
-        var ctx = new TestContext();   // grace = 25
-        var conv = ctx.SeedPending(agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromSeconds(10));
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - TimeSpan.FromSeconds(10));
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.SweepAsync();
 
-        ctx.Originator.Calls.Should().BeEmpty();
-        // Within grace must NOT clear the marker — a later sweep re-evaluates (losing it = a dropped rescue).
-        conv.Metadata.ContainsKey("pendingCallbackEval").Should().BeTrue();
-        conv.Metadata.ContainsKey("callbackStuck").Should().BeFalse();
+        ctx.Originator.Sends.Should().BeEmpty();
+        var stored = await ctx.GetAsync(original);
+        stored.Metadata.Should().Contain("pendingCallbackEval", "true", "a later sweep re-evaluates it");
+        stored.Metadata.Should().NotContainKey("callbackRescueTaken").And.NotContainKey("callbackStuck");
     }
 
     [Fact]
-    public async Task SweepOnceAsync_ShouldOriginateCallback_WhenAbnormalAndGraceElapsed()
+    public async Task SweepOnceAsync_ShouldPersistTheAttemptBeforeSendingIt_WhenTheGraceHasPassed()
     {
-        var ctx = new TestContext();
-        var conv = ctx.SeedPending(agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromSeconds(60));
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.SweepAsync();
 
-        ctx.Originator.Calls.Should().ContainSingle();
-        var call = ctx.Originator.Calls[0];
-        call.TenantId.Value.Should().Be(Tenant);
-        call.Number.Should().Be(Number);
-        call.OriginQueueId.Value.Should().Be(OriginQueue);
-        call.RescuedFrom.Should().Be(conv.ConversationId);
-        call.CallbackAttempts.Should().Be(1);
+        var send = ctx.Originator.Sends.Should().ContainSingle().Subject;
+        send.Attempt.Should().Be(1);
+        send.Plan.DialNumber.Should().Be(Number);
+        send.Plan.OriginalId.Should().Be(original);
+        // What the store held when the send ran: the attempt counted and its record committed (design D2).
+        send.OriginalAtSend.Should().Contain("callbackAttempts", "1");
+        send.OriginalAtSend.Should().Contain("callbackDialState", "sending");
+        send.OriginalAtSend.Should().Contain("callbackDialRescueId", send.RescueId.Value);
+        send.OriginalAtSend.Should().Contain("callbackDialActionId", "rescue-" + send.RescueId.Value);
+        send.OriginalAtSend.Should().Contain("callbackDialAttempt", "1");
+        send.OriginalAtSend.Should().Contain("callbackRescueTaken", "true");
+        send.Deadline.Should().Be(send.StartedAt + TimeSpan.FromSeconds(62), "persist + 2 s action timeout + 30 s ring + 30 s margin");
 
-        conv.Metadata.ContainsKey("pendingCallbackEval").Should().BeFalse();   // cleared
-        conv.Metadata["callbackEnqueued"].Should().Be("true");
-        conv.Metadata["callbackAttempts"].Should().Be("1");
+        var stored = await ctx.GetAsync(original);
+        stored.State.Should().Be(ConversationState.WrapUp, "an accepted dial is not yet a reached customer");
+        stored.Metadata.Should().Contain("pendingCallbackEval", "true").And.Contain("callbackDialState", "accepted");
+        ctx.AuditsOf("conversation.callback.enqueued").Should().BeEmpty();
     }
 
     [Fact]
-    public async Task SweepOnceAsync_ShouldNotCallback_WhenCleanEndAndAgentAlive()
+    public async Task SweepOnceAsync_ShouldClearWithoutTaking_WhenCleanEndAndAgentAlive()
     {
-        var ctx = new TestContext();
-        var conv = ctx.SeedPending(agentLegAbnormal: false, evalSince: ctx.Now - TimeSpan.FromSeconds(60));
-        ctx.MarkAgentAlive(conv);   // owning agent confirmed alive, not Offline
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, agentLegAbnormal: false, agentAlive: true);
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.SweepAsync();
 
-        ctx.Originator.Calls.Should().BeEmpty();
-        conv.Metadata.ContainsKey("pendingCallbackEval").Should().BeFalse();   // false-positive → cleared
-        conv.Metadata.ContainsKey("callbackEnqueued").Should().BeFalse();
+        ctx.Originator.Sends.Should().BeEmpty();
+        var stored = await ctx.GetAsync(original);
+        stored.Metadata.Should().NotContainKey("pendingCallbackEval", "a clean hangup with the agent present is an ordinary wrap-up");
+        stored.Metadata.Should().NotContainKey("callbackRescueTaken", "an unworthy original is never taken (design D10)");
+        stored.Metadata.Should().NotContainKey("callbackEnqueued");
     }
 
     [Fact]
-    public async Task SweepOnceAsync_ShouldOriginateCallback_WhenAgentNotAlive()
+    public async Task SweepOnceAsync_ShouldTakeAndCall_WhenCleanEndButAgentNotAlive()
     {
-        var ctx = new TestContext();
-        var conv = ctx.SeedPending(agentLegAbnormal: false, evalSince: ctx.Now - TimeSpan.FromSeconds(60));
-        // Clean end but the owning agent is NOT alive (liveness backstop) → worthy.
-        ctx.SeedOwningAgent(conv, AgentState.Available, alive: false);
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, agentLegAbnormal: false, agentAlive: false);
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.SweepAsync();
 
-        ctx.Originator.Calls.Should().ContainSingle();
-        var call = ctx.Originator.Calls[0];
-        call.TenantId.Value.Should().Be(Tenant);
-        call.Number.Should().Be(Number);
-        call.OriginQueueId.Value.Should().Be(OriginQueue);
-        call.RescuedFrom.Should().Be(conv.ConversationId);
-        call.CallbackAttempts.Should().Be(1);
-        conv.Metadata["callbackEnqueued"].Should().Be("true");
+        ctx.Originator.Sends.Should().ContainSingle();
+        (await ctx.GetAsync(original)).Metadata.Should().Contain("callbackRescueTaken", "true");
     }
 
     [Fact]
-    public async Task SweepOnceAsync_ShouldEscalate_WhenAttemptsExhausted()
+    public async Task SweepOnceAsync_ShouldTakeTheOriginalOnce_WhenTwoWorkersSweepIt()
     {
-        var ctx = new TestContext();
-        var conv = ctx.SeedPending(
-            agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromSeconds(60), callbackAttempts: 3);
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        using var second = ctx.CreateWorker();
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.SweepAsync();
+        await second.SweepOnceAsync(CancellationToken.None);
 
-        ctx.Originator.Calls.Should().BeEmpty();
-        conv.Metadata["callbackStuck"].Should().Be("true");
-        conv.Metadata.ContainsKey("pendingCallbackEval").Should().BeFalse();
-        await ctx.AssertEscalatedAsync(conv, reason: "max_attempts");
-    }
+        ctx.Originator.Sends.Should().ContainSingle("the second worker finds the attempt in flight and never calls again");
+        var stored = await ctx.GetAsync(original);
+        stored.Metadata.Should().Contain("callbackRescueTaken", "true").And.Contain("callbackAttempts", "1");
 
-    [Fact]
-    public async Task SweepOnceAsync_ShouldEscalate_WhenNoNumberOrQueue()
-    {
-        var ctx = new TestContext();
-        var conv = ctx.SeedPending(
-            agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromSeconds(60), includeNumber: false);
-
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
-
-        ctx.Originator.Calls.Should().BeEmpty();
-        conv.Metadata["callbackStuck"].Should().Be("true");
-        conv.Metadata.ContainsKey("pendingCallbackEval").Should().BeFalse();
-        await ctx.AssertEscalatedAsync(conv, reason: "no_number_or_queue");
+        // The take step's own predicate: a take from a read made before the first take changes nothing.
+        var lateTake = await ctx.Store.TryApplyRescueStepAsync(ctx.TenantId, original, new RescueStepExpectation
+        {
+            Ownership = RescueOwnership.Pending,
+            NotTaken = true,
+            DialActionId = string.Empty,
+            DialStates = [string.Empty],
+        }, new RescueStepChange
+        {
+            Set = new Dictionary<string, string>(StringComparer.Ordinal) { ["callbackRescueTaken"] = "true", ["marker"] = "late" },
+        }, CancellationToken.None);
+        lateTake.Should().BeFalse();
+        (await ctx.GetAsync(original)).Metadata.Should().NotContainKey("marker");
     }
 
     [Fact]
     public async Task SweepOnceAsync_ShouldClearPending_WhenGraceDisabled()
     {
-        var ctx = new TestContext();
-        ctx.SetTenantGrace(0);   // voice rescue disabled for the tenant
-        var conv = ctx.SeedPending(agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromHours(1));
+        using var ctx = new TestContext();
+        ctx.AuthConfig.SeedVoiceCallbackGraceSeconds(Tenant, 0);   // voice rescue disabled for the tenant
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - TimeSpan.FromHours(1));
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.SweepAsync();
 
-        ctx.Originator.Calls.Should().BeEmpty();
-        conv.Metadata.ContainsKey("pendingCallbackEval").Should().BeFalse();
-        conv.Metadata.ContainsKey("callbackStuck").Should().BeFalse();
+        ctx.Originator.Sends.Should().BeEmpty();
+        (await ctx.GetAsync(original)).Metadata.Should().NotContainKey("pendingCallbackEval").And.NotContainKey("callbackStuck");
     }
 
     [Fact]
     public async Task SweepOnceAsync_ShouldClearPending_WhenEvalSinceMalformed()
     {
-        var ctx = new TestContext();
-        var conv = ctx.SeedPending(agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromSeconds(60));
-        conv.SetMetadata("callbackEvalSince", "not-a-timestamp");   // corrupt — grace can't be bounded
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, mutate: c => c.SetMetadata("callbackEvalSince", "not-a-timestamp"));
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.SweepAsync();
 
-        ctx.Originator.Calls.Should().BeEmpty();
-        // Self-bound the pending set instead of re-listing the corrupt row every sweep.
-        conv.Metadata.ContainsKey("pendingCallbackEval").Should().BeFalse();
-        conv.Metadata.ContainsKey("callbackStuck").Should().BeFalse();
+        ctx.Originator.Sends.Should().BeEmpty();
+        (await ctx.GetAsync(original)).Metadata.Should().NotContainKey("pendingCallbackEval").And.NotContainKey("callbackStuck");
     }
 
     [Fact]
-    public async Task SweepOnceAsync_ShouldIncrementAttemptsBeforeOriginate_AndLeavePendingOnFailure()
+    public async Task SweepOnceAsync_ShouldEscalateMaxAttemptsWithoutCalling_WhenTheCountAlreadyReachedTheCap()
     {
-        var ctx = new TestContext();
-        ctx.Originator.NextResult = false;   // originate not accepted
-        var conv = ctx.SeedPending(agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromSeconds(60));
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, mutate: c => c.SetMetadata("callbackAttempts", "3"));
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.SweepAsync();
 
-        conv.Metadata["callbackAttempts"].Should().Be("1");                   // counter persisted BEFORE originate
-        ctx.Originator.Calls.Should().ContainSingle()
-            .Which.CallbackAttempts.Should().Be(1);                           // originator observed the persisted value
-        conv.Metadata.ContainsKey("pendingCallbackEval").Should().BeTrue();   // left for retry (attempts < max)
-        conv.Metadata.ContainsKey("callbackStuck").Should().BeFalse();
-        await ctx.AssertFailedAsync(conv, attempt: 1);
+        ctx.Originator.Sends.Should().BeEmpty();
+        await ctx.AssertStuckAsync(original, "max_attempts");
+    }
+
+    // ─── Only busy, no answer and congestion are retried, spaced and capped ──────
+
+    [Theory]
+    [InlineData("busy")]
+    [InlineData("no_answer")]
+    [InlineData("congestion")]
+    public async Task SweepOnceAsync_ShouldPlaceTheSecondCallOnlyAfterTheFirstDelay_WhenTheFirstCallFailedRetryably(string className)
+    {
+        var outcome = className switch
+        {
+            "busy" => RescueDialOutcomeClass.Busy,
+            "no_answer" => RescueDialOutcomeClass.NoAnswer,
+            _ => RescueDialOutcomeClass.Congestion,
+        };
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        var failedAt = ctx.Now;
+        await ctx.DeliverAsync(original, outcome, cause: 17);
+
+        var failed = ctx.AuditsOf("conversation.callback.failed").Should().ContainSingle().Subject;
+        failed.Should().Contain("attempt", "1").And.Contain("outcome_class", className).And.Contain("cause", "17");
+        var stored = await ctx.GetAsync(original);
+        stored.State.Should().Be(ConversationState.WrapUp);
+        stored.Metadata.Should().Contain("pendingCallbackEval", "true").And.NotContainKey("callbackDialState");
+        stored.Metadata.Should().Contain("callbackNextAttemptAt", (failedAt + TimeSpan.FromMinutes(1)).ToString("O", CultureInfo.InvariantCulture));
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(30));
+        ctx.Originator.Sends.Should().ContainSingle("no call is placed 30 s after the failure");
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(35));
+        ctx.Originator.Sends.Should().HaveCount(2, "the second call is placed once the first delay (1 min) has passed");
+        ctx.Originator.Sends[1].Attempt.Should().Be(2);
+        ctx.Originator.Sends[1].StartedAt.Should().BeOnOrAfter(failedAt + TimeSpan.FromMinutes(1));
     }
 
     [Fact]
-    public async Task SweepOnceAsync_ShouldBeIdempotent_WhenReloadedConversationNoLongerPending()
+    public async Task SweepOnceAsync_ShouldEscalateMaxAttemptsWithoutAFourthCall_WhenTheThirdCallFailedWithNoAnswer()
     {
-        var ctx = new TestContext();
-        // The list snapshot still flags it pending, but the re-load shows it was already cleared
-        // (another pod / a raced state change acted first).
-        var snapshot = ctx.MakePending(agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromSeconds(60));
-        var reloaded = ctx.MakePending(agentLegAbnormal: true, evalSince: ctx.Now - TimeSpan.FromSeconds(60),
-            conversationId: snapshot.ConversationId);
-        reloaded.RemoveMetadata("pendingCallbackEval");
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.NoAnswer);
+        await ctx.RunAsync(TimeSpan.FromSeconds(60));
+        ctx.Originator.Sends.Should().HaveCount(2);
+        var secondFailedAt = ctx.Now;
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.NoAnswer);
 
-        ctx.Conversations.ListPendingCallbackEvalAsync(Arg.Any<CancellationToken>())
-            .Returns(new List<Conversation> { snapshot });
-        ctx.Conversations.GetByIdAsync(Arg.Any<TenantId>(), snapshot.ConversationId, Arg.Any<CancellationToken>())
-            .Returns(reloaded);
+        await ctx.RunAsync(TimeSpan.FromMinutes(5) - TimeSpan.FromSeconds(5));
+        ctx.Originator.Sends.Should().HaveCount(2, "the third call waits the second delay (5 min) after the second failure");
+        await ctx.RunAsync(TimeSpan.FromSeconds(5));
+        ctx.Originator.Sends.Should().HaveCount(3);
+        ctx.Originator.Sends[2].StartedAt.Should().BeOnOrAfter(secondFailedAt + TimeSpan.FromMinutes(5));
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.NoAnswer);
 
-        await ctx.Worker.SweepOnceAsync(CancellationToken.None);
+        await ctx.RunAsync(TimeSpan.FromMinutes(10));
 
-        ctx.Originator.Calls.Should().BeEmpty();
+        ctx.Originator.Sends.Should().HaveCount(3, "no fourth call is ever placed");
+        await ctx.AssertStuckAsync(original, "max_attempts");
+        ctx.AuditsOf("conversation.callback.failed").Should().HaveCount(3);
+    }
+
+    // ─── An undialable rescue goes to the supervisor at once ─────────────────────
+
+    [Fact]
+    public async Task ApplyOutcomeAsync_ShouldEscalateUndialableWithoutAnotherCall_WhenTheFirstCallIsUndialable()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.Undialable, cause: 1);
+        await ctx.RunAsync(TimeSpan.FromMinutes(10));
+
+        ctx.Originator.Sends.Should().ContainSingle("an invalid number is never called again");
+        await ctx.AssertStuckAsync(original, "undialable");
+        ctx.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "undialable");
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldEscalateOriginateFailedKeepingTheAttempt_WhenAsteriskRefusesTheDial()
+    {
+        using var ctx = new TestContext();
+        ctx.Originator.SendResults.Enqueue(new RescueDialSendResult(RescueDialSendState.Refused, Error: "rejected"));
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+
+        await ctx.SweepAsync();
+        await ctx.RunAsync(TimeSpan.FromMinutes(10));
+
+        ctx.Originator.Sends.Should().ContainSingle();
+        var stored = await ctx.AssertStuckAsync(original, "originate_failed");
+        stored.Metadata.Should().Contain("callbackAttempts", "1", "a refused dial is counted");
+        (await ctx.RescueRowsAsync()).Should().BeEmpty("the refused dial's row is removed");
+    }
+
+    // ─── A rescue that cannot be dialed is escalated without spending an attempt ─
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldEscalateNoTrunkWithoutADial_WhenTheTenantHasNoTrunk()
+    {
+        using var ctx = new TestContext();
+        ctx.Originator.Resolutions.Enqueue(RescueDialResolution.Refused(RescueDialNotDialable.NoTrunk));
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+
+        await ctx.SweepAsync();
+
+        ctx.Originator.Sends.Should().BeEmpty("no Originate is sent");
+        var stored = await ctx.AssertStuckAsync(original, "no_trunk");
+        stored.Metadata.Should().NotContainKey("callbackAttempts", "no attempt is counted");
+        (await ctx.RescueRowsAsync()).Should().BeEmpty("no rescue conversation is saved");
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldEscalateNoTrunkKeepingOneAttempt_WhenTheTrunkIsNotDialableOnTheSecondCall()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.Busy, cause: 17);
+        ctx.Originator.Resolutions.Enqueue(RescueDialResolution.Refused(RescueDialNotDialable.NoTrunk));
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(65));
+
+        ctx.Originator.Sends.Should().ContainSingle("no Originate is sent for the second call");
+        var stored = await ctx.AssertStuckAsync(original, "no_trunk");
+        stored.Metadata.Should().Contain("callbackAttempts", "1", "the second call is not spent");
+        (await ctx.RescueRowsAsync()).Should().BeEmpty("no rescue conversation is saved for it");
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldEscalateNoNumberOrQueue_WhenTheOriginalCarriesNoNumber()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, mutate: c => c.RemoveMetadata("callbackNumber"));
+
+        await ctx.SweepAsync();
+
+        ctx.Originator.Sends.Should().BeEmpty();
+        ctx.Originator.Resolves.Should().Be(0, "nothing to resolve without a number");
+        (await ctx.AssertStuckAsync(original, "no_number_or_queue")).Metadata.Should().NotContainKey("callbackAttempts");
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldEscalateNoNumberOrQueue_WhenTheResolveStepFindsNoQueue()
+    {
+        using var ctx = new TestContext();
+        ctx.Originator.Resolutions.Enqueue(RescueDialResolution.Refused(RescueDialNotDialable.NoNumberOrQueue));
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+
+        await ctx.SweepAsync();
+
+        ctx.Originator.Sends.Should().BeEmpty();
+        (await ctx.AssertStuckAsync(original, "no_number_or_queue")).Metadata.Should().NotContainKey("callbackAttempts");
+    }
+
+    // ─── A dial that never reached Asterisk does not spend the customer's attempts ─
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldCountNoAttempt_WhenTheVoiceConnectionIsDownForThreeSweeps()
+    {
+        using var ctx = new TestContext();
+        ctx.Voice.State = AmiConnectionState.Reconnecting;
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+
+        await ctx.SweepAsync();
+        await ctx.RunAsync(TimeSpan.FromSeconds(25));
+        await ctx.RunAsync(TimeSpan.FromSeconds(25));
+
+        ctx.Originator.Sends.Should().BeEmpty();
+        ctx.Originator.Resolves.Should().Be(0, "the pre-check runs before the resolve step");
+        var stored = await ctx.GetAsync(original);
+        stored.Metadata.Should().NotContainKey("callbackAttempts", "no attempt is counted");
+        stored.Metadata.Should().Contain("pendingCallbackEval", "true").And.NotContainKey("callbackStuck");
+
+        ctx.Voice.State = AmiConnectionState.Connected;
+        await ctx.RunAsync(TimeSpan.FromSeconds(5));
+        ctx.Originator.Sends.Should().ContainSingle().Which.Attempt.Should().Be(1, "the first call is still call 1");
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldGiveTheAttemptBack_WhenTheExecutorReportsAnOpenCircuit()
+    {
+        using var ctx = new TestContext();
+        ctx.Originator.SendResults.Enqueue(new RescueDialSendResult(RescueDialSendState.Unsent, OriginateSkipReason.CircuitBreakerOpen));
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+
+        await ctx.SweepAsync();
+
+        ctx.Originator.Sends.Should().ContainSingle().Which.OriginalAtSend.Should().Contain("callbackAttempts", "1");
+        var stored = await ctx.GetAsync(original);
+        stored.Metadata.Should().Contain("callbackAttempts", "0", "the attempt count is back to 0");
+        stored.Metadata.Should().NotContainKey("callbackDialState").And.NotContainKey("callbackDialActionId");
+        stored.Metadata.Should().Contain("pendingCallbackEval", "true").And.Contain("callbackRescueTaken", "true",
+            "a refund keeps the take (design D10)");
+        (await ctx.RescueRowsAsync()).Should().BeEmpty("no rescue conversation is left");
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(5));
+        ctx.Originator.Sends.Should().HaveCount(2, "a later sweep tries again");
+        ctx.Originator.Sends[1].Attempt.Should().Be(1);
+    }
+
+    // ─── Each rescue call that never reaches Asterisk is bounded in time ─────────
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldEscalateVoiceUnavailable_WhenTheFirstCallFellDueTenMinutesAgoWithNothingSent()
+    {
+        using var ctx = new TestContext();
+        ctx.Voice.State = AmiConnectionState.Disconnected;
+        var dueAt = ctx.Now;
+        var original = await ctx.SeedDroppedAsync(evalSince: dueAt - Grace);
+
+        await ctx.SweepAsync();
+        await ctx.RunAsync(TimeSpan.FromMinutes(10) - TimeSpan.FromSeconds(5));
+        var stillPending = await ctx.GetAsync(original);
+        stillPending.Metadata.Should().NotContainKey("callbackStuck", "one sweep before the window ends it is still pending");
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(5));
+
+        ctx.Now.Should().Be(dueAt + TimeSpan.FromMinutes(10));
+        ctx.Originator.Sends.Should().BeEmpty();
+        await ctx.AssertStuckAsync(original, "voice_unavailable");
+    }
+
+    [Theory]
+    [InlineData("circuit")]
+    [InlineData("trunk")]
+    [InlineData("connection")]
+    public async Task SweepOnceAsync_ShouldRefundEachSweepAndEscalateAtTheWindow_WhenTheSecondCallNeverReachesAsterisk(string failure)
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.Busy, cause: 17);
+        var secondDue = ctx.Now + TimeSpan.FromMinutes(1);
+        switch (failure)
+        {
+            case "circuit":
+                ctx.Originator.DefaultSendResult = new RescueDialSendResult(RescueDialSendState.Unsent, OriginateSkipReason.CircuitBreakerOpen);
+                break;
+            case "trunk":
+                ctx.Originator.DefaultSendResult = new RescueDialSendResult(RescueDialSendState.Unsent, OriginateSkipReason.TrunkUnhealthy);
+                break;
+            default:
+                ctx.Voice.State = AmiConnectionState.Disconnected;
+                break;
+        }
+
+        var sweepsBefore = ctx.Originator.Sends.Count;
+        await ctx.RunAsync(secondDue + TimeSpan.FromMinutes(10) - TimeSpan.FromSeconds(5) - ctx.Now, async () =>
+        {
+            var current = await ctx.GetAsync(original);
+            current.Metadata.Should().Contain("callbackAttempts", "1", "every try of call 2 is refunded (or never persisted)");
+            current.Metadata.Should().NotContainKey("callbackStuck", "the window has not passed yet");
+            current.Metadata.Should().NotContainKey("callbackDialState");
+        });
+        if (failure == "connection")
+            ctx.Originator.Sends.Count.Should().Be(sweepsBefore, "the pre-check persists nothing and sends nothing");
+        else
+            ctx.Originator.Sends.Count.Should().BeGreaterThan(sweepsBefore + 100, "each sweep tries call 2 and is refunded");
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(5));
+
+        ctx.Now.Should().Be(secondDue + TimeSpan.FromMinutes(10));
+        var stuck = await ctx.AssertStuckAsync(original, "voice_unavailable");
+        stuck.Metadata.Should().Contain("callbackAttempts", "1");
+        (await ctx.RescueRowsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldGiveAReArmedRescueAFreshWindow_WhenTheConnectionIsDown()
+    {
+        using var ctx = new TestContext();
+        ctx.Voice.State = AmiConnectionState.Disconnected;
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.RunAsync(TimeSpan.FromMinutes(10));
+        await ctx.AssertStuckAsync(original, "voice_unavailable");
+        await ctx.RunAsync(TimeSpan.FromMinutes(20));   // 30 min after the drop
+
+        var rearmedAt = ctx.Now;
+        (await ctx.ReArmAsync(original)).Should().BeTrue();
+        await ctx.RunAsync(Grace + TimeSpan.FromSeconds(5));
+        (await ctx.GetAsync(original)).Metadata.Should().NotContainKey("callbackStuck",
+            "the first sweep after the re-armed grace does not escalate");
+
+        await ctx.RunAsync(rearmedAt + Grace + TimeSpan.FromMinutes(10) - TimeSpan.FromSeconds(5) - ctx.Now);
+        (await ctx.GetAsync(original)).Metadata.Should().NotContainKey("callbackStuck", "the fresh window has not passed");
+        await ctx.RunAsync(TimeSpan.FromSeconds(5));
+
+        ctx.Now.Should().Be(rearmedAt + Grace + TimeSpan.FromMinutes(10));
+        var stuck = await ctx.AssertStuckAsync(original, "voice_unavailable", times: 2);
+        stuck.Metadata.Should().Contain("callbackRescueTaken", "true", "the re-arm keeps the take");
+        ctx.Originator.Sends.Should().BeEmpty();
+    }
+
+    // ─── Each tenant sets its rescue retries to 0, 1 or 2 ───────────────────────
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 3)]
+    public async Task SweepOnceAsync_ShouldPlaceOnePlusTheTenantRetries_WhenEveryCallIsNotAnswered(int retries, int calls)
+    {
+        using var ctx = new TestContext();
+        ctx.AuthConfig.SeedVoiceCallbackMaxRetries(Tenant, retries);
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+
+        for (var call = 1; call <= calls; call++)
+        {
+            ctx.Originator.Sends.Should().HaveCount(call);
+            await ctx.DeliverAsync(original, RescueDialOutcomeClass.NoAnswer);
+            // The next call, if the cap allows one, is due one retry delay after this failure (1 min, then 5 min).
+            await ctx.RunAsync(ctx.Rescue.RetryDelays[Math.Min(call, 2) - 1]);
+        }
+
+        await ctx.RunAsync(TimeSpan.FromMinutes(6));
+
+        ctx.Originator.Sends.Should().HaveCount(calls, "the tenant's cap allows 1 + its retries");
+        await ctx.AssertStuckAsync(original, "max_attempts");
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 3)]
+    [InlineData(3, 3)]
+    [InlineData(-1, 1)]
+    public void CapFor_ShouldNeverExceedThreeCalls_WhenTheTenantRetriesAreOutOfRange(int retries, int cap) =>
+        CallbackRescueOutcomeApplier.CapFor(retries).Should().Be(cap);
+
+    // ─── A missing dial outcome is bounded ──────────────────────────────────────
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldRemoveTheRowAndEscalateNoOutcome_WhenTheOutcomeNeverArrivesAndNoCallExists()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        var send = ctx.Originator.Sends.Single();
+
+        await ctx.RunAsync(send.Deadline - ctx.Now - TimeSpan.FromSeconds(1));
+        ctx.AuditsOf("conversation.callback.failed").Should().BeEmpty("nothing is decided before the deadline");
+        (await ctx.RescueRowsAsync()).Should().ContainSingle();
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(5) + ctx.Rescue.RowSettle);
+
+        (await ctx.RescueRowsAsync()).Should().BeEmpty("an unlinked Queued row is removed by the sweep that won the deadline");
+        ctx.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "no_outcome");
+        await ctx.AssertStuckAsync(original, "no_outcome");
+        ctx.Originator.Sends.Should().ContainSingle();
+        ctx.Registry.Forgotten.Should().Contain(send.DialId);
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldResolveAndKeepTheRow_WhenTheOutcomeWasLostButAnAgentTookTheRow()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        var send = ctx.Originator.Sends.Single();
+        var row = (await ctx.RescueRowsAsync()).Single();
+        row.Owner = ConversationOwner.ForAgent(EntityId.New());
+        row.State = ConversationState.Closed;   // an agent took it and the short call already ended
+        await ctx.Store.SaveAsync(row, CancellationToken.None);
+
+        await ctx.RunAsync(send.Deadline - ctx.Now + TimeSpan.FromSeconds(5) + ctx.Rescue.RowSettle);
+
+        (await ctx.RescueRowsAsync()).Should().ContainSingle("the served rescue conversation is kept");
+        var stored = await ctx.GetAsync(original);
+        stored.State.Should().Be(ConversationState.Resolved);
+        stored.Metadata.Should().Contain("callbackEnqueued", "true").And.NotContainKey("pendingCallbackEval");
+        ctx.AuditsOf("conversation.callback.enqueued").Should().ContainSingle().Which.Should().Contain("attempt", "1");
+        ctx.AuditsOf("conversation.callback.failed").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldResolve_WhenTheOutcomeWasLostAndTheRowIsLinkedToACallStillUp()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        var send = ctx.Originator.Sends.Single();
+        var row = (await ctx.RescueRowsAsync()).Single();
+        row.VoiceLinkedId = send.DialId;
+        await ctx.Store.SaveAsync(row, CancellationToken.None);
+        ctx.CallLiveness.SetUp(send.DialId, up: true);
+
+        await ctx.RunAsync(send.Deadline - ctx.Now + TimeSpan.FromSeconds(5));
+
+        (await ctx.GetAsync(original)).State.Should().Be(ConversationState.Resolved);
+        ctx.AuditsOf("conversation.callback.enqueued").Should().ContainSingle();
+        (await ctx.RescueRowsAsync()).Should().ContainSingle();
+    }
+
+    // ─── Each rescue attempt is recorded before its dial is sent ────────────────
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldApplyTheOutcomeAndLoseTheAcceptedStep_WhenTheOutcomeArrivesBeforeTheActionResponse()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        ctx.Originator.OnSend = send => ctx.DeliverAsync(original, RescueDialOutcomeClass.Busy, cause: 17);
+
+        await ctx.SweepAsync();
+
+        ctx.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "busy");
+        var stored = await ctx.GetAsync(original);
+        stored.Metadata.Should().NotContainKey("callbackDialState", "the later accepted step changes nothing");
+        stored.Metadata.Should().Contain("callbackAttempts", "1").And.ContainKey("callbackNextAttemptAt");
+        ctx.AuditsOf("conversation.callback.enqueued").Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("sending")]
+    [InlineData("accepted")]
+    [InlineData("uncertain")]
+    public async Task SweepOnceAsync_ShouldNotRedialBeforeTheDeadlineAndEscalateNoOutcomeAtIt_WhenARestartLeftARecordWithNoEntry(string dialState)
+    {
+        using var ctx = new TestContext();
+        var startedAt = ctx.Now;
+        var rescueId = EntityId.New();
+        var deadline = RescueDialEntry.DeadlineFor(startedAt, ctx.Rescue.OutcomeMargin);
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, mutate: c =>
+        {
+            c.SetMetadata("callbackRescueTaken", "true");
+            c.SetMetadata("callbackAttempts", "1");
+            c.SetMetadata("callbackDialRescueId", rescueId.Value);
+            c.SetMetadata("callbackDialActionId", RescueDialEntry.IdFor(rescueId));
+            c.SetMetadata("callbackDialAttempt", "1");
+            c.SetMetadata("callbackDialStartedAt", startedAt.ToString("O", CultureInfo.InvariantCulture));
+            c.SetMetadata("callbackDialDeadline", deadline.ToString("O", CultureInfo.InvariantCulture));
+            c.SetMetadata("callbackDialState", dialState);
+        });
+
+        // The replica that recorded call 1 stopped; this one has no routing entry for it.
+        await ctx.RunAsync(deadline - ctx.Now - TimeSpan.FromSeconds(1));
+
+        ctx.Originator.Sends.Should().BeEmpty("no second call is placed before the deadline");
+        ctx.Registry.Rebuilt.Should().ContainSingle("the sweep rebuilds the routing entry from the durable record")
+            .Which.ActionId.Should().Be(RescueDialEntry.IdFor(rescueId));
+        (await ctx.GetAsync(original)).Metadata.Should().Contain("callbackAttempts", "1", "call 1 is still counted");
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(5));
+
+        ctx.Originator.Sends.Should().BeEmpty();
+        var stuck = await ctx.AssertStuckAsync(original, "no_outcome");
+        stuck.Metadata.Should().Contain("callbackAttempts", "1");
+        ctx.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "no_outcome");
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldRebuildAnEntryThatAppliesTheLateOutcome_WhenARestartFollowedTheActionResponse()
+    {
+        // Replica A sends call 1 and records it accepted, then stops; replica B (a new observer, the same store) rebuilds
+        // the entry from the record, and the dial's outcome, still to come, is applied through it.
+        var store = new InMemoryConversationStore();
+        Verbara.Sdk.Ami.Actions.OriginateAction sent;
+        DateTimeOffset startedAt;
+        EntityId original;
+        using (var before = new RescueReplayRig(store))
+        {
+            original = await before.SeedDroppedOriginalAsync();
+            await before.RunAsync(Grace);
+            sent = before.Dials.Should().ContainSingle().Subject;
+            var record = (await before.GetAsync(original))!.Metadata;
+            record.Should().Contain("callbackDialState", "accepted");
+            startedAt = DateTimeOffset.Parse(record["callbackDialStartedAt"], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        }
+
+        using var after = new RescueReplayRig(store);
+        after.Time.SetUtcNow(startedAt);
+        after.Observer.IsTracking(sent.ActionId!).Should().BeFalse("the new replica has no routing entry yet");
+        await after.RunAsync(TimeSpan.FromSeconds(5));
+        after.Observer.IsTracking(sent.ActionId!).Should().BeTrue("the sweep rebuilt it from the durable record");
+
+        await after.Connection.ReplayAsync(RescueCapture.Load("probe-busy.v1.json").For(sent));
+        await after.SettleAsync();
+
+        var failed = after.AuditsOf("conversation.callback.failed").Should().ContainSingle().Subject;
+        failed.Should().Contain("outcome_class", "busy").And.Contain("cause", "17");
+        var stored = await after.GetAsync(original);
+        stored!.Metadata.Should().ContainKey("callbackNextAttemptAt").And.NotContainKey("callbackDialState");
+        after.Dials.Should().BeEmpty("the new replica placed no call of its own");
+    }
+
+    // ─── A dial that may have been placed counts as an attempt ──────────────────
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldCountAndWaitForTheOutcome_WhenTheExecutorReportsAFailedWrite()
+    {
+        using var ctx = new TestContext();
+        ctx.Originator.SendResults.Enqueue(new RescueDialSendResult(RescueDialSendState.Uncertain, OriginateSkipReason.FailedAfterWrite));
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        (await ctx.GetAsync(original)).Metadata.Should().Contain("callbackDialState", "uncertain").And.Contain("callbackAttempts", "1");
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(20));
+        ctx.Originator.Sends.Should().ContainSingle("no call is placed before the outcome");
+        var failedAt = ctx.Now;
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.Busy, cause: 17);
+
+        ctx.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("attempt", "1");
+        await ctx.RunAsync(TimeSpan.FromSeconds(55));
+        ctx.Originator.Sends.Should().ContainSingle("the second call follows the first delay after the outcome");
+        await ctx.RunAsync(TimeSpan.FromSeconds(10));
+        ctx.Originator.Sends.Should().HaveCount(2);
+        ctx.Originator.Sends[1].Attempt.Should().Be(2);
+        ctx.Originator.Sends[1].StartedAt.Should().BeOnOrAfter(failedAt + TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldEscalateNoOutcomeWithoutRedialing_WhenAnUncertainSendGetsNoOutcome()
+    {
+        using var ctx = new TestContext();
+        ctx.Originator.ThrowOnSend = new InvalidOperationException("the rescue row could not be saved");
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        (await ctx.GetAsync(original)).Metadata.Should().Contain("callbackDialState", "uncertain");
+        ctx.Originator.ThrowOnSend = null;
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(62) + TimeSpan.FromSeconds(5));
+
+        ctx.Originator.Sends.Should().ContainSingle("no second call was placed");
+        ctx.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "no_outcome");
+        (await ctx.AssertStuckAsync(original, "no_outcome")).Metadata.Should().Contain("callbackAttempts", "1");
     }
 
     // ─── Test harness ──────────────────────────────────────────────────────────
 
-    private sealed class TestContext
+    // ─── Cancel-on-return (design D7) ─────────────────────────────────────────────
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldCancelWithoutCalling_WhenTheCustomerCalledBackDuringTheGrace()
     {
-        public IConversationStore Conversations { get; }
-        public FakeCallbackOriginator Originator { get; }
-        public InMemoryTenantAuthConfigStore AuthConfigStore { get; }
-        public InMemoryAgentLivenessStore Liveness { get; }
-        public InMemoryAgentStore Agents { get; }
-        public IAuditService Audit { get; }
-        public PlatformEventBus EventBus { get; }
-        public CallbackRescueWorker Worker { get; }
+        // Spec "The customer called back during the grace".
+        using var ctx = new TestContext();
+        var dropAt = ctx.Now;
+        var original = await ctx.SeedDroppedAsync(evalSince: dropAt);
+        await ctx.RunAsync(TimeSpan.FromSeconds(10));
+        var returned = await ctx.SeedReturnAsync(original, ChannelType.Voice);
 
-        private readonly TestClock _clock;
-        private readonly Dictionary<string, Conversation> _store = new(StringComparer.Ordinal);
+        await ctx.RunAsync(Grace + TimeSpan.FromSeconds(5));
 
-        public DateTimeOffset Now => _clock.GetUtcNow();
+        ctx.Originator.Sends.Should().BeEmpty("no Originate is sent to a customer who is already back");
+        await ctx.AssertCancelledAsync(original, returned, attempts: 0);
+        (await ctx.RescueRowsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldPlaceNoSecondCall_WhenTheCustomerCalledBackAfterABusyFirstCall()
+    {
+        // Spec "The customer called back between two attempts".
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.Busy, cause: 17);
+        ctx.Originator.Sends.Should().ContainSingle();
+        await ctx.RunAsync(TimeSpan.FromSeconds(20));
+        var returned = await ctx.SeedReturnAsync(original, ChannelType.Voice);
+
+        await ctx.RunAsync(TimeSpan.FromMinutes(10));
+
+        ctx.Originator.Sends.Should().ContainSingle("no second call is placed once the customer is back");
+        ctx.AuditsOf("conversation.callback.failed").Should().ContainSingle();
+        await ctx.AssertCancelledAsync(original, returned, attempts: 1);
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldCancel_WhenTheCustomerIsBackOnAnotherChannel()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        var returned = await ctx.SeedReturnAsync(original, ChannelType.WhatsApp, ConversationState.Active);
+
+        await ctx.SweepAsync();
+
+        ctx.Originator.Sends.Should().BeEmpty();
+        await ctx.AssertCancelledAsync(original, returned, attempts: 0);
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldCall_WhenTheCustomersOtherConversationsAreResolvedOrClosed()
+    {
+        // An earlier rescue that reached the customer left its original Resolved, and nothing closes it on its own.
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SeedReturnAsync(original, ChannelType.Voice, ConversationState.Resolved);
+        await ctx.SeedReturnAsync(original, ChannelType.WhatsApp, ConversationState.Closed);
+
+        await ctx.SweepAsync();
+
+        ctx.Originator.Sends.Should().ContainSingle("a resolved or closed conversation is not the customer being served");
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldPlaceTheNextCall_WhenTheOnlyOtherOpenConversationIsARescueRowOfThisChain()
+    {
+        // A rescue row of this original (metadata rescuedFrom) left open is the rescue itself, never the customer being back.
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.NoAnswer, cause: 19);
+        var chainRow = new Conversation
+        {
+            ConversationId = EntityId.New(),
+            TenantId = ctx.TenantId,
+            ContactId = (await ctx.GetAsync(original)).ContactId,
+            Channel = ChannelType.Voice,
+            State = ConversationState.Queued,
+            CreatedAt = ctx.Now,
+        };
+        chainRow.SetMetadata(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
+        chainRow.SetMetadata(CallbackRescueRow.RescuedFromKey, original.Value);
+        await ctx.Store.SaveAsync(chainRow, CancellationToken.None);
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(65));
+
+        ctx.Originator.Sends.Should().HaveCount(2, "a rescue row of this chain does not cancel the rescue");
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task CancelAsync_ShouldAuditOnce_WhenTwoProcessorsCancelTheSameOriginal()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, mutate: c => c.SetMetadata("callbackRescueTaken", "true"));
+        var returned = await ctx.SeedReturnAsync(original, ChannelType.Voice);
+        var expected = RescueStepExpectation.PendingWithNoAttemptInFlight(0);
+
+        var first = await ctx.Applier.CancelAsync(ctx.TenantId, original, expected, 0, returned, CancellationToken.None);
+        var second = await ctx.Applier.CancelAsync(ctx.TenantId, original, expected, 0, returned, CancellationToken.None);
+
+        first.Should().BeTrue();
+        second.Should().BeFalse("the second processor's transition finds the original already resolved");
+        await ctx.AssertCancelledAsync(original, returned, attempts: 0);
+    }
+
+    [Fact]
+    public async Task CancelAsync_ShouldChangeNothing_WhenAHumanClosedTheOriginalFirst()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        var returned = await ctx.SeedReturnAsync(original, ChannelType.Voice);
+        (await ctx.Store.TryConditionalCloseWrapUpAsync(ctx.TenantId, original, ctx.Now, CancellationToken.None)).Should().BeTrue();
+
+        var won = await ctx.Applier.CancelAsync(
+            ctx.TenantId, original, RescueStepExpectation.PendingWithNoAttemptInFlight(0), 0, returned, CancellationToken.None);
+
+        won.Should().BeFalse();
+        (await ctx.GetAsync(original)).State.Should().Be(ConversationState.Closed);
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty();
+    }
+
+    private sealed class TestContext : IDisposable
+    {
+        private readonly IClusterLeader _leader;
+        private readonly InMemoryAgentLivenessStore _liveness;
+        private readonly InMemoryAgentStore _agents = new();
+        private readonly List<CallbackRescueWorker> _workers = [];
 
         public TestContext(bool isLeader = true)
         {
-            _clock = new TestClock(DateTimeOffset.Parse(
-                "2026-06-06T10:00:00Z", CultureInfo.InvariantCulture));
-            Conversations = Substitute.For<IConversationStore>();
-            Originator = new FakeCallbackOriginator();
-            AuthConfigStore = new InMemoryTenantAuthConfigStore();
-            Liveness = new InMemoryAgentLivenessStore(_clock);
-            Agents = new InMemoryAgentStore();
-            Audit = Substitute.For<IAuditService>();
-            EventBus = new PlatformEventBus();
-
-            // The substituted store is backed by an in-memory dictionary so re-load + save round-trips.
-            Conversations.ListPendingCallbackEvalAsync(Arg.Any<CancellationToken>())
-                .Returns(_ => (IReadOnlyList<Conversation>)_store.Values
-                    .Where(c => c.State == ConversationState.WrapUp
-                        && c.Metadata.TryGetValue("pendingCallbackEval", out var v) && v == "true")
-                    .ToList());
-            Conversations.GetByIdAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>())
-                .Returns(call => _store.TryGetValue(call.ArgAt<EntityId>(1).Value, out var c) ? c : null);
-            Conversations.SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>())
-                .Returns(call =>
-                {
-                    var c = call.ArgAt<Conversation>(0);
-                    _store[c.ConversationId.Value] = c;
-                    return Task.CompletedTask;
-                });
-
-            var leader = Substitute.For<IClusterLeader>();
-            leader.IsLeader.Returns(isLeader);
-
-            Worker = new CallbackRescueWorker(
-                Conversations, Originator, AuthConfigStore, Liveness, Agents, Audit, EventBus, leader,
-                NullLogger<CallbackRescueWorker>.Instance, _clock);
+            _leader = Substitute.For<IClusterLeader>();
+            _leader.IsLeader.Returns(isLeader);
+            _liveness = new InMemoryAgentLivenessStore(Time);
+            Originator = new ScriptedOriginator(Store, Time);
+            Applier = new CallbackRescueOutcomeApplier(
+                Store, AuthConfig, Audit, EventBus, CallLiveness, Options.Create(Rescue), Time,
+                NullLogger<CallbackRescueOutcomeApplier>.Instance);
+            Worker = CreateWorker();
         }
 
-        /// <summary>Builds a WrapUp pending-callback-eval conversation WITHOUT persisting it.</summary>
-        public Conversation MakePending(
-            bool agentLegAbnormal,
-            DateTimeOffset evalSince,
-            int callbackAttempts = 0,
-            bool includeNumber = true,
-            bool includeQueue = true,
-            EntityId? conversationId = null,
-            EntityId? owner = null)
+        public FakeTimeProvider Time { get; } = new(DateTimeOffset.Parse("2026-06-06T10:00:00Z", CultureInfo.InvariantCulture));
+
+        public DateTimeOffset Now => Time.GetUtcNow();
+
+        public TenantId TenantId { get; } = new(Tenant);
+
+        public InMemoryConversationStore Store { get; } = new();
+
+        public InMemoryTenantAuthConfigStore AuthConfig { get; } = new();
+
+        public IAuditService Audit { get; } = Substitute.For<IAuditService>();
+
+        public PlatformEventBus EventBus { get; } = new();
+
+        public VoiceRescueOptions Rescue { get; } = new();
+
+        public FakeRescueCallLiveness CallLiveness { get; } = new();
+
+        public FakeVoiceConnectionStatus Voice { get; } = new();
+
+        public RecordingRescueDialRegistry Registry { get; } = new();
+
+        public ScriptedOriginator Originator { get; }
+
+        public CallbackRescueOutcomeApplier Applier { get; }
+
+        public CallbackRescueWorker Worker { get; }
+
+        public CallbackRescueWorker CreateWorker()
         {
+            var worker = new CallbackRescueWorker(
+                Store, Originator, Registry, Applier, AuthConfig, _liveness, _agents, Voice, Options.Create(Rescue), _leader,
+                NullLogger<CallbackRescueWorker>.Instance, Time);
+            _workers.Add(worker);
+            return worker;
+        }
+
+        /// <summary>The original as the bridge parks it after a drop, persisted.</summary>
+        public async Task<EntityId> SeedDroppedAsync(
+            DateTimeOffset evalSince, bool agentLegAbnormal = true, bool? agentAlive = null, Action<Conversation>? mutate = null)
+        {
+            var agentId = EntityId.New();
             var conv = new Conversation
             {
-                ConversationId = conversationId ?? EntityId.New(),
-                TenantId = new TenantId(Tenant),
+                ConversationId = EntityId.New(),
+                TenantId = TenantId,
                 ContactId = EntityId.New(),
                 Channel = ChannelType.Voice,
-                Owner = ConversationOwner.ForAgent(owner ?? EntityId.New()),
+                Owner = ConversationOwner.ForAgent(agentId),
                 State = ConversationState.WrapUp,
-                CreatedAt = _clock.GetUtcNow(),
+                CreatedAt = Now - TimeSpan.FromMinutes(2),
+                UpdatedAt = evalSince,
             };
             conv.SetMetadata("pendingCallbackEval", "true");
             conv.SetMetadata("agentLegAbnormal", agentLegAbnormal ? "true" : "false");
             conv.SetMetadata("callbackEvalSince", evalSince.ToString("O", CultureInfo.InvariantCulture));
-            if (includeNumber)
-                conv.SetMetadata("callbackNumber", Number);
-            if (includeQueue)
-                conv.SetMetadata("originQueueId", OriginQueue);
-            if (callbackAttempts > 0)
-                conv.SetMetadata("callbackAttempts", callbackAttempts.ToString(CultureInfo.InvariantCulture));
-            return conv;
-        }
+            conv.SetMetadata("callbackNumber", Number);
+            conv.SetMetadata("originQueueId", OriginQueue);
+            mutate?.Invoke(conv);
+            await Store.SaveAsync(conv, CancellationToken.None);
 
-        /// <summary>Builds + persists a WrapUp pending conversation into the backing store.</summary>
-        public Conversation SeedPending(
-            bool agentLegAbnormal,
-            DateTimeOffset evalSince,
-            int callbackAttempts = 0,
-            bool includeNumber = true,
-            bool includeQueue = true)
-        {
-            var conv = MakePending(agentLegAbnormal, evalSince, callbackAttempts, includeNumber, includeQueue);
-            _store[conv.ConversationId.Value] = conv;
-            return conv;
-        }
-
-        /// <summary>Registers the conversation's owning agent with the given state + liveness.</summary>
-        public void SeedOwningAgent(Conversation conv, AgentState state, bool alive)
-        {
-            var agentId = conv.Owner!.OwnerId!.Value;
-            var agent = new Agent
+            if (agentAlive is { } alive)
             {
-                AgentId = agentId,
-                TenantId = conv.TenantId,
-                UserId = EntityId.New(),
-                DisplayName = "Owner",
-                State = state,
-                CreatedAt = _clock.GetUtcNow(),
-            };
-            Agents.SaveAsync(agent, CancellationToken.None).GetAwaiter().GetResult();
-            if (alive)
-                Liveness.TouchAsync(conv.TenantId, agentId, TimeSpan.FromMinutes(1), "node-1", CancellationToken.None)
-                    .GetAwaiter().GetResult();
+                await _agents.SaveAsync(new Agent
+                {
+                    AgentId = agentId,
+                    TenantId = TenantId,
+                    UserId = EntityId.New(),
+                    DisplayName = "Owner",
+                    State = AgentState.Available,
+                    CreatedAt = Now,
+                }, CancellationToken.None);
+                if (alive)
+                    await _liveness.TouchAsync(TenantId, agentId, TimeSpan.FromHours(1), "node-1", CancellationToken.None);
+            }
+
+            return conv.ConversationId;
         }
 
-        public void MarkAgentAlive(Conversation conv) => SeedOwningAgent(conv, AgentState.Available, alive: true);
+        public async Task<Conversation> GetAsync(EntityId id) =>
+            (await Store.GetByIdAsync(TenantId, id, CancellationToken.None))!;
 
-        public void SetTenantGrace(int graceSeconds) =>
-            AuthConfigStore.SaveAsync(
-                new TenantAuthConfig { TenantId = Tenant, VoiceCallbackGraceSeconds = graceSeconds },
-                CancellationToken.None).GetAwaiter().GetResult();
+        /// <summary>A new conversation of the original's contact (the customer back on <paramref name="channel"/>), persisted.</summary>
+        public async Task<EntityId> SeedReturnAsync(
+            EntityId original, ChannelType channel, ConversationState state = ConversationState.Queued)
+        {
+            var contact = (await GetAsync(original)).ContactId;
+            var conv = new Conversation
+            {
+                ConversationId = EntityId.New(),
+                TenantId = TenantId,
+                ContactId = contact,
+                Channel = channel,
+                State = state,
+                CreatedAt = Now,
+                UpdatedAt = Now,
+            };
+            await Store.SaveAsync(conv, CancellationToken.None);
+            return conv.ConversationId;
+        }
 
-        public async Task AssertEscalatedAsync(Conversation conv, string reason) =>
-            await Audit.Received(1).RecordAsync(
-                Arg.Is<TenantId>(t => t.Value == Tenant),
-                "conversations",
-                "conversation.callback.escalated",
-                "warning",
-                "system",
-                "system",
-                conv.ConversationId.Value,
-                "Conversation",
-                Arg.Any<Guid?>(),
-                Arg.Any<AuditChanges?>(),
-                Arg.Is<IReadOnlyDictionary<string, string>>(m => m != null && m["reason"] == reason),
-                Arg.Any<DateTimeOffset?>(),
-                Arg.Any<CancellationToken>());
+        /// <summary>
+        /// Asserts the rescue was cancelled once (design D7): the original resolved, <c>callbackCancelled</c>, the marker, the
+        /// due time and the in-flight record cleared, one <c>conversation.callback.cancelled</c> naming
+        /// <paramref name="returned"/>, and no escalation or enqueue.
+        /// </summary>
+        public async Task AssertCancelledAsync(EntityId original, EntityId returned, int attempts)
+        {
+            var stored = await GetAsync(original);
+            stored.State.Should().Be(ConversationState.Resolved, "the customer is being served elsewhere");
+            stored.Metadata.Should().Contain("callbackCancelled", "true");
+            stored.Metadata.Should().NotContainKey("pendingCallbackEval").And.NotContainKey("callbackNextAttemptAt")
+                .And.NotContainKey("callbackDialState").And.NotContainKey("callbackStuck");
+            var cancelled = AuditsOf("conversation.callback.cancelled").Should().ContainSingle().Subject;
+            cancelled.Should().Contain("other_conversation", returned.Value)
+                .And.Contain("attempts", attempts.ToString(CultureInfo.InvariantCulture));
+            AuditsOf("conversation.callback.escalated").Should().BeEmpty();
+            AuditsOf("conversation.callback.enqueued").Should().BeEmpty();
+        }
 
-        public async Task AssertFailedAsync(Conversation conv, int attempt) =>
-            await Audit.Received(1).RecordAsync(
-                Arg.Is<TenantId>(t => t.Value == Tenant),
-                "conversations",
-                "conversation.callback.failed",
-                "warning",
-                "system",
-                "system",
-                conv.ConversationId.Value,
-                "Conversation",
-                Arg.Any<Guid?>(),
-                Arg.Any<AuditChanges?>(),
-                Arg.Is<IReadOnlyDictionary<string, string>>(m => m != null &&
-                    m["attempt"] == attempt.ToString(CultureInfo.InvariantCulture)),
-                Arg.Any<DateTimeOffset?>(),
-                Arg.Any<CancellationToken>());
+        public async Task SweepAsync()
+        {
+            await Worker.SweepOnceAsync(CancellationToken.None);
+            await Applier.WhenIdleAsync();
+        }
+
+        /// <summary>Moves fake time in 1 s steps, sweeping at every 5 s boundary (as the hosted loop does).</summary>
+        public async Task RunAsync(TimeSpan duration, Func<Task>? afterEachSweep = null)
+        {
+            for (var elapsed = TimeSpan.Zero; elapsed < duration; elapsed += TimeSpan.FromSeconds(1))
+            {
+                Time.Advance(TimeSpan.FromSeconds(1));
+                await Applier.WhenIdleAsync();
+                if (Now.ToUnixTimeSeconds() % (long)CallbackRescueWorker.DefaultSweepInterval.TotalSeconds == 0)
+                {
+                    await SweepAsync();
+                    if (afterEachSweep is not null)
+                        await afterEachSweep();
+                }
+            }
+        }
+
+        /// <summary>Hands the outcome of the attempt in flight to the applier, as the observer does.</summary>
+        public async Task DeliverAsync(EntityId original, RescueDialOutcomeClass outcome, int? cause = null, int? reason = 0)
+        {
+            var stored = await GetAsync(original);
+            var entry = RescueDialEntry.FromRecord(TenantId, original, stored.Metadata);
+            entry.Should().NotBeNull("an outcome is delivered for an attempt in flight");
+            await Applier.ApplyOutcomeAsync(
+                new RescueDialOutcome(entry!, outcome, outcome == RescueDialOutcomeClass.Answered ? 4 : reason, cause, Now),
+                CancellationToken.None);
+            await Applier.WhenIdleAsync();
+        }
+
+        /// <summary>The supervisor re-arm as a conditional step from stuck to pending (the shape task 2.6 gives it).</summary>
+        public Task<bool> ReArmAsync(EntityId original) =>
+            Store.TryApplyRescueStepAsync(TenantId, original, new RescueStepExpectation
+            {
+                Ownership = RescueOwnership.Stuck,
+                DialActionId = string.Empty,
+                DialStates = [string.Empty],
+            }, new RescueStepChange
+            {
+                Set = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["pendingCallbackEval"] = "true",
+                    ["callbackAttempts"] = "0",
+                    ["callbackEvalSince"] = Now.ToString("O", CultureInfo.InvariantCulture),
+                },
+                Remove = ["callbackStuck", "callbackNextAttemptAt", .. CallbackRescueKeys.DialRecord],
+            }, CancellationToken.None);
+
+        public async Task<IReadOnlyList<Conversation>> RescueRowsAsync()
+        {
+            var page = await Store.ListAsync(TenantId, new ConversationQuery { Page = 1, PageSize = 500 }, CancellationToken.None);
+            return [.. page.Items.Where(c => c.Metadata.TryGetValue("direction", out var d) && d == "callback-rescue")];
+        }
+
+        public IReadOnlyList<IReadOnlyDictionary<string, string>> AuditsOf(string action) =>
+            [.. Audit.ReceivedCalls()
+                .Where(c => c.GetMethodInfo().Name == nameof(IAuditService.RecordAsync))
+                .Select(c => c.GetArguments())
+                .Where(a => a[2] is string recorded && recorded == action)
+                .Select(a => a[10] as IReadOnlyDictionary<string, string> ?? new Dictionary<string, string>(StringComparer.Ordinal))];
+
+        /// <summary>Asserts the original is escalated (still WrapUp, stuck, marker cleared) and audited with the reason.</summary>
+        public async Task<Conversation> AssertStuckAsync(EntityId original, string reason, int times = 1)
+        {
+            var stored = await GetAsync(original);
+            stored.State.Should().Be(ConversationState.WrapUp, "an escalated original waits for the supervisor");
+            stored.Metadata.Should().Contain("callbackStuck", "true");
+            stored.Metadata.Should().NotContainKey("pendingCallbackEval").And.NotContainKey("callbackDialState")
+                .And.NotContainKey("callbackNextAttemptAt");
+            var escalations = AuditsOf("conversation.callback.escalated");
+            escalations.Should().HaveCount(times);
+            escalations[^1].Should().Contain("reason", reason);
+            return stored;
+        }
+
+        public void Dispose()
+        {
+            foreach (var worker in _workers)
+                worker.Dispose();
+            Applier.Dispose();
+            EventBus.Dispose();
+        }
     }
 
-    /// <summary>Tiny ad-hoc replacement for <c>FakeTimeProvider</c> — a fixed clock.</summary>
-    private sealed class TestClock(DateTimeOffset start) : TimeProvider
+    /// <summary>A settable <see cref="IVoiceConnectionStatus"/>: connected unless a test says otherwise.</summary>
+    private sealed class FakeVoiceConnectionStatus : IVoiceConnectionStatus
     {
-        public override DateTimeOffset GetUtcNow() => start;
+        public AmiConnectionState? State { get; set; } = AmiConnectionState.Connected;
+
+        public VoiceConnectionSnapshot Read() => new(IsConfigured: true, State);
     }
 
     /// <summary>
-    /// Hand-rolled recording fake for the internal <see cref="ICallbackOriginator"/> (it is not
-    /// DynamicProxy-visible from the test assembly, so NSubstitute cannot proxy it). Records each
-    /// originate call and returns <see cref="NextResult"/> (default <c>true</c> = accepted).
+    /// A scripted <see cref="ICallbackOriginator"/> (internal, so NSubstitute cannot proxy it). The resolve step returns
+    /// the queued resolutions, then a plan; the send step records what the store held for the original when it ran, saves
+    /// the rescue row (Queued, marked) as the real send step does, and returns the queued results, then
+    /// <see cref="DefaultSendResult"/>; an unsent or refused result removes the row again, as the real one does.
     /// </summary>
-    private sealed class FakeCallbackOriginator : ICallbackOriginator
+    private sealed class ScriptedOriginator(InMemoryConversationStore store, TimeProvider time) : ICallbackOriginator
     {
-        public bool NextResult { get; set; } = true;
-        public List<OriginateCall> Calls { get; } = [];
+        public Queue<RescueDialResolution> Resolutions { get; } = new();
 
-        public Task<bool> OriginateCallbackAsync(
-            TenantId tenantId, string number, EntityId originQueueId, EntityId rescuedFrom, int callbackAttempts, CancellationToken ct)
+        public Queue<RescueDialSendResult> SendResults { get; } = new();
+
+        public RescueDialSendResult DefaultSendResult { get; set; } = new(RescueDialSendState.Accepted);
+
+        public Exception? ThrowOnSend { get; set; }
+
+        public Func<SendCall, Task>? OnSend { get; set; }
+
+        public int Resolves { get; private set; }
+
+        public List<SendCall> Sends { get; } = [];
+
+        public Task<RescueDialResolution> ResolveRescueDialAsync(
+            TenantId tenantId, EntityId rescuedFrom, string number, EntityId originQueueId, CancellationToken ct)
         {
-            Calls.Add(new OriginateCall(tenantId, number, originQueueId, rescuedFrom, callbackAttempts));
-            return Task.FromResult(NextResult);
+            Resolves++;
+            if (Resolutions.TryDequeue(out var scripted))
+                return Task.FromResult(scripted);
+            return Task.FromResult(RescueDialResolution.Dialable(new RescueDialPlan
+            {
+                Tenant = tenantId,
+                OriginalId = rescuedFrom,
+                DialNumber = number,
+                AsteriskQueue = $"{tenantId.Value}-{originQueueId.Value}",
+                Target = new Verbara.Platform.Api.Services.OutboundTrunk.DialableTrunkTarget(1, "t-1", "198.51.100.7"),
+                CallerId = "",
+                CsatMark = false,
+            }));
         }
 
-        public sealed record OriginateCall(
-            TenantId TenantId, string Number, EntityId OriginQueueId, EntityId RescuedFrom, int CallbackAttempts);
+        public async Task<RescueDialSendResult> SendRescueDialAsync(
+            RescueDialPlan plan, EntityId rescueId, int attempt, DateTimeOffset startedAt, DateTimeOffset deadline, CancellationToken ct)
+        {
+            var original = await store.GetByIdAsync(plan.Tenant, plan.OriginalId, ct);
+            var call = new SendCall(plan, rescueId, attempt, startedAt, deadline,
+                new Dictionary<string, string>(original!.Metadata, StringComparer.Ordinal));
+            Sends.Add(call);
+            if (ThrowOnSend is { } ex)
+                throw ex;
+
+            var row = new Conversation
+            {
+                ConversationId = rescueId,
+                TenantId = plan.Tenant,
+                ContactId = original.ContactId,
+                Channel = ChannelType.Voice,
+                State = ConversationState.Queued,
+                CreatedAt = time.GetUtcNow(),
+                QueuePriority = -1,
+            };
+            row.SetMetadata(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
+            row.SetMetadata("rescuedFrom", plan.OriginalId.Value);
+            await store.SaveAsync(row, ct);
+
+            if (OnSend is not null)
+                await OnSend(call);
+
+            var result = SendResults.TryDequeue(out var scripted) ? scripted : DefaultSendResult;
+            if (result.State is RescueDialSendState.Unsent or RescueDialSendState.Refused)
+                await store.TryRemoveRescueRowAsync(plan.Tenant, rescueId, [ConversationState.Queued], requireUnlinked: false, ct);
+            return result;
+        }
+
+        public sealed record SendCall(
+            RescueDialPlan Plan, EntityId RescueId, int Attempt, DateTimeOffset StartedAt, DateTimeOffset Deadline,
+            IReadOnlyDictionary<string, string> OriginalAtSend)
+        {
+            public string DialId => RescueDialEntry.IdFor(RescueId);
+        }
     }
 }

@@ -53,6 +53,24 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A voice rescue callback follows what the customer's phone did.** When an agent's call dropped, the rescue
+  counted its callback as made once Asterisk accepted the dial: a callback the carrier rejected was audited
+  `conversation.callback.enqueued`, the original was resolved, and nothing retried it or told the supervisor. Now only
+  an answer (a voicemail included) queues the call. Busy, no answer and congestion are retried, for 1 + the tenant's
+  `voice_callback_max_retries` calls (a new `tenant_auth_config` column, default 2, 0 to 2), 1 and then 5 minutes
+  apart; any other failure, a call with no outcome by its deadline and a call that cannot be sent within 10 minutes of
+  its due time go to the supervisor's stuck view, with the reason in `conversation.callback.escalated`. Every failed
+  call is audited `conversation.callback.failed` with its class and the dialed leg's cause, and a customer who is back
+  in another open conversation cancels the rescue (`conversation.callback.cancelled`). The original stays in `WrapUp`
+  until the rescue or a close ends it: the wrap-up timeout no longer closes a rescue in progress, nor an escalated
+  original (which it used to close about 2 minutes after the drop), and typification alone does not end it; the
+  former agent's pause applies once the rescue takes the drop. `POST /api/v1/supervisor/conversations/{id}/retry-callback`
+  answers 409 and changes nothing when another re-arm or a close won first, and
+  `POST /api/v1/supervisor/conversations/{id}/reassign` answers 400 for a voice original in `WrapUp`. Both rescue
+  columns, `voice_callback_grace_seconds` (`0` switches the rescue off) and `voice_callback_max_retries`, are set by
+  SQL only. New host options `VoiceRescue:*`, every duration written `hh:mm:ss` (a bare `2` is 2 days, and the Api
+  refuses to start). Migration `040`. Operation: `docs/operations/voice-callback-rescue.md`. (#834)
+
 - **Every tenant's agent load is rebuilt after a restart.** The Api rebuilds each agent's in-memory capacity load
   from the conversations it holds on first use after a start, but it did so once per process: only the first tenant
   to touch capacity was rebuilt, and every other tenant started at load 0, so its agents could be offered more work
@@ -115,11 +133,6 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Known limitations
 
-- **A voice rescue callback is counted as made once Asterisk accepts the dial.** A callback the carrier rejects is
-  recorded as enqueued (`conversation.callback.enqueued`), the original call is closed as resolved, and it is neither
-  retried nor escalated to the supervisor. A coming change follows the real dial outcome. Until then a tenant's
-  rescue is switched off with `voice_callback_grace_seconds = 0` in `tenant_auth_config`; the statement is in
-  `docs/manuales/smb/06-canal-voz-sip.md` §5.1. (#819)
 - **A call in flight during a deploy, a failover or an Asterisk reconnect gets a partial record** (`isPartial: true`
   in the CDR; its hold and talk figures read as unknown). With more than one Api replica, a move of the voice lease
   between replicas does the same. (#819)

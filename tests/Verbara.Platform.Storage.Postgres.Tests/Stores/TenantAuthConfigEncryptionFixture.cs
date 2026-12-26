@@ -172,6 +172,8 @@ public sealed class TenantAuthConfigEncryptionFixture : IAsyncLifetime
             pending_pause_timeout_minutes INT NOT NULL DEFAULT 30,
             work_failover_grace_seconds INT NOT NULL DEFAULT 30,
             voice_callback_grace_seconds INT NOT NULL DEFAULT 25,
+            -- migration 040 (rescue-callback-follows-the-dial-outcome D5): the SQL-only rescue retries.
+            voice_callback_max_retries SMALLINT NOT NULL DEFAULT 2 CHECK (voice_callback_max_retries BETWEEN 0 AND 2),
             max_voice_default INT NOT NULL DEFAULT 1,
             max_chat_default INT NOT NULL DEFAULT 3,
             max_email_default INT NOT NULL DEFAULT 5,

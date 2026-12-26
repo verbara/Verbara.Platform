@@ -61,8 +61,21 @@ public sealed class TenantAuthConfig
     /// Per-tenant grace (seconds) a dropped voice caller waits before a rescue callback is
     /// originated, measured from the call's WrapUp. Default 25. 0 (or less) disables voice
     /// callback-rescue for the tenant. (W5b)
+    /// Column <c>tenant_auth_config.voice_callback_grace_seconds</c>, <b>set by SQL only</b>
+    /// (rescue-callback-follows-the-dial-outcome, design D5): both stores read it in <c>GetAsync</c> and <b>neither</b>
+    /// writes it in <c>SaveAsync</c>, so the whole-row save of a cached, pre-UPDATE row cannot undo the documented off
+    /// switch. A new row gets the column default. No endpoint, DTO field or Web field exposes it.
     /// </summary>
     public int VoiceCallbackGraceSeconds { get; set; } = 25;
+
+    /// <summary>
+    /// rescue-callback-follows-the-dial-outcome (design D5): how many times the voice callback rescue calls a dropped
+    /// caller back after a failed call (busy, no answer, congestion); calls = 1 + this value, 0 sends the first failure
+    /// to the supervisor. Range 0..2, default 2. Column <c>tenant_auth_config.voice_callback_max_retries</c>
+    /// (migration 040, <c>CHECK</c> 0..2), <b>set by SQL only</b>: both stores read it in <c>GetAsync</c> and
+    /// <b>neither</b> writes it in <c>SaveAsync</c>. No endpoint, DTO field or Web field exposes it.
+    /// </summary>
+    public int VoiceCallbackMaxRetries { get; set; } = 2;
 
     /// <summary>
     /// W6 per-tenant default channel capacity; agents inherit unless overridden

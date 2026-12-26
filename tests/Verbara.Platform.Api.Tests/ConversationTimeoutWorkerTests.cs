@@ -114,7 +114,7 @@ public sealed partial class ConversationTimeoutWorkerTests : IDisposable
             .Returns(new[] { conv });
         _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.Queued, 100, Arg.Any<CancellationToken>())
             .Returns(Array.Empty<Conversation>());
-        _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.WrapUp, 100, Arg.Any<CancellationToken>())
+        _conversationStore.ListExpiredWrapUpAsync(Arg.Any<TenantId>(), Arg.Any<DateTimeOffset>(), 100, Arg.Any<CancellationToken>())
             .Returns(Array.Empty<Conversation>());
 
         await _sut.ProcessTimeoutsAsync(CancellationToken.None);
@@ -133,7 +133,7 @@ public sealed partial class ConversationTimeoutWorkerTests : IDisposable
             .Returns(new[] { conv });
         _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.Queued, 100, Arg.Any<CancellationToken>())
             .Returns(Array.Empty<Conversation>());
-        _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.WrapUp, 100, Arg.Any<CancellationToken>())
+        _conversationStore.ListExpiredWrapUpAsync(Arg.Any<TenantId>(), Arg.Any<DateTimeOffset>(), 100, Arg.Any<CancellationToken>())
             .Returns(Array.Empty<Conversation>());
 
         await _sut.ProcessTimeoutsAsync(CancellationToken.None);
@@ -152,7 +152,7 @@ public sealed partial class ConversationTimeoutWorkerTests : IDisposable
             .Returns(Array.Empty<Conversation>());
         _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.Queued, 100, Arg.Any<CancellationToken>())
             .Returns(new[] { conv });
-        _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.WrapUp, 100, Arg.Any<CancellationToken>())
+        _conversationStore.ListExpiredWrapUpAsync(Arg.Any<TenantId>(), Arg.Any<DateTimeOffset>(), 100, Arg.Any<CancellationToken>())
             .Returns(Array.Empty<Conversation>());
 
         await _sut.ProcessTimeoutsAsync(CancellationToken.None);
@@ -172,7 +172,7 @@ public sealed partial class ConversationTimeoutWorkerTests : IDisposable
             .Returns(Array.Empty<Conversation>());
         _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.Queued, 100, Arg.Any<CancellationToken>())
             .Returns(Array.Empty<Conversation>());
-        _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.WrapUp, 100, Arg.Any<CancellationToken>())
+        _conversationStore.ListExpiredWrapUpAsync(Arg.Any<TenantId>(), Arg.Any<DateTimeOffset>(), 100, Arg.Any<CancellationToken>())
             .Returns(new[] { conv });
 
         await _sut.ProcessTimeoutsAsync(CancellationToken.None);
@@ -194,7 +194,7 @@ public sealed partial class ConversationTimeoutWorkerTests : IDisposable
             .Returns(new[] { offeredConv });
         _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.Queued, 100, Arg.Any<CancellationToken>())
             .Returns(new[] { queuedConv });
-        _conversationStore.ListByStateAsync(Arg.Any<TenantId>(), ConversationState.WrapUp, 100, Arg.Any<CancellationToken>())
+        _conversationStore.ListExpiredWrapUpAsync(Arg.Any<TenantId>(), Arg.Any<DateTimeOffset>(), 100, Arg.Any<CancellationToken>())
             .Returns(new[] { wrapUpConv });
 
         var events = new List<PlatformEvent>();

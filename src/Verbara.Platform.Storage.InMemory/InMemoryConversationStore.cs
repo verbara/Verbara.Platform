@@ -131,6 +131,26 @@ internal sealed class InMemoryConversationStore : IConversationStore
             c.Channel == channel &&
             !ConversationStateMachine.IsTerminal(c.State)));
 
+    public Task<EntityId?> FindOpenOutsideRescueChainAsync(
+        TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct)
+    {
+        // rescue-callback-follows-the-dial-outcome (design D7): mirrors the Postgres query (any channel; not terminal and
+        // not Resolved; neither the original nor a rescue row of its chain; the newest first).
+        var found = _items.Values
+            .Where(c => c.TenantId == tenantId
+                && c.ContactId == contactId
+                && !ConversationStateMachine.IsTerminal(c.State)
+                && c.State != ConversationState.Resolved
+                && c.ConversationId != originalId
+                && !(c.Metadata.TryGetValue(CallbackRescueRow.RescuedFromKey, out var from)
+                    && string.Equals(from, originalId.Value, StringComparison.Ordinal)))
+            .OrderByDescending(c => c.CreatedAt)
+            .ThenByDescending(c => c.ConversationId.Value, StringComparer.Ordinal)
+            .Select(c => (EntityId?)c.ConversationId)
+            .FirstOrDefault();
+        return Task.FromResult(found);
+    }
+
     public Task<DateTimeOffset?> FindLastInboundAtAsync(
         TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct)
     {
@@ -270,6 +290,75 @@ internal sealed class InMemoryConversationStore : IConversationStore
             tenantId, conversationId, () => _items.TryRemove((tenantId, conversationId), out _)));
     }
 
+    public Task<bool> TryRemoveRescueRowAsync(
+        TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked,
+        CancellationToken ct)
+    {
+        CallbackRescueRow.ValidateRemovableStates(allowedStates);
+
+        // rescue-callback-follows-the-dial-outcome (design D11's removal rule): mirrors the Postgres DELETE under the lock
+        // of the STORED entity, every predicate read from it. A whole-row save may replace the stored instance between
+        // the lookup and the lock; the removal then re-reads the current one, and removes only that instance. A store
+        // built without a message store holds no messages, so the message condition holds trivially.
+        var key = (tenantId, rescueId);
+        while (true)
+        {
+            if (!_items.TryGetValue(key, out var conv))
+                return Task.FromResult(false);
+
+            lock (conv)
+            {
+                if (!_items.TryGetValue(key, out var current) || !ReferenceEquals(current, conv))
+                    continue;
+
+                if (!conv.Metadata.TryGetValue(CallbackRescueRow.DirectionKey, out var direction)
+                    || !string.Equals(direction, CallbackRescueRow.Direction, StringComparison.Ordinal)
+                    || !allowedStates.Contains(conv.State)
+                    || (requireUnlinked && conv.VoiceLinkedId is not null))
+                {
+                    return Task.FromResult(false);
+                }
+
+                bool RemoveStored() => _items.TryRemove(new KeyValuePair<(TenantId, EntityId), Conversation>(key, conv));
+                return Task.FromResult(_messages is null
+                    ? RemoveStored()
+                    : _messages.RemoveConversationIfEmpty(tenantId, rescueId, RemoveStored));
+            }
+        }
+    }
+
+    public Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(voiceLinkedId);
+
+        // rescue-callback-follows-the-dial-outcome (design D4): mirrors the Postgres UPDATE under the lock of the STORED
+        // entity, every predicate read from it, and writes only the link. A whole-row save may replace the stored instance
+        // between the lookup and the lock; the link then re-reads the current one.
+        var key = (tenantId, rescueId);
+        while (true)
+        {
+            if (!_items.TryGetValue(key, out var conv))
+                return Task.FromResult(false);
+
+            lock (conv)
+            {
+                if (!_items.TryGetValue(key, out var current) || !ReferenceEquals(current, conv))
+                    continue;
+
+                if (!conv.Metadata.TryGetValue(CallbackRescueRow.DirectionKey, out var direction)
+                    || !string.Equals(direction, CallbackRescueRow.Direction, StringComparison.Ordinal)
+                    || conv.VoiceLinkedId is not null
+                    || _items.Values.Any(c => c.TenantId == tenantId && c.VoiceLinkedId == voiceLinkedId))
+                {
+                    return Task.FromResult(false);
+                }
+
+                conv.VoiceLinkedId = voiceLinkedId;
+                return Task.FromResult(true);
+            }
+        }
+    }
+
     // Mirrors the Postgres purge filter: a terminal row counts from its close; a Resolved row (terminal for the purge)
     // from its close when set, else its last change, else its creation, and only with no message at or after the
     // cutoff (a customer reply lands in the message store, not on the row); any other state is live and never past
@@ -343,6 +432,56 @@ internal sealed class InMemoryConversationStore : IConversationStore
         }
     }
 
+    // rescue-callback-follows-the-dial-outcome (design D10): the two predicates of PostgresConversationStore over the
+    // rescue keys; an absent key reads as "".
+    private static bool IsUnderRescue(Conversation c) =>
+        IsTrue(c, CallbackRescueKeys.PendingCallbackEval) || IsTrue(c, CallbackRescueKeys.CallbackStuck);
+
+    private static bool IsTakenByRescue(Conversation c) =>
+        IsTrue(c, CallbackRescueKeys.CallbackRescueTaken) || IsTrue(c, CallbackRescueKeys.CallbackStuck);
+
+    private static bool IsTrue(Conversation c, string key) => c.Metadata.TryGetValue(key, out var v) && v == "true";
+
+    public Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(
+        TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct)
+    {
+        IReadOnlyList<Conversation> result = _items.Values
+            .Where(c => c.TenantId == tenantId && c.State == ConversationState.WrapUp
+                && (c.UpdatedAt ?? c.CreatedAt) < idleBefore
+                && !IsUnderRescue(c))
+            .OrderBy(c => c.QueuePriority)
+            .ThenBy(c => c.CreatedAt)
+            .Take(limit)
+            .ToList();
+        return Task.FromResult(result);
+    }
+
+    public Task<bool> TryTimeoutCloseWrapUpAsync(
+        TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct)
+    {
+        // TryConditionalCloseWrapUpAsync plus the rescue exclusion, read under the lock of the STORED entity; a
+        // whole-row save may replace the stored instance between the lookup and the lock, so re-read it then.
+        var key = (tenantId, conversationId);
+        while (true)
+        {
+            if (!_items.TryGetValue(key, out var conv))
+                return Task.FromResult(false);
+
+            lock (conv)
+            {
+                if (!_items.TryGetValue(key, out var current) || !ReferenceEquals(current, conv))
+                    continue;
+
+                if (conv.State != ConversationState.WrapUp || IsUnderRescue(conv))
+                    return Task.FromResult(false);
+
+                conv.TransitionTo(ConversationState.Closed, now);
+                conv.UpdatedAt = now;
+                return Task.FromResult(true);
+            }
+        }
+    }
+
     public Task<bool> TryCommitWrapUpAsync(
         TenantId tenantId, EntityId conversationId, EntityId ownerAgentId, DateTimeOffset now, CancellationToken ct)
     {
@@ -374,7 +513,8 @@ internal sealed class InMemoryConversationStore : IConversationStore
             c.TenantId == tenantId &&
             c.Owner is { Kind: ConversationOwnerKind.Agent } owner &&
             owner.OwnerId == agentId &&
-            ConversationStateMachine.IsActiveWork(c.State));
+            ConversationStateMachine.IsActiveWork(c.State) &&
+            !(c.State == ConversationState.WrapUp && IsTakenByRescue(c)));
         return Task.FromResult(count);
     }
 
@@ -409,6 +549,82 @@ internal sealed class InMemoryConversationStore : IConversationStore
                 c.Metadata.TryGetValue("callbackStuck", out var v) && v == "true")
             .ToList();
         return Task.FromResult(result);
+    }
+
+    public Task<bool> TryApplyRescueStepAsync(
+        TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(change);
+        expected.Validate();
+        change.Validate();
+
+        // rescue-callback-follows-the-dial-outcome (design D11): mirrors the Postgres UPDATE under the lock of the STORED
+        // entity, with every predicate read from it, never from the caller's instance. A whole-row save may replace the
+        // stored instance between the lookup and the lock; the step then re-reads the current one.
+        var key = (tenantId, conversationId);
+        while (true)
+        {
+            if (!_items.TryGetValue(key, out var conv))
+                return Task.FromResult(false);
+
+            lock (conv)
+            {
+                if (!_items.TryGetValue(key, out var current) || !ReferenceEquals(current, conv))
+                    continue;
+
+                if (!RescueStepMatches(conv, expected))
+                    return Task.FromResult(false);
+
+                foreach (var removed in change.Remove)
+                    conv.RemoveMetadata(removed);
+                foreach (var (name, value) in change.Set)
+                    conv.SetMetadata(name, value);
+                if (change.NewState is { } newState)
+                {
+                    conv.State = newState;
+                    if (ConversationStateMachine.IsTerminal(newState))
+                        conv.ClosedAt ??= change.At;
+                    conv.UpdatedAt = change.At;
+                }
+
+                return Task.FromResult(true);
+            }
+        }
+    }
+
+    // The predicates of TryApplyRescueStepAsync, as PostgresConversationStore's: an absent key reads as "" ("0" for the
+    // attempts).
+    private static bool RescueStepMatches(Conversation conv, RescueStepExpectation expected)
+    {
+        if (conv.State != ConversationState.WrapUp)
+            return false;
+
+        var metadata = conv.Metadata;
+        string Read(string name, string absent) => metadata.TryGetValue(name, out var v) ? v : absent;
+
+        var ownershipHolds = expected.Ownership == RescueOwnership.Stuck
+            ? Read(CallbackRescueKeys.CallbackStuck, string.Empty) == "true"
+            : Read(CallbackRescueKeys.PendingCallbackEval, string.Empty) == "true"
+                && !metadata.ContainsKey(CallbackRescueKeys.CallbackStuck);
+        if (!ownershipHolds)
+            return false;
+
+        if (expected.NotTaken && Read(CallbackRescueKeys.CallbackRescueTaken, string.Empty) == "true")
+            return false;
+
+        if (!string.Equals(Read(CallbackRescueKeys.DialActionId, string.Empty), expected.DialActionId, StringComparison.Ordinal))
+            return false;
+
+        var dialState = Read(CallbackRescueKeys.DialState, string.Empty);
+        if (!expected.DialStates.Contains(dialState, StringComparer.Ordinal))
+            return false;
+
+        return expected.Attempts is not { } attempts
+            || string.Equals(
+                Read(CallbackRescueKeys.CallbackAttempts, "0"),
+                attempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                StringComparison.Ordinal);
     }
 
     // ── conversations-close-after-inactivity (design D3, D4, D7, D8, D9, D12) ─────────────────────────────

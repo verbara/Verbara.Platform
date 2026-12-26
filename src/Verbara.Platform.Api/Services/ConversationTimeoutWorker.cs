@@ -484,7 +484,12 @@ internal sealed partial class ConversationTimeoutWorker : BackgroundService
     private async Task ProcessWrapUpTimeoutsAsync(
         TenantId tid, string tenantId, DateTimeOffset now, CancellationToken ct)
     {
-        var wrapUp = await _conversationStore.ListByStateAsync(tid, ConversationState.WrapUp, 100, ct);
+        // rescue-callback-follows-the-dial-outcome D10: the store lists only the tenant's expired wrap-ups that are not
+        // under rescue evaluation or ownership (pendingCallbackEval / callbackStuck), with the idle cutoff in SQL, so rows
+        // the rescue owns are neither closed here nor able to fill the page and starve the ordinary closes. Both paths
+        // below read this list; the in-loop IsWrapUpExpired check stays as the same cutoff restated.
+        var idleBefore = now - TimeSpan.FromSeconds(_options.DefaultWrapUpTimeoutSeconds);
+        var wrapUp = await _conversationStore.ListExpiredWrapUpAsync(tid, idleBefore, 100, ct);
 
         // Fast path: global breaker OFF (or deps missing) — byte-identical to pre-ADR-0034. No
         // policy lookup, no extra allocation, no audit. This is the production default.
@@ -660,11 +665,15 @@ internal sealed partial class ConversationTimeoutWorker : BackgroundService
     /// in-memory entity directly — never re-routed through <c>conv.TransitionTo</c> (that would re-run guard logic over
     /// a close the database already owns) — and the same state-change event the blank path emits is published.
     /// </summary>
-    /// <returns><see langword="false"/> when another writer (a human, another replica's sweep) closed it first.</returns>
+    /// <returns><see langword="false"/> when another writer (a human, another replica's sweep) closed it first, or the
+    /// row is under rescue evaluation or ownership (rescue-callback-follows-the-dial-outcome D10).</returns>
     private async Task<bool> TryCloseWrapUpConditionallyAsync(
         Conversation conv, TenantId tid, string tenantId, DateTimeOffset now, CancellationToken ct)
     {
-        if (!await _conversationStore.TryConditionalCloseWrapUpAsync(tid, conv.ConversationId, now, ct))
+        // The timeout's own close (design D10): the state CAS plus "not under rescue evaluation or ownership", so a row a
+        // rescue took after the list read (or a typified original the rescue still owns, audit round 3 F3) is left to the
+        // rescue or a human close. The human close keeps TryConditionalCloseWrapUpAsync.
+        if (!await _conversationStore.TryTimeoutCloseWrapUpAsync(tid, conv.ConversationId, now, ct))
             return false;
 
         conv.State = ConversationState.Closed;

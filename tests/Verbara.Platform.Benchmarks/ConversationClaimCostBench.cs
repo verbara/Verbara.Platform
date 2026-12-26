@@ -40,6 +40,16 @@
 // Its control is AUDIENCE_COST_CONTROL=true (B only): AudienceCostControlStore.cs doubles SaveAsync, and a local patch of
 // the measured tree adds a 2 KiB buffer per ConversationOffer.AudienceOf call. The routing and bot seams are stubs that
 // throw: the seeded conversation is Active and owned by no bot, so the processor never reaches them.
+//
+// rescue-callback-follows-the-dial-outcome task 3.5, cell S-1 (frozen plan:
+// Predictions/rescue-callback-follows-the-dial-outcome.md, sha256 19d681ad…): two more operations, the same file at A
+// (v2.45.0) and at B (the branch):
+//   CountActiveWork    = IConversationStore.CountActiveWorkAsync for bench-agent, who owns two rows the setup inserts on
+//                        another contact (one Active, one WrapUp, {} metadata), so the four operations above keep their rows;
+//   RescueCancelLookup = IConversationStore.FindOpenOutsideRescueChainAsync(tenant, seeded contact, seeded conversation),
+//                        the rescue worker's per-due-call SELECT. Absent at A: bound once by name in GlobalSetup, and at A
+//                        the operation returns a completed task (the "no statement" baseline).
+// Their control is AUDIENCE_COST_CONTROL=true (B only): AudienceCostControlStore.cs also doubles both calls.
 
 using BenchmarkDotNet.Attributes;
 using Microsoft.Extensions.DependencyInjection;
@@ -64,6 +74,9 @@ public class ConversationClaimCostBench
     private const string DatabaseName = "claim_cost";
     private const string MigrationPrefix = "Verbara.Platform.Storage.Postgres.Migrations.";
     private const string Phone = "+15550100001";
+    private const string WorkContact = "bench-work-contact";
+
+    private static readonly EntityId Agent = EntityId.From("bench-agent");
 
     private static readonly TenantId Tenant = new("bench-tenant");
     private static readonly ChannelAddress From = new(ChannelType.WhatsApp, Phone);
@@ -78,6 +91,8 @@ public class ConversationClaimCostBench
     private Func<TenantId, ChannelType, WebhookResult, CancellationToken, Task> _processWebhook = null!;
     private Conversation _seeded = null!;
     private EntityId _conversationId;
+    private EntityId _contactId;
+    private Func<TenantId, EntityId, EntityId, CancellationToken, Task<EntityId?>>? _findOutsideChain;
     private long _sequence;
 
     [GlobalSetup]
@@ -170,6 +185,43 @@ public class ConversationClaimCostBench
         _seeded = await _conversationStore.GetByIdAsync(Tenant, _conversationId, CancellationToken.None).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The seeded conversation could not be read back.");
         await Save().ConfigureAwait(false);
+        _contactId = _seeded.ContactId;
+
+        // CountActiveWork: two rows owned by bench-agent on another contact, so no other operation sees them.
+        await InsertAgentWorkAsync(_dataSource, "bench-work-active", ConversationState.Active).ConfigureAwait(false);
+        await InsertAgentWorkAsync(_dataSource, "bench-work-wrapup", ConversationState.WrapUp).ConfigureAwait(false);
+        var work = await CountActiveWork().ConfigureAwait(false);
+        if (work != 2)
+            throw new InvalidOperationException($"CountActiveWork counted {work} rows, not the 2 the setup owns to bench-agent.");
+
+        // RescueCancelLookup: present only at B; at A the operation is the empty baseline.
+        var find = typeof(IConversationStore).GetMethod("FindOpenOutsideRescueChainAsync");
+        _findOutsideChain = find?.CreateDelegate<Func<TenantId, EntityId, EntityId, CancellationToken, Task<EntityId?>>>(_conversationStore);
+        Console.WriteLine(_findOutsideChain is null
+            ? "// RescueCancelLookup: FindOpenOutsideRescueChainAsync absent (A), the operation is a completed task."
+            : "// RescueCancelLookup: FindOpenOutsideRescueChainAsync bound (B).");
+        if (_findOutsideChain is not null)
+        {
+            var back = await RescueCancelLookup().ConfigureAwait(false);
+            if (back is not null)
+                throw new InvalidOperationException($"RescueCancelLookup found {back}, not null: the seeded contact has no conversation outside the chain.");
+        }
+    }
+
+    private static async Task InsertAgentWorkAsync(NpgsqlDataSource dataSource, string id, ConversationState state)
+    {
+        await using var insert = dataSource.CreateCommand(
+            "INSERT INTO conversations (conversation_id, tenant_id, contact_id, channel, state, owner_kind, owner_id, metadata, created_at) " +
+            "VALUES (@Id, @TenantId, @ContactId, @Channel, @State, @OwnerKind, @OwnerId, '{}'::jsonb, now())");
+        insert.Parameters.Add(new NpgsqlParameter("Id", NpgsqlDbType.Text) { Value = id });
+        insert.Parameters.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = Tenant.Value });
+        insert.Parameters.Add(new NpgsqlParameter("ContactId", NpgsqlDbType.Text) { Value = WorkContact });
+        insert.Parameters.Add(new NpgsqlParameter("Channel", NpgsqlDbType.Integer) { Value = (int)ChannelType.Voice });
+        insert.Parameters.Add(new NpgsqlParameter("State", NpgsqlDbType.Integer) { Value = (int)state });
+        insert.Parameters.Add(new NpgsqlParameter("OwnerKind", NpgsqlDbType.Integer) { Value = (int)ConversationOwnerKind.Agent });
+        insert.Parameters.Add(new NpgsqlParameter("OwnerId", NpgsqlDbType.Text) { Value = Agent.Value });
+        if (await insert.ExecuteNonQueryAsync().ConfigureAwait(false) != 1)
+            throw new InvalidOperationException($"The agent work row {id} was not inserted.");
     }
 
     [GlobalCleanup]
@@ -196,6 +248,15 @@ public class ConversationClaimCostBench
 
     [Benchmark]
     public Task Save() => _conversationStore.SaveAsync(_seeded, CancellationToken.None);
+
+    [Benchmark]
+    public Task<int> CountActiveWork() => _conversationStore.CountActiveWorkAsync(Tenant, Agent, CancellationToken.None);
+
+    [Benchmark]
+    public Task<EntityId?> RescueCancelLookup() =>
+        _findOutsideChain is null
+            ? Task.FromResult<EntityId?>(null)
+            : _findOutsideChain(Tenant, _contactId, _conversationId, CancellationToken.None);
 
     private InboundMessage NextInbound() =>
         new(From, Text, "wamid.in." + Interlocked.Increment(ref _sequence).ToString(System.Globalization.CultureInfo.InvariantCulture),

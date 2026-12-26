@@ -351,6 +351,9 @@ public sealed class CollectReasonNodeHandlerTests
         public Task<int> CountOpenByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) =>
             Task.FromResult(0);
 
+        public Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct) =>
+            Task.FromResult<EntityId?>(null);
+
         public Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct) =>
             Task.FromResult<Conversation?>(null);
 
@@ -390,6 +393,14 @@ public sealed class CollectReasonNodeHandlerTests
         public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) =>
             Task.FromResult(false);
 
+        public Task<bool> TryRemoveRescueRowAsync(
+            TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked,
+            CancellationToken ct) =>
+            Task.FromResult(false);
+
+        public Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct) =>
+            Task.FromResult(false);
+
         public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) =>
             Task.FromResult(0);
 
@@ -401,6 +412,14 @@ public sealed class CollectReasonNodeHandlerTests
             Task.FromResult<IReadOnlyList<Conversation>>([]);
 
         public Task<bool> TryConditionalCloseWrapUpAsync(
+            TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) =>
+            Task.FromResult(false);
+
+        public Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(
+            TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<Conversation>>([]);
+
+        public Task<bool> TryTimeoutCloseWrapUpAsync(
             TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) =>
             Task.FromResult(false);
 
@@ -420,6 +439,9 @@ public sealed class CollectReasonNodeHandlerTests
 
         public Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<Conversation>>([]);
+
+        public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct) =>
+            Task.FromResult(false);
 
         public Task<IReadOnlyList<Conversation>> ListInactiveAsync(
             TenantId tenantId, IReadOnlyCollection<ConversationState> states, DateTimeOffset cutoff, int limit, CancellationToken ct) =>

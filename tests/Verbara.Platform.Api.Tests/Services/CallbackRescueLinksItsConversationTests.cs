@@ -66,7 +66,7 @@ public sealed class CallbackRescueLinksItsConversationTests
     }
 
     [Fact]
-    public async Task OriginateCallbackAsync_ShouldTrackTheCallOnTheRescueConversationOnly_WhenTheCallReachesTheBridgeBeforeTheOriginateReturns()
+    public async Task SendRescueDialAsync_ShouldTrackTheCallOnTheRescueConversationOnly_WhenTheCallReachesTheBridgeBeforeTheOriginateReturns()
     {
         await _store.SaveAsync(new Conversation
         {
@@ -96,13 +96,15 @@ public sealed class CallbackRescueLinksItsConversationTests
             await bridge.HandleEventAsync(new CallQueuedEvent("s-rescue", "primary", _clock.UtcNow, "t1-Support", 1));
         });
         var originator = new CallbackOriginator(
-            _store, _queues, _tenants, _contacts, executor, Resolver(null, Trunks(), "pstn-default"), _clock,
-            NullLogger<CallbackOriginator>.Instance);
+            _store, _queues, _tenants, _contacts, executor, Resolver(null, Trunks(), "pstn-default"),
+            new RecordingRescueDialRegistry(), _clock, NullLogger<CallbackOriginator>.Instance);
 
-        var accepted = await originator.OriginateCallbackAsync(
-            TenantId, "+15551234567", _queueId, _rescuedFrom, 1, CancellationToken.None);
+        var resolution = await originator.ResolveRescueDialAsync(
+            TenantId, _rescuedFrom, "+15551234567", _queueId, CancellationToken.None);
+        var sent = await originator.SendRescueDialAsync(
+            resolution.Plan!, EntityId.New(), 1, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMinutes(1), CancellationToken.None);
 
-        accepted.Should().BeTrue();
+        sent.State.Should().Be(RescueDialSendState.Accepted);
         outboundId.Should().NotBeNull();
         var all = await _store.ListAsync(TenantId, new ConversationQuery { Page = 1, PageSize = 50 }, CancellationToken.None);
         all.Items.Where(c => c.ConversationId != _rescuedFrom).Should().ContainSingle(

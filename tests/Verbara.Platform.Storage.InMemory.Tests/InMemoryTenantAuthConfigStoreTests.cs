@@ -95,18 +95,63 @@ public sealed class InMemoryTenantAuthConfigStoreTests
         config!.VoiceCallbackGraceSeconds.Should().Be(25);
     }
 
+    // rescue-callback-follows-the-dial-outcome task 1.3 (design D5): the voice-rescue grace and retries are set by SQL
+    // only. GetAsync reads them, the whole-row SaveAsync never writes them, and a test seeds them the way an operator's
+    // SQL UPDATE does.
+
     [Fact]
-    public async Task SaveThenGet_ShouldRoundTripVoiceCallbackGraceSeconds_WhenCustomValue()
+    public async Task SaveAsync_ShouldNotChangeTheSeededGrace_WhenTheSavedEntityCarriesAnother()
     {
         var store = new InMemoryTenantAuthConfigStore();
+        store.SeedVoiceCallbackGraceSeconds("tenant-1", 0);
+
         await store.SaveAsync(
-            new TenantAuthConfig { TenantId = "tenant-1", VoiceCallbackGraceSeconds = 40 },
+            new TenantAuthConfig { TenantId = "tenant-1", VoiceCallbackGraceSeconds = 40, LockoutThreshold = 7 },
             CancellationToken.None);
 
         var config = await store.GetAsync("tenant-1", CancellationToken.None);
+        config!.VoiceCallbackGraceSeconds.Should().Be(0, "the whole-row save never writes the grace (D5)");
+        config.LockoutThreshold.Should().Be(7);
+    }
 
-        config.Should().NotBeNull();
-        config!.VoiceCallbackGraceSeconds.Should().Be(40);
+    [Fact]
+    public async Task GetAsync_ShouldReturnDefault2_WhenVoiceCallbackMaxRetriesNotSet()
+    {
+        var store = new InMemoryTenantAuthConfigStore();
+        await store.SaveAsync(new TenantAuthConfig { TenantId = "tenant-1" }, CancellationToken.None);
+
+        (await store.GetAsync("tenant-1", CancellationToken.None))!.VoiceCallbackMaxRetries.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task SaveAsync_ShouldWriteTheDefaults_WhenANewRowCarriesOtherRescueValues()
+    {
+        var store = new InMemoryTenantAuthConfigStore();
+
+        await store.SaveAsync(
+            new TenantAuthConfig { TenantId = "tenant-1", VoiceCallbackMaxRetries = 0, VoiceCallbackGraceSeconds = 40 },
+            CancellationToken.None);
+
+        var config = await store.GetAsync("tenant-1", CancellationToken.None);
+        config!.VoiceCallbackMaxRetries.Should().Be(2, "a new row gets the column default (D5)");
+        config.VoiceCallbackGraceSeconds.Should().Be(25, "a new row gets the column default (D5)");
+    }
+
+    [Fact]
+    public async Task SaveAsync_ShouldKeepTheSeededRetries_WhenTheSavedEntityCarriesOthers()
+    {
+        var store = new InMemoryTenantAuthConfigStore();
+        await store.SaveAsync(new TenantAuthConfig { TenantId = "tenant-1" }, CancellationToken.None);
+        store.SeedVoiceCallbackMaxRetries("tenant-1", 0);
+        (await store.GetAsync("tenant-1", CancellationToken.None))!.VoiceCallbackMaxRetries.Should().Be(0);
+
+        await store.SaveAsync(
+            new TenantAuthConfig { TenantId = "tenant-1", VoiceCallbackMaxRetries = 2, LockoutThreshold = 7 },
+            CancellationToken.None);
+
+        var config = await store.GetAsync("tenant-1", CancellationToken.None);
+        config!.VoiceCallbackMaxRetries.Should().Be(0, "the whole-row save never writes the retries (D5)");
+        config.LockoutThreshold.Should().Be(7);
     }
 
     [Fact]

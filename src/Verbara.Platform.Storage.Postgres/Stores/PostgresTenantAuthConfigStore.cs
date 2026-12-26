@@ -77,7 +77,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             "oidc_client_id, oidc_client_secret, oidc_auto_create_users, oidc_default_role, " +
             "impersonation_max_concurrent_sessions, impersonation_auto_timeout_minutes, " +
             "agent_liveness_timeout_seconds, pending_pause_timeout_minutes, work_failover_grace_seconds, " +
-            "voice_callback_grace_seconds, " +
+            "voice_callback_grace_seconds, voice_callback_max_retries, " +
             "max_voice_default, max_chat_default, max_email_default, max_sms_default, max_total_default, " +
             "ip_allowlist_enabled, updated_at, inactivity_close_after_hours " +
             "FROM tenant_auth_config WHERE tenant_id = @TenantId",
@@ -91,6 +91,10 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
     /// <c>inactivity_close_after_hours</c>. A new row gets null (no override) and an existing row keeps the value an
     /// operator set by SQL, whatever <see cref="TenantAuthConfig.InactivityCloseAfterHours"/> the (possibly cached,
     /// pre-UPDATE) entity carries.
+    /// rescue-callback-follows-the-dial-outcome (design D5): the same rule holds for the two voice-rescue columns,
+    /// <c>voice_callback_grace_seconds</c> and <c>voice_callback_max_retries</c>, both set by SQL only. A new row gets
+    /// the column defaults (25 and 2) and an existing row keeps the SQL-set values, so an unrelated settings save
+    /// within the 60 s cache life cannot write a stale grace or retry count back.
     /// </remarks>
     public async Task SaveAsync(TenantAuthConfig config, CancellationToken ct)
     {
@@ -101,7 +105,6 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             "oidc_authority, oidc_client_id, oidc_client_secret, oidc_auto_create_users, oidc_default_role, " +
             "impersonation_max_concurrent_sessions, impersonation_auto_timeout_minutes, " +
             "agent_liveness_timeout_seconds, pending_pause_timeout_minutes, work_failover_grace_seconds, " +
-            "voice_callback_grace_seconds, " +
             "max_voice_default, max_chat_default, max_email_default, max_sms_default, max_total_default, " +
             "ip_allowlist_enabled, updated_at) " +
             "VALUES (@TenantId, @MfaPolicy, @MfaRequiredRoles, @PasswordMinLength, @PasswordRequireUppercase, " +
@@ -110,7 +113,6 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             "@OidcClientId, @OidcClientSecret, @OidcAutoCreateUsers, @OidcDefaultRole, " +
             "@ImpersonationMaxConcurrentSessions, @ImpersonationAutoTimeoutMinutes, " +
             "@AgentLivenessTimeoutSeconds, @PendingPauseTimeoutMinutes, @WorkFailoverGraceSeconds, " +
-            "@VoiceCallbackGraceSeconds, " +
             "@MaxVoiceDefault, @MaxChatDefault, @MaxEmailDefault, @MaxSmsDefault, @MaxTotalDefault, " +
             "@IpAllowlistEnabled, @UpdatedAt) " +
             "ON CONFLICT (tenant_id) DO UPDATE SET " +
@@ -127,7 +129,6 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             "  agent_liveness_timeout_seconds = EXCLUDED.agent_liveness_timeout_seconds, " +
             "  pending_pause_timeout_minutes = EXCLUDED.pending_pause_timeout_minutes, " +
             "  work_failover_grace_seconds = EXCLUDED.work_failover_grace_seconds, " +
-            "  voice_callback_grace_seconds = EXCLUDED.voice_callback_grace_seconds, " +
             "  max_voice_default = EXCLUDED.max_voice_default, max_chat_default = EXCLUDED.max_chat_default, " +
             "  max_email_default = EXCLUDED.max_email_default, max_sms_default = EXCLUDED.max_sms_default, " +
             "  max_total_default = EXCLUDED.max_total_default, " +
@@ -158,7 +159,6 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
                 p.Add(new NpgsqlParameter("AgentLivenessTimeoutSeconds", config.AgentLivenessTimeoutSeconds));
                 p.Add(new NpgsqlParameter("PendingPauseTimeoutMinutes", config.PendingPauseTimeoutMinutes));
                 p.Add(new NpgsqlParameter("WorkFailoverGraceSeconds", config.WorkFailoverGraceSeconds));
-                p.Add(new NpgsqlParameter("VoiceCallbackGraceSeconds", config.VoiceCallbackGraceSeconds));
                 p.Add(new NpgsqlParameter("MaxVoiceDefault", config.MaxVoiceDefault));
                 p.Add(new NpgsqlParameter("MaxChatDefault", config.MaxChatDefault));
                 p.Add(new NpgsqlParameter("MaxEmailDefault", config.MaxEmailDefault));
@@ -195,6 +195,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
         public int pending_pause_timeout_minutes { get; init; } = 30;
         public int work_failover_grace_seconds { get; init; } = 30;
         public int voice_callback_grace_seconds { get; init; } = 25;
+        public short voice_callback_max_retries { get; init; } = 2;
         public int max_voice_default { get; init; } = 1;
         public int max_chat_default { get; init; } = 3;
         public int max_email_default { get; init; } = 5;
@@ -234,6 +235,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
                 pending_pause_timeout_minutes = r.GetInt32("pending_pause_timeout_minutes"),
                 work_failover_grace_seconds = r.GetInt32("work_failover_grace_seconds"),
                 voice_callback_grace_seconds = r.GetInt32("voice_callback_grace_seconds"),
+                voice_callback_max_retries = r.GetInt16("voice_callback_max_retries"),
                 max_voice_default = r.GetInt32("max_voice_default"),
                 max_chat_default = r.GetInt32("max_chat_default"),
                 max_email_default = r.GetInt32("max_email_default"),
@@ -274,6 +276,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             PendingPauseTimeoutMinutes = pending_pause_timeout_minutes,
             WorkFailoverGraceSeconds = work_failover_grace_seconds,
             VoiceCallbackGraceSeconds = voice_callback_grace_seconds,
+            VoiceCallbackMaxRetries = voice_callback_max_retries,
             MaxVoiceDefault = max_voice_default,
             MaxChatDefault = max_chat_default,
             MaxEmailDefault = max_email_default,

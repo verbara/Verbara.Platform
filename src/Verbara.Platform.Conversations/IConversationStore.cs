@@ -30,6 +30,22 @@ public interface IConversationStore
     Task<int> CountOpenByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct);
 
     /// <summary>
+    /// The newest conversation of contact <paramref name="contactId"/> in <paramref name="tenantId"/>, on <b>any</b> channel,
+    /// that is being worked or waited on — any state but the terminal ones
+    /// (<see cref="ConversationStateMachine.TerminalStates"/>) and <see cref="ConversationState.Resolved"/> — other than
+    /// the original <paramref name="originalId"/> and the rescue rows of its chain (the rows whose
+    /// <see cref="CallbackRescueRow.RescuedFromKey"/> is <paramref name="originalId"/>), ordered by creation; <c>null</c>
+    /// when there is none (rescue-callback-follows-the-dial-outcome, design D7: the customer is already back).
+    /// </summary>
+    /// <remarks>
+    /// <c>Resolved</c> is left out on purpose, unlike <see cref="CountOpenByContactAsync"/>: nothing closes a Resolved
+    /// conversation on its own (see <see cref="DeleteClosedBeforeAsync"/>), and every earlier rescue that reached the
+    /// customer left its original Resolved, so counting it would cancel every later rescue of the same customer. Served by
+    /// <c>idx_conversations_contact (tenant_id, contact_id, state)</c>.
+    /// </remarks>
+    Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct);
+
+    /// <summary>
     /// Returns the voice conversation correlated to an Asterisk call <paramref name="voiceLinkedId"/>,
     /// or <see langword="null"/> if none exists. The per-call idempotency lookup the voice bridge
     /// uses to avoid creating a duplicate Conversation for the same physical call.
@@ -102,6 +118,38 @@ public interface IConversationStore
     Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct);
 
     /// <summary>
+    /// Removes the rescue conversation <paramref name="rescueId"/> (rescue-callback-follows-the-dial-outcome, design D11's
+    /// removal rule) <b>only if</b> the stored row is the tenant's, carries
+    /// <c>direction = callback-rescue</c> (<see cref="CallbackRescueRow"/>), is in one of
+    /// <paramref name="allowedStates"/>, holds no message and, with <paramref name="requireUnlinked"/>, has no voice
+    /// linked id; returns whether it was removed. A missing row returns <see langword="false"/>.
+    /// </summary>
+    /// <remarks>
+    /// One statement on the stored row, so a row an agent took is never removed whoever calls:
+    /// <paramref name="allowedStates"/> may only name <c>Queued</c> and <c>Abandoned</c>
+    /// (<see cref="CallbackRescueRow.RemovableStates"/>; anything else, or none, throws). The voice bridge saves a row it
+    /// loaded whole, so a removal between its load and its save is undone by the upsert (re-created <c>Abandoned</c> by
+    /// the call-end save, or <c>Queued</c> and linked by the link save until its call-end save); the processor that
+    /// removed the row repeats this call once after <c>VoiceRescue:RowSettle</c> to remove what such a save re-created.
+    /// </remarks>
+    Task<bool> TryRemoveRescueRowAsync(
+        TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked,
+        CancellationToken ct);
+
+    /// <summary>
+    /// Links the rescue conversation <paramref name="rescueId"/> to the answered call <paramref name="voiceLinkedId"/>
+    /// (rescue-callback-follows-the-dial-outcome, design D4) <b>only if</b> the stored row is the tenant's, carries
+    /// <c>direction = callback-rescue</c> (<see cref="CallbackRescueRow"/>), holds no voice linked id yet, and no other
+    /// conversation of the tenant holds <paramref name="voiceLinkedId"/>; returns whether it linked. Idempotent: an existing
+    /// link is never replaced, and a missing row returns <see langword="false"/>.
+    /// </summary>
+    /// <remarks>
+    /// One statement on the stored row that writes only the link (never a stale copy of the rest of the row), so it can
+    /// run beside the voice bridge's own whole-row link save: whichever lands first, the row ends linked to the call.
+    /// </remarks>
+    Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct);
+
+    /// <summary>
     /// Retention purge: deletes the tenant's conversations in a terminal state (Closed, Abandoned, Merged, Spam —
     /// <see cref="ConversationStateMachine.IsTerminal"/>) whose <see cref="Conversation.ClosedAt"/> is before
     /// <paramref name="cutoff"/>, plus the <see cref="ConversationState.Resolved"/> ones, which count as terminal for the
@@ -138,6 +186,29 @@ public interface IConversationStore
         TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct);
 
     /// <summary>
+    /// The wrap-up timeout's list (rescue-callback-follows-the-dial-outcome, design D10): the tenant's conversations in
+    /// <see cref="ConversationState.WrapUp"/> idle since before <paramref name="idleBefore"/> (their
+    /// <see cref="Conversation.UpdatedAt"/>, else <see cref="Conversation.CreatedAt"/>), <b>excluding</b> an original
+    /// under rescue evaluation or ownership (metadata <c>pendingCallbackEval == "true"</c> or <c>callbackStuck ==
+    /// "true"</c>), ordered as <see cref="ListByStateAsync"/>, at most <paramref name="limit"/>. Both filters are in the
+    /// query, so rescue-owned rows never take a place in the limit and cannot starve the tenant's other closes.
+    /// </summary>
+    Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(
+        TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct);
+
+    /// <summary>
+    /// The wrap-up timeout's conditional close (rescue-callback-follows-the-dial-outcome, design D10): what
+    /// <see cref="TryConditionalCloseWrapUpAsync"/> does, <b>only if</b> the row is also not under rescue evaluation or
+    /// ownership (metadata <c>pendingCallbackEval</c> and <c>callbackStuck</c> both not <c>"true"</c>). For the timeout
+    /// worker only: a human close keeps calling <see cref="TryConditionalCloseWrapUpAsync"/>, which closes a
+    /// rescue-owned original too. Typification writes none of these keys, so a typified original under rescue is not
+    /// closed here either (spec audit round 3, F3): the rescue or a human close ends it.
+    /// </summary>
+    /// <returns><see langword="true"/> when this caller closed the row.</returns>
+    Task<bool> TryTimeoutCloseWrapUpAsync(
+        TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct);
+
+    /// <summary>
     /// State-and-owner compare-and-set that moves an agent-held conversation into
     /// <see cref="ConversationState.WrapUp"/> (close-chat-without-typification-licence D3): transitions
     /// <paramref name="conversationId"/> <b>only if</b> its state is one of
@@ -168,7 +239,10 @@ public interface IConversationStore
     /// W4 — count of conversations the agent actively OWNS in engaged states
     /// (ConversationStateMachine.ActiveWorkStates). Excludes parked/pre-accept/terminal.
     /// Covers voice + digital. Used by the deferred-pause drain to decide when a
-    /// pending pause may apply.
+    /// pending pause may apply. A <see cref="ConversationState.WrapUp"/> original <b>taken by the voice rescue</b>
+    /// (metadata <c>callbackRescueTaken == "true"</c> or <c>callbackStuck == "true"</c>) is not counted
+    /// (rescue-callback-follows-the-dial-outcome, design D10); one only under evaluation (<c>pendingCallbackEval</c>,
+    /// every answered call for the grace) still is.
     /// </summary>
     Task<int> CountActiveWorkAsync(TenantId tenantId, EntityId agentId, CancellationToken ct);
 
@@ -194,6 +268,24 @@ public interface IConversationStore
     /// stuck-work view so a human can re-arm the rescue or close the call.
     /// </summary>
     Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct);
+
+    /// <summary>
+    /// One conditional rescue step on the original <paramref name="conversationId"/> (rescue-callback-follows-the-dial-outcome,
+    /// design D11): applies <paramref name="change"/> <b>only if</b> the row is the tenant's, still in
+    /// <see cref="ConversationState.WrapUp"/> and every predicate of <paramref name="expected"/> holds on the stored row,
+    /// and returns whether this caller won. Only the winner may audit, publish, schedule or escalate.
+    /// </summary>
+    /// <remarks>
+    /// One statement: the check and the write cannot be split by another writer, and the predicates read the stored
+    /// row, never the caller's loaded copy, so two processors that loaded the row separately (the observer and the
+    /// deadline sweep, two leaders across a lease hand-off) cannot both win one step. The write patches only the keys
+    /// the change names; every other metadata key is kept as stored, so a key another writer added after the caller's
+    /// load survives. The state, <c>updated_at</c> and <c>closed_at</c> change only on a terminal step
+    /// (<see cref="RescueStepChange.NewState"/>). An absent <c>callbackAttempts</c> reads as 0; an absent action id or
+    /// dial state reads as empty.
+    /// </remarks>
+    Task<bool> TryApplyRescueStepAsync(
+        TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct);
 
     // ── conversations-close-after-inactivity (design D3, D4, D7, D8, D9, D12) ─────────────────────────────
 

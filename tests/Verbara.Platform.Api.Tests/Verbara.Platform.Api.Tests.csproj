@@ -82,6 +82,10 @@
     <!-- csat-reaches-the-customer: the queue CSAT settings wire shape (QueueDto.csat, QueueCsatConfigDto), copied
          verbatim from the change's cross-repo contract fixtures. -->
     <None Include="Csat/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- rescue-callback-follows-the-dial-outcome: AMI frames captured by verbara-lab platform/voice-second-connection
+         (runs 2026-12-20-99490829 and 2026-12-21-74005fda; each header names the file, its sha256, the lines and the
+         image digests), replayed through the rescue path by the red-first tests of task 1.5. -->
+    <None Include="Voice/RescueDialOutcome/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

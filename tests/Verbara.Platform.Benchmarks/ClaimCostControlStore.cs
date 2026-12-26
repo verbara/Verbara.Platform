@@ -51,6 +51,8 @@ internal sealed class DoubleClaimConversationStore(IConversationStore inner) : I
     public Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct) => inner.FindOpenBySessionAddressAsync(tenantId, contactId, sessionAddress, ct);
     public Task<int> CountOpenByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) =>
         inner.CountOpenByContactAsync(tenantId, contactId, channel, ct);
+    public Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct) =>
+        inner.FindOpenOutsideRescueChainAsync(tenantId, contactId, originalId, ct);
     public Task<DateTimeOffset?> FindLastInboundAtAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) =>
         inner.FindLastInboundAtAsync(tenantId, contactId, channel, ct);
     public Task<Conversation?> FindByVoiceLinkedIdAsync(TenantId tenantId, string voiceLinkedId, CancellationToken ct) =>
@@ -74,6 +76,10 @@ internal sealed class DoubleClaimConversationStore(IConversationStore inner) : I
         inner.DeleteByContactAsync(tenantId, contactId, ct);
     public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) =>
         inner.DeleteIfNoMessagesAsync(tenantId, conversationId, ct);
+    public Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct) => inner.TryLinkRescueRowAsync(tenantId, rescueId, voiceLinkedId, ct);
+    public Task<bool> TryRemoveRescueRowAsync(
+        TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct) =>
+        inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
     public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) =>
         inner.DeleteClosedBeforeAsync(tenantId, cutoff, ct);
     public Task<IReadOnlyList<Conversation>> ListQueuedAsync(TenantId tenantId, int limit, CancellationToken ct) =>
@@ -82,6 +88,10 @@ internal sealed class DoubleClaimConversationStore(IConversationStore inner) : I
         inner.ListByStateAsync(tenantId, state, limit, ct);
     public Task<bool> TryConditionalCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) =>
         inner.TryConditionalCloseWrapUpAsync(tenantId, conversationId, now, ct);
+    public Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct) =>
+        inner.ListExpiredWrapUpAsync(tenantId, idleBefore, limit, ct);
+    public Task<bool> TryTimeoutCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) =>
+        inner.TryTimeoutCloseWrapUpAsync(tenantId, conversationId, now, ct);
     public Task<bool> TryCommitWrapUpAsync(
         TenantId tenantId, EntityId conversationId, EntityId ownerAgentId, DateTimeOffset now, CancellationToken ct) =>
         inner.TryCommitWrapUpAsync(tenantId, conversationId, ownerAgentId, now, ct);
@@ -93,6 +103,8 @@ internal sealed class DoubleClaimConversationStore(IConversationStore inner) : I
         inner.ListPendingCallbackEvalAsync(ct);
     public Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct) =>
         inner.ListCallbackStuckAsync(tenantId, ct);
+    public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct) =>
+        inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
     public Task<IReadOnlyList<Conversation>> ListInactiveAsync(
         TenantId tenantId, IReadOnlyCollection<ConversationState> states, DateTimeOffset cutoff, int limit, CancellationToken ct) =>
         inner.ListInactiveAsync(tenantId, states, cutoff, limit, ct);

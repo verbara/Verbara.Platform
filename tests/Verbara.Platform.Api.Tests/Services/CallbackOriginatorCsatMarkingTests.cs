@@ -53,12 +53,14 @@ public sealed class CallbackOriginatorCsatMarkingTests
         var originator = new CallbackOriginator(
             _store, _queues, _tenants, _contacts, executor,
             Resolver(null, new FakeTrunkStore().Add(Tenant, IpTrunk(7, "pstn-default", "198.51.100.7")), "pstn-default"),
-            _clock, NullLogger<CallbackOriginator>.Instance);
+            new RecordingRescueDialRegistry(), _clock, NullLogger<CallbackOriginator>.Instance);
 
-        var accepted = await originator.OriginateCallbackAsync(
-            TenantId, "+15551234567", _queueId, EntityId.New(), 1, CancellationToken.None);
+        var resolution = await originator.ResolveRescueDialAsync(
+            TenantId, EntityId.New(), "+15551234567", _queueId, CancellationToken.None);
+        var sent = await originator.SendRescueDialAsync(
+            resolution.Plan!, EntityId.New(), 1, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMinutes(1), CancellationToken.None);
 
-        accepted.Should().BeTrue();
+        sent.State.Should().Be(RescueDialSendState.Accepted);
         executor.Action.Should().NotBeNull();
         executor.Action!.Context.Should().Be("stasis-queue");
         return executor.Action;
@@ -70,7 +72,7 @@ public sealed class CallbackOriginatorCsatMarkingTests
             .FirstOrDefault(v => v.StartsWith(name + "=", StringComparison.Ordinal))?[(name.Length + 1)..];
 
     [Fact]
-    public async Task OriginateCallbackAsync_ShouldMarkTheCall_WhenTheOriginQueueHasCsatEnabled()
+    public async Task SendRescueDialAsync_ShouldMarkTheCall_WhenTheOriginQueueHasCsatEnabled()
     {
         var action = await OriginateAsync(new CsatConfig(true, null, 100));
 
@@ -82,7 +84,7 @@ public sealed class CallbackOriginatorCsatMarkingTests
     [Theory]
     [InlineData(false)]
     [InlineData(null)]
-    public async Task OriginateCallbackAsync_ShouldNotMarkTheCall_WhenTheOriginQueueHasNoCsat(bool? enabled)
+    public async Task SendRescueDialAsync_ShouldNotMarkTheCall_WhenTheOriginQueueHasNoCsat(bool? enabled)
     {
         var action = await OriginateAsync(enabled is null ? null : new CsatConfig(enabled.Value, null, 100));
 

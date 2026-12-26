@@ -317,26 +317,49 @@ Si **cualquier** paso no resuelve (sin TENANT_ID, DID sin route, cola inexistent
 
 ### 5.1 Límites conocidos de la voz
 
-- **La rellamada de rescate todavía no sigue el resultado real del marcado.** Si a un agente se le cae la llamada,
-  Platform vuelve a llamar al cliente (25 s después por default, hasta 3 intentos) y lo pone al frente de su cola. Hoy
-  da la rellamada por hecha en cuanto Asterisk acepta la orden de marcar: si después el carrier la rechaza, la
-  auditoría la anota como encolada (`conversation.callback.enqueued`), la llamada original se cierra como resuelta y
-  no hay reintento ni aviso al supervisor (en el lab, cuya central de prueba rechaza a propósito todo marcado, cada
-  rellamada fallida quedó anotada como encolada; con un carrier real no se midió cuántas fallan). Un
-  cambio próximo lo corrige. Mientras tanto, para apagar la rellamada en un tenant, poné su
-  `voice_callback_grace_seconds` en `0`. No hay API ni pantalla para ese valor; se cambia en la base de Platform:
-
-  ```sql
-  INSERT INTO tenant_auth_config (tenant_id, voice_callback_grace_seconds) VALUES ('<tenant_id>', 0)
-  ON CONFLICT (tenant_id) DO UPDATE SET voice_callback_grace_seconds = 0;
-  ```
-
-  Rige en menos de un minuto (el API guarda esa configuración 60 s en caché). Para volver al default, `25`.
 - **Una llamada en curso durante un despliegue, un failover o una reconexión de Asterisk queda con ficha parcial.**
   La ficha existe, pero sus cifras cubren sólo parte de la llamada: el CDR la marca con `isPartial: true` y muestra
   la cantidad y el tiempo de espera en retención y el tiempo de conversación como desconocidos. Con más de una réplica
   del API pasa también cuando el lease de voz cambia de réplica. Para reducirlo, desplegá fuera del horario de
   llamadas.
+
+### 5.2 Rellamada de rescate
+
+Si a un agente se le cae la llamada (su tramo termina con una causa anormal, o el agente ya no está), Platform vuelve
+a llamar al cliente 25 s después (por default) y, si atiende, lo pone al frente de la cola de la que venía. La
+rellamada sigue lo que hizo el teléfono del cliente:
+
+- **Atendió** (también si atendió el buzón de voz): la llamada entra a la cola; la auditoría la anota como
+  `conversation.callback.enqueued`.
+- **Ocupado, no contestó (30 s sonando) o congestión**: se reintenta, 1 minuto y luego 5 minutos después; como máximo 3
+  llamadas en total (1 + `voice_callback_max_retries`, default 2).
+- **Cualquier otro fallo** (número rechazado, inválido o inalcanzable), una llamada sin resultado, o una llamada que no
+  se pudo hacer en 10 minutos (Asterisk caído, circuito abierto): el supervisor la recibe en su vista de rescates
+  trabados, con el motivo en `conversation.callback.escalated`. Desde ahí la vuelve a armar
+  (`POST /api/v1/supervisor/conversations/{id}/retry-callback`) o la cierra.
+- **El cliente ya volvió** por otra conversación abierta, de cualquier canal: no se llama y la original se resuelve.
+
+Mientras dura el rescate la conversación original queda en `WrapUp`: el timeout de wrap-up no la cierra, y tipificarla
+no termina el rescate; lo termina el rescate mismo o un cierre (el del agente o el del supervisor).
+
+Los dos valores del tenant se cambian solo en la base de Platform (no hay API ni pantalla) y rigen en menos de un minuto
+(el API guarda esa configuración 60 s en caché):
+
+```sql
+-- la espera antes de decidir, en segundos (0 apaga la rellamada; 25 es el default)
+INSERT INTO tenant_auth_config (tenant_id, voice_callback_grace_seconds) VALUES ('<tenant_id>', 25)
+ON CONFLICT (tenant_id) DO UPDATE SET voice_callback_grace_seconds = EXCLUDED.voice_callback_grace_seconds;
+
+-- los reintentos después de la primera llamada (0, 1 o 2; 2 es el default)
+INSERT INTO tenant_auth_config (tenant_id, voice_callback_max_retries) VALUES ('<tenant_id>', 1)
+ON CONFLICT (tenant_id) DO UPDATE SET voice_callback_max_retries = EXCLUDED.voice_callback_max_retries;
+```
+
+Un tenant de cobranza pone `voice_callback_max_retries` en `0` o `1`: bajo la Regulation F de EE. UU. una llamada que
+suena sin respuesta o llega al buzón de voz cuenta para el tope de llamadas, y un tono de ocupado no (no es consejo
+legal; revisá las reglas del mercado del tenant). Los tiempos del host (`VoiceRescue:*`) se escriben `hh:mm:ss`: un
+número solo, como `2`, se lee como 2 días y el API no arranca. Todo el detalle (la política, las opciones del host y
+la auditoría) está en [`docs/operations/voice-callback-rescue.md`](../../operations/voice-callback-rescue.md).
 
 ## 6. Darle a un agente un endpoint SIP para recibir llamadas
 
