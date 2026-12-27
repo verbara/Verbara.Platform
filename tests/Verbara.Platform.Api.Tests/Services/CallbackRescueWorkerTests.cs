@@ -838,8 +838,7 @@ public sealed class CallbackRescueWorkerTests
 
     // ─── rescue-callback-follow-ups task 1.2: what is not a return, whose count it is, and the off switch ─────────
 
-    [RedFirstFact("tasks 1.4 and 2.1 write the return rule")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task EvaluateAsync_ShouldPlaceTheCall_WhenAnOlderStuckOriginalOfTheContactExists()
     {
         using var ctx = new TestContext();

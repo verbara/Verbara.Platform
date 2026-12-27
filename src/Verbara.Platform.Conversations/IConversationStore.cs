@@ -30,21 +30,30 @@ public interface IConversationStore
     Task<int> CountOpenByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct);
 
     /// <summary>
-    /// The newest conversation of contact <paramref name="contactId"/> in <paramref name="tenantId"/>, on <b>any</b> channel,
-    /// that is being worked or waited on — any state but the terminal ones
-    /// (<see cref="ConversationStateMachine.TerminalStates"/>) and <see cref="ConversationState.Resolved"/> — other than
-    /// the original <paramref name="originalId"/> and the rescue rows of its chain (the rows whose
-    /// <see cref="CallbackRescueRow.RescuedFromKey"/> is <paramref name="originalId"/>), ordered by creation; <c>null</c>
-    /// when there is none (rescue-callback-follows-the-dial-outcome, design D7: the customer is already back).
+    /// The conversation of contact <paramref name="contactId"/> in <paramref name="tenantId"/>, on <b>any</b> channel, that
+    /// decides the rescue of <paramref name="originalId"/> before its next call, or <c>null</c> when there is none
+    /// (rescue-callback-follow-ups, design D1, D2). Only conversations created at or after
+    /// <paramref name="droppedAt"/>, the original's drop instant, count, and never the original or the rescue rows of its
+    /// chain (the rows whose <see cref="CallbackRescueRow.RescuedFromKey"/> is <paramref name="originalId"/>). "Open" below
+    /// is any state but the terminal ones (<see cref="ConversationStateMachine.TerminalStates"/>) and
+    /// <see cref="ConversationState.Resolved"/>.
+    /// <list type="bullet">
+    /// <item><see cref="RescueReturnKind.Returned"/>: open, neither of the two kinds below, and, when it is a rescue row of
+    /// another drop, taken by an agent (neither <c>Queued</c> nor <c>Offered</c>).</item>
+    /// <item><see cref="RescueReturnKind.Pending"/>: open, an ordinary wrap-up still in its grace
+    /// (<c>pendingCallbackEval</c> with <c>agentLegAbnormal = "false"</c>) that the rescue neither took nor escalated.</item>
+    /// <item><see cref="RescueReturnKind.Superseded"/>: rescue-owned, that is, taken or stuck <b>in any state</b>, or open
+    /// and still in its grace after an abnormal drop.</item>
+    /// </list>
+    /// Any <c>Returned</c> conversation wins over any <c>Pending</c> one, and that over any <c>Superseded</c> one; within a
+    /// kind the newest wins.
     /// </summary>
     /// <remarks>
     /// <c>Resolved</c> is left out on purpose, unlike <see cref="CountOpenByContactAsync"/>: nothing closes a Resolved
     /// conversation on its own (see <see cref="DeleteClosedBeforeAsync"/>), and every earlier rescue that reached the
-    /// customer left its original Resolved, so counting it would cancel every later rescue of the same customer. Served by
+    /// customer left its original Resolved, so counting it as a return would cancel every later rescue of the same customer.
+    /// The kinds are written on the rescue's own markers: no store knows a tenant's grace. Served by
     /// <c>idx_conversations_contact (tenant_id, contact_id, state)</c>.
-    /// <paramref name="droppedAt"/> is the drop instant of the original (rescue-callback-follow-ups, design D1). No store
-    /// reads it yet, and every conversation found is <see cref="RescueReturnKind.Returned"/>: task 1.4 of that change
-    /// adds the drop-instant rule and the other two kinds.
     /// </remarks>
     Task<RescueReturnLookup?> FindOpenOutsideRescueChainAsync(
         TenantId tenantId, EntityId contactId, EntityId originalId, DateTimeOffset droppedAt, CancellationToken ct);

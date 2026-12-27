@@ -12,6 +12,12 @@ public static class CallbackRescueKeys
     /// <summary><c>"true"</c> while the rescue evaluates or owns the original (stamped by the voice bridge on a drop).</summary>
     public const string PendingCallbackEval = "pendingCallbackEval";
 
+    /// <summary>
+    /// <c>"true"</c> when the agent's leg of the dropped call ended abnormally, <c>"false"</c> when it ended normally
+    /// (stamped by the voice bridge together with <see cref="PendingCallbackEval"/>).
+    /// </summary>
+    public const string AgentLegAbnormal = "agentLegAbnormal";
+
     /// <summary><c>"true"</c> once the rescue escalated the original to the supervisor.</summary>
     public const string CallbackStuck = "callbackStuck";
 
@@ -186,7 +192,8 @@ public sealed record RescueStepChange
 
 /// <summary>
 /// What <see cref="IConversationStore.FindOpenOutsideRescueChainAsync"/> found for the contact of a dropped original
-/// (rescue-callback-follow-ups, design D1, D2).
+/// (rescue-callback-follow-ups, design D1, D2). The values are in precedence order, lowest first, and the stores order by
+/// them.
 /// </summary>
 public enum RescueReturnKind
 {
