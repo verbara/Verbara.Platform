@@ -297,8 +297,15 @@ internal sealed partial class AgentOutboundDialService : IAgentOutboundDialServi
         }
     }
 
-    /// <summary>What a dial log says of the dialed number: its last four characters, or nothing when it is shorter than four.</summary>
-    private static string LastFourOf(string dialNumber) => dialNumber.Length < 4 ? string.Empty : dialNumber[^4..];
+    /// <summary>
+    /// What a dial log says of the dialed number: its last four digits when it has five digits or more, otherwise nothing,
+    /// because four digits or fewer would be the whole number. Only digits count, so a <c>+</c> or a separator does not.
+    /// </summary>
+    internal static string LastFourOf(string dialNumber)
+    {
+        var digits = string.Concat(dialNumber.Where(char.IsAsciiDigit));
+        return digits.Length < 5 ? string.Empty : digits[^4..];
+    }
 
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-DIAL] Capacity {Operation} for agent {AgentId} failed: {Reason}")]

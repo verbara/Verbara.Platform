@@ -332,21 +332,43 @@ public sealed class AgentOutboundDialServiceTests
         logs.RecordsContaining("5551234567").Should().BeEmpty("no record of the dial carries the full number");
     }
 
-    [Fact]
-    public async Task DialAsync_ShouldLogNoDigits_WhenTheNumberIsShorterThanFour()
+    [Theory]
+    [InlineData("911")]
+    [InlineData("+911")]
+    [InlineData("1234")]
+    [InlineData("+1234")]
+    public async Task DialAsync_ShouldLogNoDigits_WhenTheNumberHasFewerThanFiveDigits(string number)
     {
         using var logs = new LogRecordCapture();
         using var loggers = new LoggerFactory([logs]);
         var sut = CreateService(dnc: new FakeDncChecker { Throw = true }, logger: loggers.CreateLogger<AgentOutboundDialService>());
 
-        await sut.DialAsync(TenantId, _agentId, "911", null, CancellationToken.None);
+        var outcome = await sut.DialAsync(TenantId, _agentId, number, null, CancellationToken.None);
 
+        outcome.Accepted.Should().BeTrue();
         logs.Records.Where(r => r.StateValues.Contains("NumberLast4=")).Should()
             .HaveCount(2, "the DNC warning and the dial record both leave a short number out");
-        logs.Records.Should().NotContain(r => r.Message.Contains("dialing 911", StringComparison.Ordinal)
-            || r.Message.Contains("for 911", StringComparison.Ordinal)
-            || r.StateValues.Any(v => v.EndsWith("=911", StringComparison.Ordinal)));
+        var digits = number.TrimStart('+');
+        logs.Records.Should().NotContain(r => r.Message.EndsWith($"dialing {number}", StringComparison.Ordinal)
+            || r.Message.Contains($"for {number} ", StringComparison.Ordinal)
+            || r.StateValues.Any(v => v.EndsWith($"={number}", StringComparison.Ordinal)
+                || v.EndsWith($"={digits}", StringComparison.Ordinal)));
     }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("911", "")]
+    [InlineData("+911", "")]
+    [InlineData("1234", "")]
+    [InlineData("+1234", "")]
+    [InlineData("12-34", "")]
+    [InlineData("12345", "2345")]
+    [InlineData("+12345", "2345")]
+    [InlineData("+15551234567", "4567")]
+    [InlineData("+1 555 123-45-67", "4567")]
+    [InlineData("5551234567#", "4567")]
+    public void LastFourOf_ShouldKeepFourDigitsOnlyFromFiveUp_WhenGivenANumber(string number, string expected) =>
+        AgentOutboundDialService.LastFourOf(number).Should().Be(expected);
 
     private sealed class FakeOriginateExecutor : OriginateExecutorBase
     {
