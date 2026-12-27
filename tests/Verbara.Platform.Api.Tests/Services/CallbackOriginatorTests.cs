@@ -6,7 +6,6 @@ using Verbara.Platform.Conversations;
 using Verbara.Platform.Conversations.Services;
 using Verbara.Platform.Core;
 using Verbara.Platform.Queues;
-using Verbara.Platform.Storage.TestSupport;
 using Verbara.Sdk;
 using Verbara.Sdk.Ami.Actions;
 using Verbara.Sdk.Pro.Dialer.Execution;
@@ -560,8 +559,7 @@ public sealed class CallbackOriginatorTests
         logs.RecordsContaining("5551234567").Should().BeEmpty("no other record of the dial carries it either");
     }
 
-    [RedFirstFact("task 1.5 redacts the number")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialIsUnsent()
     {
         using var logs = new LogRecordCapture();
@@ -573,8 +571,7 @@ public sealed class CallbackOriginatorTests
         AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9158);
     }
 
-    [RedFirstFact("task 1.5 redacts the number")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialIsUncertain()
     {
         using var logs = new LogRecordCapture();
@@ -586,8 +583,7 @@ public sealed class CallbackOriginatorTests
         AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9159);
     }
 
-    [RedFirstFact("task 1.5 redacts the number")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialIsRejected()
     {
         using var logs = new LogRecordCapture();
@@ -599,8 +595,7 @@ public sealed class CallbackOriginatorTests
         AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9154);
     }
 
-    [RedFirstFact("task 1.5 redacts the number")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialThrew()
     {
         using var logs = new LogRecordCapture();
@@ -612,8 +607,7 @@ public sealed class CallbackOriginatorTests
         AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9153);
     }
 
-    [RedFirstFact("task 1.5 redacts the number")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialIsAccepted()
     {
         using var logs = new LogRecordCapture();
@@ -624,8 +618,7 @@ public sealed class CallbackOriginatorTests
         AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9155);
     }
 
-    [RedFirstFact("task 1.5 redacts the number")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task ResolveRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenNoTrunkIsConfigured()
     {
         using var logs = new LogRecordCapture();
@@ -634,6 +627,17 @@ public sealed class CallbackOriginatorTests
         await sut.ResolveRescueDialAsync(TenantId, _rescuedFrom, "+15551234567", _queueId, CancellationToken.None);
 
         AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9152);
+    }
+
+    [Fact]
+    public async Task ResolveRescueDialAsync_ShouldLogNoDigits_WhenTheNumberIsShorterThanFour()
+    {
+        using var logs = new LogRecordCapture();
+        var sut = CreateService(defaultTrunk: null, logs: logs);
+
+        await sut.ResolveRescueDialAsync(TenantId, _rescuedFrom, "911", _queueId, CancellationToken.None);
+
+        logs.Records.Should().ContainSingle(r => r.EventId.Id == 9152).Which.Message.Should().NotContain("back 911");
     }
 
     private sealed class FakeOriginateExecutor(ILicenseGuard? guard = null) : OriginateExecutorBase(guard)
