@@ -267,6 +267,27 @@ public sealed class SupervisorStuckWorkEndpointTests : IClassFixture<Authenticat
         }
     }
 
+    [Fact]
+    public async Task RetryCallback_ShouldReturnBadRequest_WhenTheConversationIsNotStuckAndTheTenantRescueIsOff()
+    {
+        var owner = await SeedAgentAsync(AgentState.Offline, "NotStuckRescueOff Owner");
+        var conv = await SeedVoiceConversationAsync(owner.AgentId, ConversationState.WrapUp);
+        SetVoiceCallbackGrace(0);
+        try
+        {
+            var response = await _client.PostAsJsonAsync(
+                $"/api/v1/supervisor/conversations/{conv.ConversationId.Value}/retry-callback",
+                new { });
+
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest, "what the conversation is comes before the tenant's setting");
+            (await response.Content.ReadAsStringAsync()).Should().Contain("Conversation is not a stuck voice rescue.");
+        }
+        finally
+        {
+            SetVoiceCallbackGrace(25);   // the column default: the host is shared by the class
+        }
+    }
+
     /// <summary>Sets the tenant's voice-rescue grace as an operator's SQL does, once the 60 s config cache has expired.</summary>
     private void SetVoiceCallbackGrace(int seconds)
     {
