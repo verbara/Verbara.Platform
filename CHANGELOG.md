@@ -138,7 +138,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Agent click-to-dial logs only the last four digits of the dialed number.** Two `[VOICE-DIAL]` messages, the record of
   an accepted dial and the warning when the do-not-call check fails, wrote the customer's full number. They now carry it
   as `NumberLast4`, and a number shorter than four digits is left out altogether. A log query or alert that reads the
-  `Number` field of these two messages must read `NumberLast4`. (#N)
+  `Number` field of these two messages must read `NumberLast4`. (#839)
 
 ### Known limitations
 
