@@ -27,4 +27,20 @@ public sealed class VoiceNumberTests
     [MemberData(nameof(Cases))]
     public void Canonical_ShouldKeepTheDigitsAndALeadingPlusAfterAsciiBlanksOnly_WhenGivenARawNumber(string raw, string expected) =>
         VoiceNumber.Canonical(raw).Should().Be(expected);
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("anonymous", "")]
+    [InlineData("911", "")]
+    [InlineData("+911", "")]
+    [InlineData("1234", "")]
+    [InlineData("+1234", "")]
+    [InlineData("12-34", "")]
+    [InlineData("12345", "2345")]
+    [InlineData("+12345", "2345")]
+    [InlineData("+15551234567", "4567")]
+    [InlineData("+1 (555) 123-45-67", "4567")]
+    [InlineData("5551234567#", "4567")]
+    public void LastFour_ShouldKeepFourDigitsOnlyFromFiveUp_WhenGivenANumber(string raw, string expected) =>
+        VoiceNumber.LastFour(raw).Should().Be(expected);
 }

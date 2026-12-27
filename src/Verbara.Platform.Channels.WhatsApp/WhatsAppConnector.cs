@@ -81,7 +81,8 @@ public sealed class WhatsAppConnector : IChannelConnector
         MetaSendRequest request;
         if (message.TemplateId is not null)
         {
-            Log.SendingTemplate(_logger, message.TemplateId, to);
+            var numberLast4 = VoiceNumber.LastFour(to);
+            Log.SendingTemplate(_logger, message.TemplateId, numberLast4);
             request = BuildTemplateRequest(to, message.TemplateId, message.TemplateLanguage);
         }
         else

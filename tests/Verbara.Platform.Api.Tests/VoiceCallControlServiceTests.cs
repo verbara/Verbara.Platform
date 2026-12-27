@@ -1,4 +1,5 @@
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Api.Tests.Logging;
 using Verbara.Platform.Api.Tests.OutboundTrunk;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
@@ -10,6 +11,7 @@ using Verbara.Sdk.Live.Server;
 using Verbara.Sdk.Pro.Cluster.Leadership;
 using Verbara.Sdk.Pro.MultiTenant;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Xunit;
@@ -48,7 +50,8 @@ public sealed class VoiceCallControlServiceTests : IDisposable
         bool isLeader = true,
         bool withServer = true,
         FakeRouteStore? routes = null,
-        string? defaultTrunk = DefaultTrunk)
+        string? defaultTrunk = DefaultTrunk,
+        ILogger<VoiceCallControlService>? logger = null)
     {
         if (withServer)
             _serverPool.AddExistingServer("primary", new VerbaraServer(_ami, NullLogger<VerbaraServer>.Instance));
@@ -59,7 +62,7 @@ public sealed class VoiceCallControlServiceTests : IDisposable
         leader.Resource.Returns(VoiceLeaderResources.AmiOwner);
         return new VoiceCallControlService(
             _conversations, _queues, _agents, _serverPool, Resolver(routes, _trunks, defaultTrunk), _tenants, leader,
-            NullLogger<VoiceCallControlService>.Instance);
+            logger ?? NullLogger<VoiceCallControlService>.Instance);
     }
 
     private static Conversation VoiceConversation(bool withChannel = true, EntityId? owner = null)
@@ -306,6 +309,58 @@ public sealed class VoiceCallControlServiceTests : IDisposable
             Arg.Is<RedirectAction>(r => r != null && r.Channel == CustomerChannel
                 && r.Context == "outbound-agent" && r.Exten == "+15559998888"), // normalized
             Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("+1 (555) 999-8888", "8888")]
+    [InlineData("+911", "")]
+    [InlineData("1234", "")]
+    public async Task BlindTransferAsync_ShouldLogOnlyTheLastFourDigits_WhenExternalTarget(string number, string logged)
+    {
+        using var logs = new LogRecordCapture();
+        using var loggers = new LoggerFactory([logs]);
+        var conv = VoiceConversation();
+        _conversations.GetByIdAsync(TenantId, conv.ConversationId, Arg.Any<CancellationToken>()).Returns(conv);
+        var sut = CreateService(logger: loggers.CreateLogger<VoiceCallControlService>());
+
+        var outcome = await sut.BlindTransferAsync(
+            TenantId, conv.ConversationId, new VoiceTransferTarget(VoiceTransferKind.External, number), CancellationToken.None);
+
+        outcome.Accepted.Should().BeTrue();
+        var record = logs.Records.Should().ContainSingle().Subject;
+        record.Message.Should().Be(
+            $"[VOICE-XFER] Conversation {conv.ConversationId.Value} blind-transferred to External {logged}");
+        record.StateValues.Should().Contain($"NumberLast4={logged}");
+        record.StateValues.Should().NotContain(v => v.EndsWith($"={number}", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("queue", "Queue")]
+    [InlineData("agent", "Agent")]
+    public async Task BlindTransferAsync_ShouldLogTheTargetId_WhenQueueOrAgentTarget(string kindName, string loggedKind)
+    {
+        using var logs = new LogRecordCapture();
+        using var loggers = new LoggerFactory([logs]);
+        var kind = kindName == "agent" ? VoiceTransferKind.Agent : VoiceTransferKind.Queue;
+        var conv = VoiceConversation();
+        _conversations.GetByIdAsync(TenantId, conv.ConversationId, Arg.Any<CancellationToken>()).Returns(conv);
+        var targetId = EntityId.New();
+        _queues.GetByIdAsync(TenantId, targetId, Arg.Any<CancellationToken>()).Returns(new Queue
+        {
+            QueueId = targetId, TenantId = TenantId, Name = "Sales", CreatedAt = DateTimeOffset.UtcNow,
+        });
+        _agents.GetByIdAsync(TenantId, targetId, Arg.Any<CancellationToken>()).Returns(new Agent
+        {
+            AgentId = targetId, TenantId = TenantId, UserId = EntityId.New(),
+            DisplayName = "B", State = AgentState.Available, CreatedAt = DateTimeOffset.UtcNow,
+        });
+        var sut = CreateService(logger: loggers.CreateLogger<VoiceCallControlService>());
+
+        await sut.BlindTransferAsync(
+            TenantId, conv.ConversationId, new VoiceTransferTarget(kind, targetId.Value), CancellationToken.None);
+
+        logs.Records.Should().ContainSingle().Which.Message.Should().Be(
+            $"[VOICE-XFER] Conversation {conv.ConversationId.Value} blind-transferred to {loggedKind} {targetId.Value}");
     }
 
     [Fact]

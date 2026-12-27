@@ -18,4 +18,15 @@ public static class VoiceNumber
         var digits = new string([.. raw.Where(char.IsAsciiDigit)]);
         return plus && digits.Length > 0 ? "+" + digits : digits;
     }
+
+    /// <summary>
+    /// What a log line says of a number: its last four digits when it has five digits or more, otherwise nothing, because
+    /// four digits or fewer would be the whole number. Only ASCII digits count, so a <c>+</c> or a separator does not.
+    /// </summary>
+    public static string LastFour(string raw)
+    {
+        ArgumentNullException.ThrowIfNull(raw);
+        var digits = string.Concat(raw.Where(char.IsAsciiDigit));
+        return digits.Length < 5 ? string.Empty : digits[^4..];
+    }
 }

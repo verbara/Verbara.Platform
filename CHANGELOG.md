@@ -125,6 +125,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cannot bind, also exits 1, written in full. An invalid `WhatsApp:BaseUrl` is now an Api start refusal too: one
   line instead of the exception with its stack, still exit 1. The post-release smoke now runs the released Api image
   with an invalid `WhatsApp:BaseUrl` and fails unless it exits 1 with a log naming the key. (#797)
+- **Three log messages no longer carry a full phone number.** The `[VOICE-XFER]` record of a blind transfer to an
+  external number and the Debug message of a WhatsApp template send now carry the number's last four digits as
+  `NumberLast4`, and only when it has five digits or more: with four digits or fewer the field is empty. A transfer to a
+  queue or an agent still logs its id in `Target`. The `License gate` message now names the route pattern in `Route`, such
+  as `/admin/dnc-lists/{id:long}/check/{phone}`, instead of the request path in `Path`. A log query or alert that reads
+  `To`, `Path` or, for an external transfer, `Target` in these messages must read the new field.
 - **The mail service with the reply mailbox on refuses to start without Postgres; Realtime refuses a blank cluster
   connection string.** With `Imap:Enabled` true and no `ConnectionStrings:Postgres` (or an empty or whitespace-only
   one), the mail service used to fail building the store the reply poller keeps each mailbox's read position in, and
