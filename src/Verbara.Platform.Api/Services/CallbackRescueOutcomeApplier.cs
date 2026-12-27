@@ -283,8 +283,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         if (!won)
             return false;
 
-        _eventBus.Publish(new ConversationStateChangedEvent(
-            tenant.Value, originalId.Value, nameof(ConversationState.WrapUp), target.ToString()));
+        PublishDecided(tenant, originalId, target);
         await WriteAuditAsync(tenant, originalId, "conversation.callback.cancelled", "info", new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["former_agent"] = FormerAgent(original),
@@ -347,17 +346,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         if (!won)
             return false;
 
-        try
-        {
-            _eventBus.Publish(new ConversationStateChangedEvent(
-                tenant.Value, originalId.Value, nameof(ConversationState.WrapUp), target.ToString()));
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            // The attempt is decided: a subscriber's failure must neither lose its audit nor look like an unapplied outcome.
-            LogPublishFailed(originalId.Value, ex);
-        }
-
+        PublishDecided(tenant, originalId, target);
         await WriteAuditAsync(tenant, originalId, "conversation.callback.enqueued", "info", new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["former_agent"] = FormerAgent(original),
@@ -365,6 +354,23 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         }, ct).ConfigureAwait(false);
         LogEnqueued(originalId.Value, tenant.Value, attempt);
         return true;
+    }
+
+    /// <summary>
+    /// Publishes the state change of an original a won transition ended. The step is decided: a subscriber's failure must
+    /// neither lose its audit nor look like an outcome that was not applied, so it is logged and never thrown.
+    /// </summary>
+    private void PublishDecided(TenantId tenant, EntityId originalId, ConversationState target)
+    {
+        try
+        {
+            _eventBus.Publish(new ConversationStateChangedEvent(
+                tenant.Value, originalId.Value, nameof(ConversationState.WrapUp), target.ToString()));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogPublishFailed(originalId.Value, ex);
+        }
     }
 
     private async Task<bool> ApplyFailureAsync(
@@ -623,7 +629,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     private partial void LogCallHeldElsewhere(string conversationId, string holderConversationId);
 
     [LoggerMessage(EventId = 9200, Level = LogLevel.Warning,
-        Message = "[VOICE-RESCUE] The state change of conversation {ConversationId} could not be published; the attempt stays decided.")]
+        Message = "[VOICE-RESCUE] The state change of conversation {ConversationId} could not be published; the rescue step stays applied.")]
     private partial void LogPublishFailed(string conversationId, Exception ex);
 
     [LoggerMessage(EventId = 9141, Level = LogLevel.Warning,

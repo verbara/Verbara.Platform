@@ -61,6 +61,32 @@ public sealed class RescueCancelStepTests
         (await rig.RescueRowsAsync()).Should().ContainSingle().Which.Metadata.Should().Contain(CallbackRescueRow.RescuedFromKey, older.Value);
     }
 
+    // Verify P3-3: a subscriber's failure must not lose the audit of a cancel that won.
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldAuditTheCancelOnce_WhenPublishingItsStateChangeThrows()
+    {
+        using var rig = new RescueReplayRig(new ProbeConversationStore(new InMemoryConversationStore(), detached: true));
+        var contact = EntityId.New();
+        var now = rig.Time.GetUtcNow();
+        var older = await rig.SeedDroppedOriginalAsync(contact, droppedAt: now - TimeSpan.FromMinutes(2));
+        var newer = await rig.SeedDroppedOriginalAsync(
+            contact, createdAt: now - TimeSpan.FromMinutes(1), mutate: static c => c.SetMetadata(CallbackRescueKeys.CallbackRescueTaken, "true"));
+        var published = 0;
+        using var subscription = rig.EventBus.Events.Subscribe(_ =>
+        {
+            published++;
+            throw new InvalidOperationException("a subscriber failed");
+        });
+
+        await rig.Worker.SweepOnceAsync(CancellationToken.None);
+
+        published.Should().Be(1);
+        (await rig.GetAsync(older))!.State.Should().Be(ConversationState.Resolved);
+        rig.AuditsOf("conversation.callback.cancelled").Should().ContainSingle("the cancel won its transition")
+            .Which.Should().Contain("other_conversation", newer.Value);
+    }
+
     [Fact]
     public async Task SweepOnceAsync_ShouldPlaceNoCallAndKeepTheOtherWrite_WhenTheDeferralLosesItsTransition()
     {
