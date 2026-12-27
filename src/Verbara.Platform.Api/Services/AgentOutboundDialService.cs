@@ -128,6 +128,7 @@ internal sealed partial class AgentOutboundDialService : IAgentOutboundDialServi
         var number = DialNumber.Normalize(toNumber);
         if (string.IsNullOrEmpty(number))
             return new VoiceDialOutcome(false, null, "invalid-number");
+        var numberLast4 = LastFourOf(number);
 
         var agent = await _agents.GetByIdAsync(tenantId, agentId, ct).ConfigureAwait(false);
         if (agent is null)
@@ -145,7 +146,7 @@ internal sealed partial class AgentOutboundDialService : IAgentOutboundDialServi
             }
             catch (Exception ex)
             {
-                LogDncFailed(number, ex.Message);
+                LogDncFailed(numberLast4, ex.Message);
             }
         }
 
@@ -239,7 +240,7 @@ internal sealed partial class AgentOutboundDialService : IAgentOutboundDialServi
             throw;
         }
 
-        LogDial(conversationId.Value, agentId.Value, number);
+        LogDial(conversationId.Value, agentId.Value, numberLast4);
         return new VoiceDialOutcome(true, conversationId.Value, null);
     }
 
@@ -296,17 +297,27 @@ internal sealed partial class AgentOutboundDialService : IAgentOutboundDialServi
         }
     }
 
+    /// <summary>
+    /// What a dial log says of the dialed number: its last four digits when it has five digits or more, otherwise nothing,
+    /// because four digits or fewer would be the whole number. Only digits count, so a <c>+</c> or a separator does not.
+    /// </summary>
+    internal static string LastFourOf(string dialNumber)
+    {
+        var digits = string.Concat(dialNumber.Where(char.IsAsciiDigit));
+        return digits.Length < 5 ? string.Empty : digits[^4..];
+    }
+
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-DIAL] Capacity {Operation} for agent {AgentId} failed: {Reason}")]
     private partial void LogCapacityFailed(string agentId, string operation, string reason);
 
     [LoggerMessage(Level = LogLevel.Information,
-        Message = "[VOICE-DIAL] Conversation {ConversationId}: agent {AgentId} dialing {Number}")]
-    private partial void LogDial(string conversationId, string agentId, string number);
+        Message = "[VOICE-DIAL] Conversation {ConversationId}: agent {AgentId} dialing {NumberLast4}")]
+    private partial void LogDial(string conversationId, string agentId, string numberLast4);
 
     [LoggerMessage(Level = LogLevel.Warning,
-        Message = "[VOICE-DIAL] DNC check for {Number} failed (failing open): {Reason}")]
-    private partial void LogDncFailed(string number, string reason);
+        Message = "[VOICE-DIAL] DNC check for {NumberLast4} failed (failing open): {Reason}")]
+    private partial void LogDncFailed(string numberLast4, string reason);
 
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "[VOICE-DIAL] Originate for pending conversation {ConversationId} threw: {Reason}")]
