@@ -946,6 +946,20 @@ public sealed class CallbackRescueWorkerTests
     }
 
     [Fact]
+    public async Task SweepOnceAsync_ShouldSettleTheAttemptAtItsDeadline_WhenItsOutcomeIsLostOnATenantSwitchedOff()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        ctx.AuthConfig.SeedVoiceCallbackGraceSeconds(Tenant, 0);
+
+        await ctx.RunAsync(TimeSpan.FromMinutes(10));
+
+        ctx.Originator.Sends.Should().ContainSingle();
+        await ctx.AssertStuckAsync(original, "no_outcome");
+    }
+
+    [Fact]
     public async Task SweepOnceAsync_ShouldResolveTheOriginal_WhenTheCallInFlightIsAnsweredAfterTheTenantIsSwitchedOff()
     {
         using var ctx = new TestContext();
