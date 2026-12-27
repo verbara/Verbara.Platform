@@ -2,6 +2,9 @@ using System.Net;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Verbara.Platform.Api.Middleware;
+using Verbara.Platform.Api.Tests.Logging;
 using Verbara.Sdk.Pro.Licensing;
 
 namespace Verbara.Platform.Api.Tests;
@@ -87,13 +90,28 @@ public sealed class LicenseGateLicenceStateHttpTests
         (await GetAsync(factory, path)).Should().Be(HttpStatusCode.PaymentRequired);
     }
 
+    [Fact]
+    public async Task Get_ShouldLogTheRouteAndNotTheNumberInThePath_WhenADncCheckIsBlocked()
+    {
+        using var logs = new LogRecordCapture();
+        using var factory = new LicenceStateFactory(LicenseValidationResult.Expired, logs);
+
+        (await GetAsync(factory, "/api/v1/admin/dnc-lists/1/check/15551234567")).Should().Be(HttpStatusCode.PaymentRequired);
+
+        logs.Records.Should().ContainSingle(r => r.Category == typeof(LicenseGateMiddleware).FullName)
+            .Which.Message.Should().StartWith("License gate: feature 'Dialer' not licensed").And
+            .EndWith("/api/v{version:apiVersion}/admin/dnc-lists/{id:long}/check/{phone}");
+        logs.Records.SelectMany(r => r.StateValues.Append(r.Message)).Should().NotContain(
+            v => v.Contains("5551234567", StringComparison.Ordinal), "no rendered line of the request carries the number in its path");
+    }
+
     /// <summary>
     /// Admin-authenticated host whose <see cref="ILicenseStatus"/> is the real tracker the
     /// real guard reads, set to <paramref name="result"/> with a key carrying every bit.
     /// The licence hosted services are removed by <c>StubVerbaraHostedServices</c>, so
     /// nothing overwrites the state after start.
     /// </summary>
-    private sealed class LicenceStateFactory(LicenseValidationResult result) : WebApplicationFactory<Program>
+    private sealed class LicenceStateFactory(LicenseValidationResult result, LogRecordCapture? logs = null) : WebApplicationFactory<Program>
     {
         private static readonly string s_hashedKey =
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
@@ -119,6 +137,8 @@ public sealed class LicenseGateLicenceStateHttpTests
                     services.AddSingleton<byte[]>([]);
 
                 AuthenticatedPlatformApiFactory.RegisterInMemoryStores(services);
+                if (logs is not null)
+                    services.AddLogging(logging => logging.AddProvider(logs));
             });
 
             var host = base.CreateHost(builder);

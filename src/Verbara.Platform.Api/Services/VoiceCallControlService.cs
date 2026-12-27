@@ -183,7 +183,16 @@ internal sealed partial class VoiceCallControlService : IVoiceCallControlService
             new RedirectAction { Channel = channel, Context = context, Exten = exten, Priority = 1 },
             ct).ConfigureAwait(false);
 
-        LogTransfer(conversationId.Value, target.Kind, target.Value);
+        if (target.Kind == VoiceTransferKind.External)
+        {
+            var numberLast4 = VoiceNumber.LastFour(target.Value);
+            LogExternalTransfer(conversationId.Value, target.Kind, numberLast4);
+        }
+        else
+        {
+            LogTransfer(conversationId.Value, target.Kind, target.Value);
+        }
+
         return new VoiceTransferOutcome(true, null);
     }
 
@@ -195,4 +204,8 @@ internal sealed partial class VoiceCallControlService : IVoiceCallControlService
         Message = "[VOICE-XFER] Conversation {ConversationId} blind-transferred to {Kind} {Target}")]
     private partial void LogTransfer(string conversationId, VoiceTransferKind kind, string target);
 
+    /// <summary>An external target is a phone number, so its log line carries the last four digits only.</summary>
+    [LoggerMessage(Level = LogLevel.Information,
+        Message = "[VOICE-XFER] Conversation {ConversationId} blind-transferred to {Kind} {NumberLast4}")]
+    private partial void LogExternalTransfer(string conversationId, VoiceTransferKind kind, string numberLast4);
 }
