@@ -55,7 +55,8 @@ internal sealed class RescueReplayRig : IDisposable
     public RescueReplayRig(
         IConversationStore? store = null, string tenant = "m1", bool dialableTrunk = true, bool withTimeoutWorker = false,
         EntityId? queueId = null, FakeTimeProvider? time = null, IAgentLivenessStore? liveness = null, IAgentStore? agents = null,
-        ICallSessionManager? callSessions = null, ILogger<CallbackRescueOutcomeApplier>? applierLogger = null)
+        ICallSessionManager? callSessions = null, ILogger<CallbackRescueOutcomeApplier>? applierLogger = null,
+        string outboundCallerId = "+5716019990000")
     {
         // Task 2.8: a test that drives the host's endpoints too passes the host's clock, and the agent stores the
         // worthiness check reads (an agent alive and online makes a clean drop unworthy).
@@ -71,7 +72,7 @@ internal sealed class RescueReplayRig : IDisposable
         _queues.ListAsync(Arg.Any<TenantId>(), Arg.Any<PagedQuery>(), Arg.Any<CancellationToken>())
             .Returns(new PagedResult<Queue>([], 0, 1, 500));
         _tenants.GetAsync(tenant, Arg.Any<CancellationToken>())
-            .Returns(new Tenant { TenantId = tenant, Name = "M1", Options = new TenantOptions { OutboundCallerId = "+5716019990000" } });
+            .Returns(new Tenant { TenantId = tenant, Name = "M1", Options = new TenantOptions { OutboundCallerId = outboundCallerId } });
         Contacts.ResolveAsync(Arg.Any<TenantId>(), Arg.Any<ChannelAddress>(), Arg.Any<CancellationToken>())
             .Returns(new Contact { ContactId = EntityId.New(), TenantId = Tenant, CreatedAt = Time.GetUtcNow() });
 
@@ -127,6 +128,9 @@ internal sealed class RescueReplayRig : IDisposable
     public IClock Clock { get; }
 
     public TenantId Tenant { get; }
+
+    /// <summary>The origin queue of every seeded drop.</summary>
+    public EntityId QueueId => _queueId;
 
     public IConversationStore Store { get; }
 
@@ -245,10 +249,12 @@ internal sealed class RescueReplayRig : IDisposable
 
     /// <summary>
     /// A voice bridge over the rig's store and pool, for the call-start link (<c>GetVar VERBARA_OUTBOUND_ID</c>, which the
-    /// replay connection answers empty).
+    /// replay connection answers empty). A test that drives a whole call through it passes the contacts and queues the
+    /// bridge reads when the call drops (rescue-callback-follow-ups task 1.2).
     /// </summary>
-    public VoiceConversationBridge CreateBridge(ICallSessionManager sessions, IConversationStore? store = null) =>
-        new(sessions, Pool, store ?? Store, Contacts, Substitute.For<IContactStore>(), Substitute.For<IAgentStore>(), _queues,
+    public VoiceConversationBridge CreateBridge(
+        ICallSessionManager sessions, IConversationStore? store = null, IContactStore? contactStore = null, IQueueStore? queues = null) =>
+        new(sessions, Pool, store ?? Store, Contacts, contactStore ?? Substitute.For<IContactStore>(), Substitute.For<IAgentStore>(), queues ?? _queues,
             Substitute.For<IAgentCapacityService>(), EventBus, Leader, Clock, NullLogger<VoiceConversationBridge>.Instance, Time);
 
     public static CallSession Session(string sessionId, string linkedId) =>
