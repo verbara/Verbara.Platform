@@ -138,7 +138,8 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         var resolution = await _trunks.ResolveAsync(tenantId, dialNumber, ct).ConfigureAwait(false);
         if (resolution.Kind == DialableTrunkResolutionKind.NoTrunk)
         {
-            LogNoTrunk(LastFourOf(dialNumber), rescuedFrom.Value);
+            var undialedLast4 = VoiceNumber.LastFour(dialNumber);
+            LogNoTrunk(undialedLast4, rescuedFrom.Value);
             return RescueDialResolution.Refused(RescueDialNotDialable.NoTrunk);
         }
 
@@ -173,7 +174,7 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         var tenantId = plan.Tenant;
         var rescuedFrom = plan.OriginalId;
         var dialNumber = plan.DialNumber;
-        var numberLast4 = LastFourOf(dialNumber);
+        var numberLast4 = VoiceNumber.LastFour(dialNumber);
 
         // The rescue id comes from the worker (design D1): it IS the conversation id the bridge links by
         // (VERBARA_OUTBOUND_ID), and "rescue-" + it is both the action id and the pre-assigned channel id. The row is
@@ -318,9 +319,6 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         var contact = await _contacts.ResolveAsync(tenantId, new ChannelAddress(ChannelType.Voice, number), ct).ConfigureAwait(false);
         return contact.ContactId;
     }
-
-    /// <summary>What a rescue log says of the dialed number (rescue-callback-follow-ups design D7): its last four characters.</summary>
-    private static string LastFourOf(string dialNumber) => dialNumber.Length < 4 ? string.Empty : dialNumber[^4..];
 
     [LoggerMessage(EventId = 9150, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] Origin queue {QueueId} not found for rescue of {RescuedFrom} — aborting callback")]

@@ -631,6 +631,20 @@ public sealed class CallbackOriginatorTests
         AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9152);
     }
 
+    [Theory]
+    [InlineData("1234")]
+    [InlineData("+911")]
+    public async Task ResolveRescueDialAsync_ShouldLogNothingOfTheNumber_WhenItHasFourDigitsOrFewer(string number)
+    {
+        using var logs = new LogRecordCapture();
+        var sut = CreateService(defaultTrunk: null, logs: logs);
+
+        await sut.ResolveRescueDialAsync(TenantId, _rescuedFrom, number, _queueId, CancellationToken.None);
+
+        logs.Records.Should().ContainSingle(r => r.EventId.Id == 9152).Which.StateValues.Should().Contain("NumberLast4=");
+        logs.RecordsContaining(number.TrimStart('+')).Should().BeEmpty("four digits are the whole number");
+    }
+
     [Fact]
     public async Task ResolveRescueDialAsync_ShouldLogNoDigits_WhenTheNumberIsShorterThanFour()
     {
