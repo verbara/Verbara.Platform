@@ -23,12 +23,12 @@ public abstract class RescueCancelLookupStoreContract
 
     private static Conversation NewConversation(
         EntityId contactId, ConversationState state, ChannelType channel = ChannelType.Voice, TenantId? tenant = null,
-        DateTimeOffset? createdAt = null, string? rescuedFrom = null, Action<Conversation>? configure = null)
+        DateTimeOffset? createdAt = null, string? rescuedFrom = null, Action<Conversation>? configure = null, string? id = null)
     {
         var at = createdAt ?? Dropped;
         var conversation = new Conversation
         {
-            ConversationId = EntityId.From($"conv-{Guid.NewGuid():N}"),
+            ConversationId = EntityId.From(id ?? $"conv-{Guid.NewGuid():N}"),
             TenantId = tenant ?? Tenant,
             ContactId = contactId,
             Channel = channel,
@@ -157,15 +157,28 @@ public abstract class RescueCancelLookupStoreContract
         (await FindAsync(store, contact, original)).Should().BeNull();
     }
 
-    [Fact]
-    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnTheNewest_WhenTheContactHasTwoOtherOpenConversations()
+    [Theory]
+    [InlineData(RescueReturnKind.Returned)]
+    [InlineData(RescueReturnKind.Pending)]
+    [InlineData(RescueReturnKind.Superseded)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnTheNewest_WhenTheContactHasTwoOtherOpenConversations(RescueReturnKind kind)
     {
+        // Both were created after the drop and mean the same, so only their age separates them; the older one has the
+        // higher id, so an order by id alone picks the wrong one.
         var store = await NewStoreAsync();
         var (contact, original) = await SeedChainAsync(store);
-        await SeedAsync(store, NewConversation(contact, ConversationState.WaitingForCustomer, ChannelType.WhatsApp, createdAt: Dropped - TimeSpan.FromDays(1)));
-        var newest = await SeedAsync(store, NewConversation(contact, ConversationState.Queued, createdAt: Dropped + TimeSpan.FromSeconds(10)));
+        var (state, configure) = kind switch
+        {
+            RescueReturnKind.Returned => (ConversationState.Active, (Action<Conversation>?)null),
+            RescueReturnKind.Pending => (ConversationState.WrapUp, OrdinaryDrop),
+            _ => (ConversationState.WrapUp, AbnormalDrop),
+        };
+        await SeedAsync(store, NewConversation(
+            contact, state, createdAt: Dropped + TimeSpan.FromSeconds(10), configure: configure, id: "conv-z-older"));
+        var newest = await SeedAsync(store, NewConversation(
+            contact, state, createdAt: Dropped + TimeSpan.FromSeconds(20), configure: configure, id: "conv-a-newer"));
 
-        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newest.ConversationId, RescueReturnKind.Returned));
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newest.ConversationId, kind));
     }
 
     // rescue-callback-follow-ups task 1.2 (design D1, D2): the drop instant and the rescue's own markers decide what
@@ -293,6 +306,54 @@ public abstract class RescueCancelLookupStoreContract
 
         (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Superseded),
             "a supervisor closed the newer drop");
+    }
+
+    [Theory]
+    [InlineData(ConversationState.WrapUp)]
+    [InlineData(ConversationState.Closed)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnSuperseded_WhenANewerStuckOriginalWasNeverMarkedTaken(ConversationState state)
+    {
+        // As v2.45.0 escalates a drop: that image has no callbackRescueTaken mark.
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        var newer = await SeedAsync(store, NewConversation(
+            contact, state, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: static c =>
+            {
+                StuckOriginal(c);
+                c.RemoveMetadata(CallbackRescueKeys.CallbackRescueTaken);
+            }));
+
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Superseded),
+            "an escalated drop is rescue-owned, whichever image escalated it");
+    }
+
+    [Fact]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnNull_WhenAnAgentTookARescueRowOfThisChain()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        await SeedAsync(store, NewConversation(
+            contact, ConversationState.Active, createdAt: Dropped + TimeSpan.FromMinutes(2), rescuedFrom: original.ConversationId.Value));
+
+        (await FindAsync(store, contact, original)).Should().BeNull("that conversation is this rescue's own call, not a return");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnNull_WhenTheOriginalWasCreatedAtItsOwnDropInstant(bool taken)
+    {
+        // The creation time alone does not leave the original out: only its id does.
+        var store = await NewStoreAsync();
+        var contact = EntityId.From($"contact-{Guid.NewGuid():N}");
+        var original = await SeedAsync(store, NewConversation(contact, ConversationState.WrapUp, createdAt: Dropped, configure: c =>
+        {
+            AbnormalDrop(c);
+            if (taken)
+                c.SetMetadata(CallbackRescueKeys.CallbackRescueTaken, "true");
+        }));
+
+        (await FindAsync(store, contact, original)).Should().BeNull("an original never decides its own rescue");
     }
 
     [Fact]
