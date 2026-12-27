@@ -66,7 +66,7 @@ public abstract class RescueWrapUpOwnershipTestsBase
                 ringing.Dequeue();
                 var outcome = new Verbara.Platform.Api.Services.RescueDialOutcome(
                     InFlight(rig, original), RescueDialOutcomeClass.NoAnswer, RescueDialClassifier.ReasonNoAnswer, 19, now);
-                (await rig.Applier.ApplyOutcomeAsync(outcome, CancellationToken.None)).Should().BeTrue();
+                (await rig.Applier.ApplyOutcomeAsync(outcome, CancellationToken.None)).Should().Be(RescueOutcomeStep.Won);
                 await rig.SettleAsync();
                 original = await OriginalAsync(rig, originalId);
             }

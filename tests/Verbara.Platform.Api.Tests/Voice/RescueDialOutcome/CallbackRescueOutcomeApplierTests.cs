@@ -27,7 +27,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         var entry = await rig.SeedAttemptAsync(attempt: 2);
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None))
-            .Should().BeTrue();
+            .Should().Be(RescueOutcomeStep.Won);
 
         var original = (await rig.OriginalAsync(entry))!;
         original.State.Should().Be(ConversationState.Resolved);
@@ -66,7 +66,9 @@ public sealed class CallbackRescueOutcomeApplierTests
         await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None);
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None))
-            .Should().BeFalse();
+            .Should().Be(RescueOutcomeStep.Lost);
+        (await rig.Applier.OnOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None))
+            .Should().BeTrue("a lost transition returned, so the observer delivers nothing again");
 
         rig.AuditsOf("conversation.callback.enqueued").Should().ContainSingle("only the winner audits");
         rig.StateChanges.Should().ContainSingle("only the winner publishes");
@@ -88,7 +90,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         var failedAt = rig.Time.GetUtcNow();
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, outcomeClass, reason: 0, cause: cause), CancellationToken.None))
-            .Should().BeTrue();
+            .Should().Be(RescueOutcomeStep.Won);
 
         var failed = rig.AuditsOf("conversation.callback.failed").Should().ContainSingle().Subject;
         failed.Should().Contain("outcome_class", className).And.Contain("attempt", "1")
@@ -147,7 +149,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         var stale = entry with { ActionId = "rescue-an-older-attempt" };
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(stale, RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None))
-            .Should().BeFalse();
+            .Should().Be(RescueOutcomeStep.Lost);
 
         rig.AuditActions().Should().BeEmpty("only the winner audits");
         (await rig.OriginalAsync(entry))!.Metadata.Should().Contain(CallbackRescueKeys.DialState, CallbackRescueDialState.Accepted);
@@ -348,7 +350,7 @@ public sealed class CallbackRescueOutcomeApplierTests
             row!.State.Should().Be(ConversationState.Queued);
             row.VoiceLinkedId.Should().BeNull("the sweep classes no_outcome from this read");
             observer.Applier.ApplyOutcomeAsync(observer.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None)
-                .GetAwaiter().GetResult().Should().BeTrue();
+                .GetAwaiter().GetResult().Should().Be(RescueOutcomeStep.Won);
             var ended = ProbeConversationStore.Copy(inner.GetByIdAsync(OutcomeApplierRig.Tenant, entry.RescueId, CancellationToken.None).GetAwaiter().GetResult())!;
             ended.TransitionTo(ConversationState.Abandoned, observer.Time.GetUtcNow());
             inner.SaveAsync(ended, CancellationToken.None).GetAwaiter().GetResult();
@@ -380,7 +382,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         var audits = rig.AuditActions().Count;
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None))
-            .Should().BeFalse();
+            .Should().Be(RescueOutcomeStep.Lost);
 
         (await rig.OriginalAsync(entry))!.Metadata.Should().BeEquivalentTo(reArmed, "a late outcome changes nothing after the re-arm");
         rig.AuditActions().Should().HaveCount(audits);

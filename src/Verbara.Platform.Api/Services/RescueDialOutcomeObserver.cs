@@ -20,7 +20,13 @@ namespace Verbara.Platform.Api.Services;
 /// nothing alone (an answered leg's hangup is the bridge's); a <c>Reason 0</c>/<c>1</c>/<c>3</c> failure decides from a stored
 /// cause, or waits up to <see cref="VoiceRescueOptions.HangupCauseWait"/> for one; any other response decides at once.
 /// The decided outcome (<see cref="RescueDialClassifier"/>) is handed to the <see cref="IRescueDialOutcomeSink"/> off the
-/// AMI event loop, and the entry is forgotten, so a duplicate or a later event of that dial is ignored.
+/// AMI event loop; a duplicate or a later event of that dial is ignored.
+/// <para>
+/// A decided entry is kept, with its outcome, until the sink reports that the transition on the original returned
+/// (rescue-callback-follow-ups, design D4). Until then it is delivered again after each of
+/// <see cref="VoiceRescueOptions.OutcomeApplyRetryDelays"/>, and after the last one the deadline sweep applies it
+/// (<see cref="TryGetDecided"/>). Past the deadline by more than <see cref="StaleAfterDeadline"/> it is never applied.
+/// </para>
 /// <para>
 /// It subscribes to the primary connection's <c>OnEvent</c> on first use only (the defer-external-seams rule, as
 /// <c>SupervisorListenObserver</c>): a host with no AMI boots, and nothing here runs at host start. The in-memory entry
@@ -34,13 +40,14 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
     private const string PrimaryNode = "primary";
     private const string UnknownUniqueId = "<unknown>";
 
-    /// <summary>How long past its deadline an undecided entry is kept before it is dropped.</summary>
+    /// <summary>How long past its deadline an entry is kept, and a decided one may still be applied (the stale bound).</summary>
     internal static readonly TimeSpan StaleAfterDeadline = TimeSpan.FromMinutes(1);
 
     private readonly VerbaraServerPool _pool;
     private readonly IRescueDialOutcomeSink _sink;
     private readonly TimeProvider _time;
     private readonly TimeSpan _hangupCauseWait;
+    private readonly IReadOnlyList<TimeSpan> _applyRetryDelays;
     private readonly ILogger<RescueDialOutcomeObserver> _logger;
     private readonly Func<ManagerEvent, ValueTask> _handler;
     private readonly Lock _gate = new();
@@ -63,6 +70,7 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
         _sink = sink;
         _time = time;
         _hangupCauseWait = options.Value.HangupCauseWait;
+        _applyRetryDelays = options.Value.OutcomeApplyRetryDelays;
         _logger = logger;
         _handler = OnEventAsync;
     }
@@ -134,14 +142,42 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
     public bool RegisterFromRecord(TenantId tenant, EntityId originalId, IReadOnlyDictionary<string, string> metadata) =>
         RescueDialEntry.FromRecord(tenant, originalId, metadata) is { } entry && Register(entry);
 
-    /// <summary>Whether an undecided entry is registered for the action id.</summary>
+    /// <summary>
+    /// Whether an entry is registered for the action id: still undecided, or decided with no transition of its outcome
+    /// returned yet.
+    /// </summary>
     public bool IsTracking(string actionId)
     {
         lock (_gate)
             return _byActionId.ContainsKey(actionId);
     }
 
-    /// <summary>Drops the entry of the action id, if any, and its cause wait (the dial was never sent, or was settled elsewhere).</summary>
+    /// <inheritdoc />
+    public RescueDecidedOutcome? TryGetDecided(string actionId, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            return _byActionId.TryGetValue(actionId, out var pending) && pending.Outcome is { } outcome
+                ? new RescueDecidedOutcome(outcome, IsPastStaleBound(pending, now))
+                : null;
+        }
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<RescueDialEntry> ListUnappliedFailures()
+    {
+        lock (_gate)
+        {
+            return [.. _byActionId.Values
+                .Where(static pending => pending.Outcome is { Class: not RescueDialOutcomeClass.Answered })
+                .Select(static pending => pending.Entry)];
+        }
+    }
+
+    /// <summary>
+    /// Drops the entry of the action id, if any, with its cause wait and its next re-delivery (the dial was never sent, or
+    /// was settled elsewhere).
+    /// </summary>
     public void Forget(string actionId)
     {
         lock (_gate)
@@ -189,7 +225,7 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
         if (fields is null || Field(fields, "Event") is not { } name)
             return;
 
-        RescueDialOutcome? decided = null;
+        PendingDial? decided = null;
         if (string.Equals(name, "OriginateResponse", StringComparison.OrdinalIgnoreCase))
         {
             if (Field(fields, "ActionID") is not { } actionId)
@@ -197,7 +233,7 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
             lock (_gate)
             {
                 if (_disposed || !_byActionId.TryGetValue(actionId, out var pending) || pending.ResponseAt is not null)
-                    return;                                    // unknown id, or a duplicate response
+                    return;                                    // unknown id, or a duplicate response (decided or not)
 
                 pending.ResponseAt = _time.GetUtcNow();
                 pending.Success = string.Equals(Field(fields, "Response"), "Success", StringComparison.OrdinalIgnoreCase);
@@ -235,41 +271,48 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
         }
 
         if (decided is not null)
-            Deliver(decided);
+            DeliverDecided(decided);
     }
 
     private void OnCauseWaitElapsed(PendingDial pending)
     {
-        RescueDialOutcome? decided;
+        PendingDial decided;
         lock (_gate)
         {
-            if (_disposed || pending.Decided || pending.CauseWait is null)
+            if (_disposed || pending.CauseWait is null)         // decided or dropped since
                 return;
             decided = Decide(pending);
         }
 
-        Deliver(decided);
+        DeliverDecided(decided);
     }
 
-    /// <summary>Classes the dial and forgets it. Caller holds <see cref="_gate"/>; the response has been read.</summary>
-    private RescueDialOutcome Decide(PendingDial pending)
+    /// <summary>
+    /// Classes the dial and keeps its outcome on the entry. Caller holds <see cref="_gate"/>; the response has been read.
+    /// </summary>
+    private static PendingDial Decide(PendingDial pending)
     {
         var observedAt = pending.ResponseAt!.Value;
         var outcomeClass = RescueDialClassifier.Classify(
             pending.Success, pending.Reason, pending.Cause, observedAt - pending.Entry.StartedAt);
-        Remove(pending);
+        pending.CauseWait?.Dispose();
+        pending.CauseWait = null;
         // An answered call's cause is the end of the conversation, not of the dial.
         var cause = outcomeClass == RescueDialOutcomeClass.Answered ? null : pending.Cause;
-        return new RescueDialOutcome(pending.Entry, outcomeClass, pending.Reason, cause, observedAt);
+        pending.Outcome = new RescueDialOutcome(pending.Entry, outcomeClass, pending.Reason, cause, observedAt);
+        return pending;
     }
 
     /// <summary>Caller holds <see cref="_gate"/>.</summary>
     private void Remove(PendingDial pending)
     {
-        pending.Decided = true;
+        pending.Removed = true;
         pending.CauseWait?.Dispose();
         pending.CauseWait = null;
-        _byActionId.Remove(pending.Entry.ActionId);
+        pending.Redelivery?.Dispose();
+        pending.Redelivery = null;
+        if (_byActionId.TryGetValue(pending.Entry.ActionId, out var registered) && ReferenceEquals(registered, pending))
+            _byActionId.Remove(pending.Entry.ActionId);
         if (_byChannelId.TryGetValue(pending.Entry.ChannelId, out var current) && ReferenceEquals(current, pending))
             _byChannelId.Remove(pending.Entry.ChannelId);
     }
@@ -277,35 +320,78 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
     /// <summary>Caller holds <see cref="_gate"/>.</summary>
     private void PruneStale(DateTimeOffset now)
     {
-        var stale = _byActionId.Values.Where(pending => now - pending.Entry.Deadline > StaleAfterDeadline).ToList();
+        var stale = _byActionId.Values.Where(pending => IsPastStaleBound(pending, now)).ToList();
         foreach (var pending in stale)
             Remove(pending);
     }
 
-    /// <summary>Hands the outcome to the sink off the AMI event loop; tracked for <see cref="WhenIdleAsync"/>.</summary>
-    private void Deliver(RescueDialOutcome outcome)
+    private static bool IsPastStaleBound(PendingDial pending, DateTimeOffset now) =>
+        now - pending.Entry.Deadline > StaleAfterDeadline;
+
+    /// <summary>The first delivery of an outcome just decided.</summary>
+    private void DeliverDecided(PendingDial decided)
     {
+        var outcome = decided.Outcome!;
         LogOutcome(outcome.Entry.RescueId.Value, outcome.Entry.Attempt, outcome.ClassName, outcome.Reason, outcome.Cause);
+        Deliver(decided);
+    }
+
+    /// <summary>
+    /// Hands the outcome to the sink off the AMI event loop; tracked for <see cref="WhenIdleAsync"/>. Does nothing once the
+    /// entry was dropped (its attempt is settled) or its stale bound passed.
+    /// </summary>
+    private void Deliver(PendingDial pending)
+    {
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || pending.Removed || IsPastStaleBound(pending, _time.GetUtcNow()))
                 return;
             var ct = _stopping.Token;
             _deliveries.RemoveAll(static t => t.IsCompleted);
-            _deliveries.Add(Task.Run(() => DeliverSafelyAsync(outcome, ct), CancellationToken.None));
+            _deliveries.Add(Task.Run(() => DeliverSafelyAsync(pending, ct), CancellationToken.None));
         }
     }
 
-    private async Task DeliverSafelyAsync(RescueDialOutcome outcome, CancellationToken ct)
+    /// <summary>
+    /// One delivery (design D4): the entry is dropped only when the transition on the original returned; otherwise the next
+    /// re-delivery is scheduled, and after the last one the entry waits for the deadline sweep.
+    /// </summary>
+    private async Task DeliverSafelyAsync(PendingDial pending, CancellationToken ct)
     {
+        string failure;
         try
         {
-            await _sink.OnOutcomeAsync(outcome, ct).ConfigureAwait(false);
+            if (await _sink.OnOutcomeAsync(pending.Outcome!, ct).ConfigureAwait(false))
+            {
+                lock (_gate)
+                    Remove(pending);
+                return;
+            }
+
+            failure = "its call could not be linked to the rescue conversation";
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            LogDeliveryFailed(outcome.Entry.RescueId.Value, ex.Message);
+            failure = ex.Message;
         }
+
+        int left;
+        lock (_gate)
+        {
+            if (_disposed || pending.Removed)
+                return;
+            left = _applyRetryDelays.Count - pending.Redeliveries;
+            if (left > 0)
+            {
+                pending.Redelivery?.Dispose();
+                pending.Redelivery = _time.CreateTimer(
+                    static state => ((WaitState)state!).Observer.Deliver(((WaitState)state).Dial),
+                    new WaitState(this, pending), _applyRetryDelays[pending.Redeliveries], Timeout.InfiniteTimeSpan);
+                pending.Redeliveries++;
+            }
+        }
+
+        LogDeliveryFailed(pending.Entry.RescueId.Value, left, failure);
     }
 
     private static int? ParseInt(string? text) =>
@@ -356,8 +442,8 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
     private partial void LogEventFailed(string reason);
 
     [LoggerMessage(EventId = 9183, Level = LogLevel.Error,
-        Message = "[VOICE-RESCUE] The dial outcome of rescue {RescueId} could not be applied: {Reason}")]
-    private partial void LogDeliveryFailed(string rescueId, string reason);
+        Message = "[VOICE-RESCUE] The dial outcome of rescue {RescueId} could not be applied ({RedeliveriesLeft} re-deliveries left before its deadline decides): {Reason}")]
+    private partial void LogDeliveryFailed(string rescueId, int redeliveriesLeft, string reason);
 
     /// <summary>One registered dial and what has been read for it. Guarded by the observer's gate.</summary>
     private sealed class PendingDial(RescueDialEntry entry)
@@ -375,7 +461,17 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
         /// <summary>Set while a <c>Reason 0</c>/<c>1</c> response waits for the leg's cause.</summary>
         public ITimer? CauseWait { get; set; }
 
-        public bool Decided { get; set; }
+        /// <summary>The classified outcome, once decided; kept until a transition of it returned (design D4).</summary>
+        public RescueDialOutcome? Outcome { get; set; }
+
+        /// <summary>The re-deliveries scheduled so far.</summary>
+        public int Redeliveries { get; set; }
+
+        /// <summary>The next re-delivery, while one is due.</summary>
+        public ITimer? Redelivery { get; set; }
+
+        /// <summary>The entry left the registry: nothing more is delivered for it.</summary>
+        public bool Removed { get; set; }
     }
 
     private sealed record WaitState(RescueDialOutcomeObserver Observer, PendingDial Dial);

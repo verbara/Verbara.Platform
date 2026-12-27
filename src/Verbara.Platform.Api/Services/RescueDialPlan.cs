@@ -135,6 +135,19 @@ internal interface IRescueDialRegistry
     /// the sweep's rebuild after a restart or a lease move. Returns whether a new entry was registered.
     /// </summary>
     bool RegisterFromRecord(TenantId tenant, EntityId originalId, IReadOnlyDictionary<string, string> metadata);
+
+    /// <summary>
+    /// The outcome observed for the action id that no transition has returned for yet, or <see langword="null"/>. Past the
+    /// deadline's stale bound at <paramref name="now"/> it is marked expired. The entry is never removed here: the caller
+    /// forgets it once it settled the attempt (rescue-callback-follow-ups, design D4).
+    /// </summary>
+    RescueDecidedOutcome? TryGetDecided(string actionId, DateTimeOffset now);
+
+    /// <summary>
+    /// Every observed failure (never an answer) that no transition has returned for yet, expired or not: the sweep cleans up
+    /// after the ones whose original it no longer lists (rescue-callback-follow-ups, audit round 7).
+    /// </summary>
+    IReadOnlyList<RescueDialEntry> ListUnappliedFailures();
 }
 
 /// <summary>Whether a rescue call is still up (design D2's deadline rule 1).</summary>

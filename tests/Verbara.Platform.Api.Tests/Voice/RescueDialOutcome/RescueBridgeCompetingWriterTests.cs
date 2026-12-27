@@ -150,7 +150,7 @@ public sealed class RescueBridgeCompetingWriterTests
         public Task<Conversation?> RowAsync() => rig.Store.GetByIdAsync(rig.Tenant, Entry.RescueId, CancellationToken.None);
 
         /// <summary>The observer's outcome of the failed leg: busy (Reason 0, the leg's cause 17).</summary>
-        public Task<bool> ApplyBusyAsync() =>
+        public Task<RescueOutcomeStep> ApplyBusyAsync() =>
             rig.Applier.ApplyOutcomeAsync(
                 new Verbara.Platform.Api.Services.RescueDialOutcome(Entry, RescueDialOutcomeClass.Busy, 0, 17, rig.Time.GetUtcNow()), CancellationToken.None);
 

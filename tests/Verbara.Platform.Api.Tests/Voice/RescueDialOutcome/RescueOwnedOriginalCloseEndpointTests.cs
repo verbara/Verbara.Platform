@@ -185,10 +185,10 @@ public sealed class RescueOwnedOriginalCloseEndpointTests : IClassFixture<Conver
         var response = await client.PostAsync(ConversationOwnershipEndpointTests.Route(original, "close"), content: null);
         response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
         var auditAtClose = _factory.AuditOf(original.ConversationId).Count;
-        var won = await observer.Applier.ApplyOutcomeAsync(
+        var step = await observer.Applier.ApplyOutcomeAsync(
             observer.Outcome(entry, Verbara.Platform.Api.Services.RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None);
 
-        won.Should().BeFalse("the close won the original");
+        step.Should().Be(Verbara.Platform.Api.Services.RescueOutcomeStep.Lost, "the close won the original");
         var closed = _factory.Load(original.ConversationId)!;
         closed.State.Should().Be(ConversationState.Closed);
         closed.Metadata.Should().NotContainKey(CallbackRescueKeys.NextAttemptAt).And.NotContainKey(CallbackRescueKeys.CallbackStuck);

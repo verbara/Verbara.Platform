@@ -38,8 +38,9 @@ namespace Verbara.Platform.Api.Services;
 /// <para><b>One durable attempt per call (rescue-callback-follows-the-dial-outcome, design D2, D5, D8, D10, D11;
 /// Platform/ADR-0054):</b> every write to the original is a conditional <see cref="IConversationStore.TryApplyRescueStepAsync"/>
 /// transition, and only its winner acts. Per original and sweep, in order: an attempt in flight is never called again
-/// (its entry is re-registered from the durable record, and at its deadline the attempt is decided by
-/// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync"/>); the grace; the take step (the first sweep after the
+/// (its entry is re-registered from the durable record, and at its deadline the attempt is decided by the outcome this pod
+/// observed and could not write yet, else by
+/// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync(RescueDialEntry, RescueDialOutcome?, CancellationToken)"/>); the grace; the take step (the first sweep after the
 /// grace that finds the drop worthy sets <c>callbackRescueTaken</c>; an unworthy drop is cleared and never taken); the
 /// tenant cap (1 + <c>voice_callback_max_retries</c>, never more than <see cref="CallbackRescueOutcomeApplier.MaxCallbackAttempts"/>);
 /// the due time (<c>callbackNextAttemptAt</c>, else the end of the grace); cancel-on-return (a
@@ -194,6 +195,37 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
                 LogEvaluateFailed(conv.ConversationId.Value, ex);
             }
         }
+
+        foreach (var failure in _registry.ListUnappliedFailures())
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                await CleanUpUnappliedFailureAsync(failure, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogEvaluateFailed(failure.OriginalId.Value, ex);
+            }
+        }
+    }
+
+    /// <summary>
+    /// An observed failure this pod holds because no write of it returned (rescue-callback-follow-ups, audit round 7): once a
+    /// person closed or resolved its original, the pending list no longer names it, so its rescue row is removed here. An
+    /// original still in WrapUp is left to its deadline, or, escalated, to the supervisor.
+    /// </summary>
+    private async Task CleanUpUnappliedFailureAsync(RescueDialEntry failure, CancellationToken ct)
+    {
+        var original = await _conversations.GetByIdAsync(failure.Tenant, failure.OriginalId, ct).ConfigureAwait(false);
+        if (original is { State: ConversationState.WrapUp })
+            return;
+        await _applier.RemoveFailedRowAsync(failure).ConfigureAwait(false);
+        _registry.Forget(failure.ActionId);
     }
 
     private async Task EvaluateAsync(
@@ -428,7 +460,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
 
     /// <summary>
     /// An attempt in flight (design D2): before its deadline, make sure this pod routes its events (a restart or a lease
-    /// move left no entry); at its deadline, decide it from the rescue row.
+    /// move left no entry); at its deadline, apply the outcome this pod observed and could not write yet, else decide it from
+    /// the rescue row (rescue-callback-follow-ups, design D4). The entry is forgotten only once the attempt is settled.
     /// </summary>
     private async Task SettleAttemptInFlightAsync(Conversation conv, CancellationToken ct)
     {
@@ -447,14 +480,23 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
             return;
         }
 
-        if (_clock.GetUtcNow() < entry.Deadline)
+        var now = _clock.GetUtcNow();
+        if (now < entry.Deadline)
         {
             if (_registry.RegisterFromRecord(conv.TenantId, conv.ConversationId, conv.Metadata))
                 LogEntryRebuilt(conv.ConversationId.Value, entry.ActionId);
             return;
         }
 
-        await _applier.ApplyDeadlineAsync(entry, ct).ConfigureAwait(false);
+        var decided = _registry.TryGetDecided(entry.ActionId, now);
+        if (decided is { Expired: false })
+        {
+            if (await _applier.ApplyOutcomeAsync(decided.Outcome, ct).ConfigureAwait(false) != RescueOutcomeStep.NotReturned)
+                _registry.Forget(entry.ActionId);
+            return;
+        }
+
+        await _applier.ApplyDeadlineAsync(entry, decided?.Outcome, ct).ConfigureAwait(false);
         _registry.Forget(entry.ActionId);
     }
 

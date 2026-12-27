@@ -132,11 +132,33 @@ internal sealed record RescueDialOutcome(
     public bool IsRetryable => Class is RescueDialOutcomeClass.Busy or RescueDialOutcomeClass.NoAnswer or RescueDialOutcomeClass.Congestion;
 }
 
+/// <summary>What one delivery of an observed outcome did (rescue-callback-follow-ups, design D4).</summary>
+internal enum RescueOutcomeStep
+{
+    /// <summary>The transition on the original was not attempted (its call could not be linked): the outcome is still to be applied.</summary>
+    NotReturned = 0,
+
+    /// <summary>Another processor settled the attempt first; this delivery changed nothing on the original.</summary>
+    Lost = 1,
+
+    /// <summary>This delivery's transition decided the attempt.</summary>
+    Won = 2,
+}
+
+/// <summary>An observed outcome the registry still holds because no transition of it has returned (design D4).</summary>
+/// <param name="Outcome">The classified outcome.</param>
+/// <param name="Expired">Whether the stale bound passed: it then only names what was observed, and is never applied.</param>
+internal sealed record RescueDecidedOutcome(RescueDialOutcome Outcome, bool Expired);
+
 /// <summary>Receives every classified rescue dial outcome (task 2.4 applies it to the original and the rescue row).</summary>
 internal interface IRescueDialOutcomeSink
 {
-    /// <summary>Applies one outcome. Called off the AMI event loop; an exception is logged by the observer, never rethrown.</summary>
-    Task OnOutcomeAsync(RescueDialOutcome outcome, CancellationToken ct);
+    /// <summary>
+    /// Applies one outcome and returns whether the transition on its original returned, won or lost. Called off the AMI event
+    /// loop. On <see langword="false"/> or a throw the observer keeps the outcome and delivers it again
+    /// (rescue-callback-follow-ups, design D4), so a throw after the transition returned must not leave this method.
+    /// </summary>
+    Task<bool> OnOutcomeAsync(RescueDialOutcome outcome, CancellationToken ct);
 }
 
 /// <summary>
@@ -145,7 +167,7 @@ internal interface IRescueDialOutcomeSink
 /// </summary>
 internal sealed class UnappliedRescueDialOutcomeSink : IRescueDialOutcomeSink
 {
-    public Task OnOutcomeAsync(RescueDialOutcome outcome, CancellationToken ct) => Task.CompletedTask;
+    public Task<bool> OnOutcomeAsync(RescueDialOutcome outcome, CancellationToken ct) => Task.FromResult(true);
 }
 
 /// <summary>

@@ -100,7 +100,7 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
             var failedBefore = Failed(observer, sweep);
 
             var (outcomeWon, deadlineWon) = await RaceAsync(
-                () => observer.Applier.ApplyOutcomeAsync(observer.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None),
+                () => WonAsync(observer, observer.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17)),
                 () => sweep.Applier.ApplyDeadlineAsync(entry, CancellationToken.None));
 
             (outcomeWon ^ deadlineWon).Should().BeTrue($"exactly one processor decides the attempt (round {round})");
@@ -129,8 +129,8 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
             var failedBefore = Failed(first, second);
 
             var (a, b) = await RaceAsync(
-                () => first.Applier.ApplyOutcomeAsync(first.Outcome(entry, RescueDialOutcomeClass.NoAnswer, cause: 19), CancellationToken.None),
-                () => second.Applier.ApplyOutcomeAsync(second.Outcome(entry, RescueDialOutcomeClass.NoAnswer, cause: 19), CancellationToken.None));
+                () => WonAsync(first, first.Outcome(entry, RescueDialOutcomeClass.NoAnswer, cause: 19)),
+                () => WonAsync(second, second.Outcome(entry, RescueDialOutcomeClass.NoAnswer, cause: 19)));
 
             (a ^ b).Should().BeTrue($"one OriginateResponse is applied once (round {round})");
             (Failed(first, second) - failedBefore).Should().Be(1, $"round {round}");
@@ -160,7 +160,7 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
                 () => sweep.Applier.ApplyDeadlineAsync(entry, CancellationToken.None),
                 async () =>
                 {
-                    var won = await observer.Applier.ApplyOutcomeAsync(observer.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None);
+                    var won = await WonAsync(observer, observer.Outcome(entry, RescueDialOutcomeClass.Answered));
                     // The answered call ends before an agent takes it: the bridge's CallEnded saves the row Abandoned.
                     var row = await bridgeStore.FindByVoiceLinkedIdAsync(OutcomeApplierRig.Tenant, entry.ChannelId, CancellationToken.None);
                     if (row is not null)
@@ -203,7 +203,7 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
 
             var (reArmed, outcomeWon) = await RaceAsync(
                 () => supervisor.ReArmAsync(entry),
-                () => observer.Applier.ApplyOutcomeAsync(observer.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None));
+                () => WonAsync(observer, observer.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17)));
 
             reArmed.Should().BeTrue($"the re-arm moves the stuck original back to pending (round {round})");
             outcomeWon.Should().BeFalse($"the escalation cleared the attempt, so a late outcome loses (round {round})");
@@ -289,8 +289,12 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
 
     private static int Enqueued(params OutcomeApplierRig[] rigs) => rigs.Sum(r => r.AuditsOf("conversation.callback.enqueued").Count);
 
+    /// <summary>Applies an observed outcome through <paramref name="rig"/>'s applier; returns whether its transition won.</summary>
+    private static async Task<bool> WonAsync(OutcomeApplierRig rig, Verbara.Platform.Api.Services.RescueDialOutcome outcome) =>
+        await rig.Applier.ApplyOutcomeAsync(outcome, CancellationToken.None) == RescueOutcomeStep.Won;
+
     /// <summary>Starts both on the thread pool behind one gate and returns both results.</summary>
-    private static async Task<(bool First, bool Second)> RaceAsync(Func<Task<bool>> first, Func<Task<bool>> second)
+    internal static async Task<(bool First, bool Second)> RaceAsync(Func<Task<bool>> first, Func<Task<bool>> second)
     {
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var a = Task.Run(async () => { await start.Task; return await first(); });
