@@ -18,6 +18,8 @@ _INLINE = """\
 services:
   platform-api:
     image: example/api:1
+    volumes:
+      - mediadata:/app/media
     environment:
       S3_BUCKET: ${S3_BUCKET:-}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
@@ -40,6 +42,7 @@ services:
     profiles: [s3]
 volumes:
   storedata:
+  mediadata:
 """.replace("IMAGE", _IMAGE)
 _INLINE_EXAMPLE = """\
 # S3_BUCKET=media
@@ -63,18 +66,18 @@ def _run(root):
 
 
 class ObjectStoreGuard(unittest.TestCase):
-    def check(self, compose, example, extra_files=None):
+    def check(self, compose, example, extra_files=None, stack="demo"):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, "docker"))
             with open(_START, encoding="utf-8") as fh:
                 start = fh.read()
-            files = {"docker-compose.demo.yml": compose, ".env.demo.example": example, "start-object-store.sh": start,
-                     **(extra_files or {})}
+            files = {f"docker-compose.{stack}.yml": compose, f".env.{stack}.example": example,
+                     "start-object-store.sh": start, **(extra_files or {})}
             for name, text in files.items():
                 with open(os.path.join(root, "docker", name), "w", encoding="utf-8") as fh:
                     fh.write(text)
             subprocess.run(["git", "init", "-q", root], check=True)
-            subprocess.run(["git", "-C", root, "add", "-f", "docker/docker-compose.demo.yml"], check=True)
+            subprocess.run(["git", "-C", root, "add", "-f", f"docker/docker-compose.{stack}.yml"], check=True)
             return _run(root)
 
     def assert_fails(self, result, *parts):
@@ -169,6 +172,22 @@ class ObjectStoreGuard(unittest.TestCase):
         self.broken("storedata:/data", "storedata:/elsewhere", "keeps no named volume")
         self.broken("      - storedata:/data\n", "      - /data\n", "keeps no named volume")
         self.broken("      - storedata:/data\n", "      - ./data:/data\n", "keeps no named volume")
+
+    def test_fails_when_recreating_the_api_would_lose_media_files(self):
+        mount = "      - mediadata:/app/media\n"
+        for new in ("      - mediadata:/elsewhere\n", "      - /app/media\n", "      - ./media:/app/media\n",
+                    "      - mediadata:/app/media:ro\n", "      - {type: tmpfs, target: /app/media}\n"):
+            with self.subTest(volume=new):
+                self.broken(mount, new, "platform-api keeps no named volume at /app/media")
+        self.broken("    volumes:\n" + mount, "", "platform-api keeps no named volume at /app/media")
+
+    def test_only_the_full_stack_may_keep_media_files_in_the_container(self):
+        compose = _INLINE.replace("    volumes:\n      - mediadata:/app/media\n", "")
+        r = self.check(compose, _INLINE_EXAMPLE, stack="full")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for stack in ("production", "reference-smb"):
+            with self.subTest(stack=stack):
+                self.assert_fails(self.check(compose, _INLINE_EXAMPLE, stack=stack), "at /app/media")
 
     def test_fails_when_path_style_is_off(self):
         self.broken("S3_FORCE_PATH_STYLE:-true", "S3_FORCE_PATH_STYLE:-false", "S3_FORCE_PATH_STYLE 'false'")

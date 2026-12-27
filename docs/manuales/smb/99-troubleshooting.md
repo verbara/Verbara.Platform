@@ -497,6 +497,8 @@ $ dc build asterisk                                # con el Dockerfile del tag p
 $ dc up -d --wait
 ```
 
+> **Si usás el perfil `s3`, estos comandos no vuelven atrás el almacén de objetos.** No llevan `--profile s3`, y el compose del tag previo no le pasa `S3_BUCKET` al Api: lo subido después de actualizar responde 404. Si sólo falla el almacén, no hagas este checkout: seguí el §9.1, paso 9 (último punto), que vuelve atrás sólo el servicio `minio` y necesita la imagen vieja que guardaste.
+
 Si la versión nueva ya arrancó y migró la base (siempre, si cruzaste v2.28.0), restaurar del backup:
 ```bash
 $ dc down

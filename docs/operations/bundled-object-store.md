@@ -15,7 +15,8 @@ Without `S3_BUCKET`, media files stay on local disk: in the `media` volume (prod
 
 Generate a password (`openssl rand -hex 32`), put the settings below in place, and start the stack with
 `--profile s3`. Set both the profile and `S3_BUCKET`: with only the profile the store runs unused, with only
-`S3_BUCKET` every upload fails.
+`S3_BUCKET` every upload fails. If files were already uploaded, read
+[Files uploaded before S3 was on](#files-uploaded-before-s3-was-on) before that start: it can delete them.
 
 | Stack | Store settings | Api settings |
 |-------|----------------|--------------|
@@ -37,7 +38,40 @@ bucket (in production, the bucket the store creates, which the Api then does not
 ### Files uploaded before S3 was on
 
 The Api reads media from one place. After `S3_BUCKET` is set, files uploaded to local disk answer 404 until they are
-copied into the bucket under the prefix `media/`. With the store running, on the reference SMB stack (for production use the volume `docker_media` and the store's container name):
+copied into the bucket under the prefix `media/`. Where the files are decides how:
+
+| Stack | Files on local disk are in | Before the first `up` |
+|-------|----------------------------|-----------------------|
+| reference SMB | the volume `docker_verbara_media` | nothing |
+| production, started with a compose file that has the `media` volume | the volume `docker_media` | nothing |
+| production, started with an older compose file (v2.45.0 and before) | the Api container | copy them out |
+| full | the Api container | copy them out |
+
+**Copy them out of the container before the first `up`** with the new settings or the new compose file, S3 or not: that
+`up` recreates the container and deletes them. On the full stack (for production, use its compose file), in a folder
+that has no `media-out` yet:
+
+```sh
+docker compose -f docker/docker-compose.full.yml stop platform-api
+docker cp "$(docker compose -f docker/docker-compose.full.yml ps -aq platform-api)":/app/media ./media-out
+```
+
+The Api stays stopped until the `up`, so no upload is missed. If `docker cp` answers that it could not find
+`/app/media`, nothing was uploaded.
+
+**Copy them into the bucket** once the store runs. From `./media-out`, on the full stack (for production, use its
+compose file):
+
+```sh
+docker run --rm -e PW='<MINIO_ROOT_PASSWORD>' -v "$PWD/media-out":/src/media:ro \
+  --network "container:$(docker compose -f docker/docker-compose.full.yml --profile s3 ps -q minio)" \
+  --entrypoint sh <the image line of the compose file> -c '
+    mcli alias set s http://127.0.0.1:9000 minioadmin "$PW" >/dev/null &&
+    mcli cp -r /src/media/ s/<bucket>/media/'
+```
+
+From the volume, on the reference SMB stack (for a production stack with the `media` volume, use the command above with
+`-v docker_media:/src/media:ro`):
 
 ```sh
 docker run --rm -e PW='<MINIO_ROOT_PASSWORD>' -v docker_verbara_media:/src/media:ro \
@@ -45,6 +79,15 @@ docker run --rm -e PW='<MINIO_ROOT_PASSWORD>' -v docker_verbara_media:/src/media
     mcli alias set s http://127.0.0.1:9000 minioadmin "$PW" >/dev/null &&
     mcli cp -r /src/media/ s/<bucket>/media/'
 ```
+
+**If media files stay on local disk** (no `S3_BUCKET`), put the ones you copied out back after the `up`. In production
+they land in the `media` volume and stay there; on the full stack the next recreate deletes them again.
+
+```sh
+docker cp ./media-out/. "$(docker compose -f docker/docker-compose.full.yml ps -q platform-api)":/app/media
+```
+
+Delete `media-out` only after you have read a file back.
 
 ### Turning S3 off again
 
@@ -58,6 +101,8 @@ before S3 was on answer again, if they are still on local disk.
 The service name, the volume, the `MINIO_*` variables and the S3 API stay as they are, and Silo reads the MinIO data
 in place. What changes, and stops an unprepared upgrade:
 
+- **The first `up` deletes media files kept inside the Api container**: on the full stack, and on a production stack
+  started with a compose file of v2.45.0 or before. Step 5 copies them out.
 - **A password is required.** An installation that never set `MINIO_ROOT_PASSWORD` runs with `minioadmin`; the store
   now refuses it.
 - **Ports 9000 and 9001 answer on this host only.** A backup tool or a browser on another machine needs
@@ -71,11 +116,11 @@ in place. What changes, and stops an unprepared upgrade:
 - **The command inside the container is `silo`, and the client is `mcli`.** Scripts that run `docker exec ... minio`
   or `mc` need the new names.
 
-Steps, with the store's downtime from 4 to 6:
+Steps, with the store's downtime from 4 to 7:
 
 1. **Keep the old image.** It cannot be pulled again: `docker save minio/minio -o minio-image.tar`.
 2. **Stop whatever writes to the store besides the Api**: `mc mirror` jobs, in both directions, and backup jobs.
-   Restart them after step 7, and read a dry run (`mcli mirror --dry-run`) before one that uses `--remove`.
+   Restart them after step 9, and read a dry run (`mcli mirror --dry-run`) before one that uses `--remove`.
 3. **Review the lifecycle rules** of every bucket (`mc ilm rule ls <alias>/<bucket>`). Silo lists objects that older
    servers hid (`a/b` stored next to an object named `a`), and a rule already due then expires them. The Api's own
    keys (`<tenant>/<id>_<file name>`) do not normally take that shape, and these stacks create no rule. If yours has
@@ -91,11 +136,18 @@ Steps, with the store's downtime from 4 to 6:
      tar czf /backup/object-store.tar.gz -C /src .
    ```
 
-5. **Update the repository and the env file.** With a password of your own, keep `MINIO_ROOT_USER` and
+5. **Full and production stacks: copy the media files out of the Api container**, with the two commands
+   [above](#files-uploaded-before-s3-was-on). The Api is down from here to step 7. The reference SMB stack keeps them in
+   a volume and skips this step.
+6. **Update the repository and the env file.** With a password of your own, keep `MINIO_ROOT_USER` and
    `MINIO_ROOT_PASSWORD` as they are. With the default, set a new one: the stored objects and the access keys made in
-   the console keep working under a new root password. Compare your env file with the new example.
-6. **Start the stack** with the same options and `up -d`, and wait for `minio` to be healthy.
-7. **Read back** a file uploaded before the upgrade, and upload and download a new one.
+   the console keep working under a new root password. In production a new password also goes in
+   `docker/.env.production`, as `AWS_SECRET_ACCESS_KEY`; with the old one there every upload and download fails.
+   Compare your env file with the new example.
+7. **Start the stack** with the same options and `up -d`, and wait for `minio` to be healthy.
+8. **Copy into the bucket** the media files that were on local disk, or back to local disk if `S3_BUCKET` stays unset
+   ([above](#files-uploaded-before-s3-was-on)).
+9. **Read back** a file uploaded before the upgrade, and upload and download a new one.
 
 ### Roll back the store
 
@@ -140,10 +192,12 @@ named above, and nothing checks its password or creates its bucket any more: kee
 
 On single-drive, unversioned, unencrypted buckets: objects written by MinIO 2025-07-23 read back unchanged, a changed
 root password with an existing access key, a kept lifecycle rule, the copy of local files, and the rollback above on the
-reference SMB stack, with a file uploaded before the upgrade and one uploaded after it. The official image being gone,
-the old side ran a third-party build of that MinIO release (`bitnamilegacy/minio`). Not measured: versioned or
-encrypted buckets, TLS, arm64, and data written by other MinIO releases. Read Silo's
-[compatibility page](https://silo.pgsty.com/compatibility/) if your store uses any of them.
+three stacks, with a file uploaded before the upgrade and one uploaded after it. On the full stack and on a production
+stack started with the v2.45.0 compose file, a file kept in the Api container was copied out, then into the bucket or
+back to local disk, and read back unchanged. The official image being gone, the old side ran a third-party build of
+that MinIO release (`bitnamilegacy/minio`). Not measured: versioned or encrypted buckets, TLS, arm64, and data written
+by other MinIO releases. Read Silo's [compatibility page](https://silo.pgsty.com/compatibility/) if your store uses
+any of them.
 
 ## Keeping it current
 
@@ -157,4 +211,5 @@ store with no replication, and the release before it has the same fault.
 `scripts/check-compose-object-store.py` fails CI when a stack's store and its Api disagree on the bucket, the address
 or the credentials, when the Api would not use path-style addresses, when the store does not start through
 `docker/start-object-store.sh` or that script does not create the bucket, when the store's data has no named volume,
-when the image is not pinned, when a port is open to other hosts, or when a password ships.
+when the production or reference SMB Api keeps media files outside a named volume, when the image is not pinned, when a
+port is open to other hosts, or when a password ships.

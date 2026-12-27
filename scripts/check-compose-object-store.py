@@ -27,7 +27,9 @@ Rules:
   R7 the store starts through docker/start-object-store.sh, mounted from the tree, and that script, run here with a stub
      image entry point, creates the bucket in the data directory;
   R8 the store's data directory is a named volume;
-  R9 the Api does not have S3_FORCE_PATH_STYLE=false: the store answers no <bucket>.<store> address.
+  R9 the Api does not have S3_FORCE_PATH_STYLE=false: the store answers no <bucket>.<store> address;
+  R10 without S3, the Api writes media files to a named volume, so that recreating it keeps them. The full stack, for
+     demos and development, is the one exception.
 
 --root DIR checks another tree, which must be a git repository (tests).
 
@@ -66,6 +68,10 @@ _API_PROBES = {"S3_BUCKET": _BUCKET, "S3_ENDPOINT": None, "S3_FORCE_PATH_STYLE":
                "AWS_SECRET_ACCESS_KEY": _PASSWORD}
 _START = "docker/start-object-store.sh"
 _START_IN_STORE = "/usr/local/bin/start-object-store.sh"
+# Where the Api writes media files without S3: MediaOptions.BasePath under the image's WORKDIR.
+_MEDIA = "/app/media"
+# Stacks that keep them inside the Api container, as their env example and the operations guide say.
+_MEDIA_IN_CONTAINER = ("docker/docker-compose.full.yml",)
 _COMMENTED = re.compile(r"^#\s?([A-Z][A-Z0-9_]*)=(.*)$")
 _PINNED = re.compile(r"^[^@\s]+:[^@/\s]+@sha256:[0-9a-f]{64}$")
 
@@ -138,6 +144,12 @@ def creates_bucket(script, command, env, tmp):
     return r.returncode == 0 and os.path.isdir(os.path.join(data, env["S3_BUCKET"]))
 
 
+def named_volume(svc, target):
+    """Whether the service mounts a writable named volume at `target`."""
+    return any(v.get("target") == target and v.get("type") == "volume" and v.get("source") and not v.get("read_only")
+               for v in svc.get("volumes") or [])
+
+
 def check_store_start(root, compose, name, store, tmp):
     """Failure lines for R7 and R8, on the store as rendered with the profile on."""
     failures = []
@@ -152,8 +164,7 @@ def check_store_start(root, compose, name, store, tmp):
         failures.append(f"{compose}: {name} mounts '{mounted}' at {_START_IN_STORE}, not {_START}")
     elif len(command) < 2 or not _env(store).get("S3_BUCKET") or not creates_bucket(script, command, _env(store), tmp):
         failures.append(f"{compose}: {name} does not create its bucket at start ({_START} with command {command})")
-    data = volumes.get(command[1], {}) if len(command) > 1 else {}
-    if data.get("type") != "volume" or not data.get("source"):
+    if len(command) < 2 or not named_volume(store, command[1]):
         failures.append(f"{compose}: {name} keeps no named volume at its data directory; recreating it loses the files")
     return failures
 
@@ -179,6 +190,9 @@ def check_stack(root, compose, tmp):
     if _env(api).get("S3_BUCKET"):
         failures.append(f"{compose}: {_API} has S3_BUCKET '{_env(api)['S3_BUCKET']}' as shipped, with the store off; "
                         "every upload would fail")
+    # R10
+    if compose not in _MEDIA_IN_CONTAINER and not named_volume(api, _MEDIA):
+        failures.append(f"{compose}: {_API} keeps no named volume at {_MEDIA}; recreating it loses the media files")
     # R2
     if _env(store).get("MINIO_ROOT_PASSWORD"):
         failures.append(f"{compose}: {name} has a root password as shipped (MINIO_ROOT_PASSWORD), which is public")

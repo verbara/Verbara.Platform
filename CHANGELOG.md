@@ -37,8 +37,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   files uploaded before answer 404 until they are copied. `.env.production.example` no longer sets
   `S3_BUCKET=recordings`: a copy of it that still does needs the two `AWS_*` lines, or the `S3_*` lines commented out.
   Before upgrading a store in use, save the old image, stop mirror jobs, review its lifecycle rules and back up its
-  volume: `docs/operations/bundled-object-store.md`. To go back, put the old image back on the `minio` service only:
-  the previous compose files lose the files uploaded since.
+  volume; on the full and production stacks also copy the media files out of the Api container before the first `up`,
+  which deletes them. Steps: `docs/operations/bundled-object-store.md`. To go back, put the old image back on the
+  `minio` service only: with the previous full and reference SMB compose files the Api does not get the bucket, so files
+  uploaded since answer 404 (they stay in the bucket).
 - **Helm: the chart runs one Api replica by default.** `api.replicas` goes from 2 to 1, `api.hpa.enabled` from `true`
   to `false` and `api.hpa.minReplicas` from 2 to 1, and the Api's PodDisruptionBudget renders only when the Api runs
   two or more replicas (one available pod over one replica blocked every node drain). One replica with one active
@@ -164,9 +166,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   store started but nothing used it: no stack created the bucket, the full and reference SMB stacks passed the Api no
   S3 setting, and the production example named no credentials, so every upload answered 500. The store now creates the
   bucket, and the Api gets its bucket, address and credentials. Without S3, the production stack keeps media files in
-  a new `media` volume; before, recreating the Api container lost them. Copy files out of a running container
-  (`docker cp <api container>:/app/media .`) before this update if you need them. The guides no longer say that call
-  recordings go to S3: they are always local files. New CI guard `scripts/check-compose-object-store.py`.
+  a new `media` volume; before, recreating the Api container lost them. This update recreates it too: copy the files
+  out first, and into the volume or the bucket after it, as `docs/operations/bundled-object-store.md` says. The full
+  stack still keeps them inside the container. The guides no longer say that call recordings go to S3: they are always
+  local files. New CI guard `scripts/check-compose-object-store.py`.
 
 ### Known limitations
 

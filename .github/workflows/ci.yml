@@ -696,7 +696,8 @@ jobs:
       # A stack that ships an object store behind a profile (service minio) hands the Api that store's bucket, address
       # and credentials, starts through the script that creates the bucket (run here with a stub), keeps its data in a named
       # volume, pins the image by digest, binds its ports to the host loopback and ships no password; without the
-      # profile it renders and the Api has no S3 setting. Reads each `docker compose config`.
+      # profile it renders, the Api has no S3 bucket, and its media files are in a named volume (the full stack
+      # excepted). Reads each `docker compose config`.
       - name: Bundled object store reaches the Api
         run: python3 scripts/check-compose-object-store.py
       # A stack that hands its services an env file (docker-compose.production.yml: .env.production) lists in that
