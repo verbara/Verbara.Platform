@@ -30,11 +30,14 @@ It creates the bucket at start. In production, a bucket name other than `media` 
 The S3 port and the console answer on `127.0.0.1` (9000 and 9001 by default). `MINIO_BIND_ADDRESS` binds both to
 another address; they speak plain HTTP, so prefer an SSH tunnel or a TLS proxy.
 
+`scripts/backup-pg.sh` and `scripts/backup-redis.sh` also read `S3_BUCKET`, as the bucket for the backups. Set it for
+them in their cron line only: exported in the shell that runs Compose, it overrides the env file and names the media
+bucket (in production, the bucket the store creates, which the Api then does not use).
+
 ### Files uploaded before S3 was on
 
 The Api reads media from one place. After `S3_BUCKET` is set, files uploaded to local disk answer 404 until they are
-copied into the bucket under the prefix `media/`, and the reverse holds if you turn S3 off again. With the store
-running, on the reference SMB stack (for production use the volume `docker_media` and the store's container name):
+copied into the bucket under the prefix `media/`. With the store running, on the reference SMB stack (for production use the volume `docker_media` and the store's container name):
 
 ```sh
 docker run --rm -e PW='<MINIO_ROOT_PASSWORD>' -v docker_verbara_media:/src/media:ro \
@@ -42,6 +45,13 @@ docker run --rm -e PW='<MINIO_ROOT_PASSWORD>' -v docker_verbara_media:/src/media
     mcli alias set s http://127.0.0.1:9000 minioadmin "$PW" >/dev/null &&
     mcli cp -r /src/media/ s/<bucket>/media/'
 ```
+
+### Turning S3 off again
+
+Going back to local disk is not supported for the files uploaded while S3 was on. The Api records a different path for
+each kind of storage, so those files answer 404 with `S3_BUCKET` unset, and still do if you copy the bucket into the
+media volume. They stay in the bucket and answer again once `S3_BUCKET` is set and the store runs. Files uploaded
+before S3 was on answer again, if they are still on local disk.
 
 ## Upgrade an installation that already uses the `s3` profile
 
@@ -70,11 +80,13 @@ Steps, with the store's downtime from 4 to 6:
    servers hid (`a/b` stored next to an object named `a`), and a rule already due then expires them. The Api's own
    keys (`<tenant>/<id>_<file name>`) do not normally take that shape, and these stacks create no rule. If yours has
    one, suspend it until you have compared the listings.
-4. **Stop the store and back up its volume while it is stopped.** The volume is `docker_miniodata` (full,
-   production) or `docker_verbara_minio_data` (reference SMB), with your project name if it is not `docker`:
+4. **Stop the store and back up its volume while it is stopped.** On the reference SMB stack as below. For the full and
+   production stacks use their compose file, drop `--env-file`, and name the volume `docker_miniodata`. The prefix
+   `docker` is the project name, if you did not change it.
 
    ```sh
-   docker compose -f docker/<compose file> --profile s3 stop minio
+   docker compose -f docker/docker-compose.reference-smb.yml --env-file docker/.env.reference-smb \
+     --profile s3 stop minio
    docker run --rm -v docker_verbara_minio_data:/src:ro -v "$PWD":/backup alpine \
      tar czf /backup/object-store.tar.gz -C /src .
    ```
@@ -82,17 +94,56 @@ Steps, with the store's downtime from 4 to 6:
 5. **Update the repository and the env file.** With a password of your own, keep `MINIO_ROOT_USER` and
    `MINIO_ROOT_PASSWORD` as they are. With the default, set a new one: the stored objects and the access keys made in
    the console keep working under a new root password. Compare your env file with the new example.
-6. **Start the stack** with `--profile s3 up -d`, and wait for `minio` to be healthy.
+6. **Start the stack** with the same options and `up -d`, and wait for `minio` to be healthy.
 7. **Read back** a file uploaded before the upgrade, and upload and download a new one.
 
-**Rollback.** Stop the store, `docker load -i minio-image.tar`, go back to the previous compose files and start again
-with the credentials you now use. MinIO reads the volume, new objects included. If anything is missing, restore the
-backup into an empty volume. Going back also brings back the flaws named above: keep port 9000 closed to other hosts.
+### Roll back the store
 
-**What was measured.** On single-drive, unversioned, unencrypted buckets: objects written by MinIO 2025-07-23 read
-back unchanged, a changed root password with an existing access key, a kept lifecycle rule, the copy of local files,
-and the rollback. Not measured: versioned or encrypted buckets, TLS, arm64, and data written by other MinIO releases.
-Read Silo's [compatibility page](https://silo.pgsty.com/compatibility/) if your store uses any of them.
+**This needs the old MinIO image, on this machine or in the `minio-image.tar` of step 1.** It cannot be pulled again;
+without it there is no rollback.
+
+Put back only the image of the `minio` service, and keep the new compose files, env file and volumes. The compose files
+of the previous release do not serve: in the full and reference SMB stacks they do not give the Api the bucket, so
+every file uploaded since the upgrade answers 404, and in production they have no `media` volume, so the Api no longer
+sees the files it kept there.
+
+1. If `docker image ls minio/minio` shows nothing, run `docker load -i minio-image.tar`.
+2. Create `docker/minio-rollback.yml`. It gives the service the old image with its own entry point, and turns off the
+   health check, which calls a command only Silo has. The start command, `server /data`, is the same in both.
+
+   ```yaml
+   services:
+     minio:
+       image: minio/minio:latest
+       pull_policy: never
+       entrypoint: !reset null
+       healthcheck:
+         disable: true
+   ```
+
+3. Recreate the store alone, on the reference SMB stack (for the other two, use their compose file and drop
+   `--env-file`):
+
+   ```sh
+   docker compose -f docker/docker-compose.reference-smb.yml -f docker/minio-rollback.yml \
+     --env-file docker/.env.reference-smb --profile s3 up -d --no-deps minio
+   ```
+
+4. Download a file uploaded before the upgrade and one uploaded after it.
+
+Keep `-f docker/minio-rollback.yml` in every later Compose command of this stack: an `up` without it starts Silo again.
+MinIO reads the volume with the credentials you now use, new objects included. If anything is missing, restore the
+backup taken before the upgrade into an empty volume; that drops what was uploaded since. The old image has the flaws
+named above, and nothing checks its password or creates its bucket any more: keep port 9000 closed to other hosts.
+
+### What was measured
+
+On single-drive, unversioned, unencrypted buckets: objects written by MinIO 2025-07-23 read back unchanged, a changed
+root password with an existing access key, a kept lifecycle rule, the copy of local files, and the rollback above on the
+reference SMB stack, with a file uploaded before the upgrade and one uploaded after it. The official image being gone,
+the old side ran a third-party build of that MinIO release (`bitnamilegacy/minio`). Not measured: versioned or
+encrypted buckets, TLS, arm64, and data written by other MinIO releases. Read Silo's
+[compatibility page](https://silo.pgsty.com/compatibility/) if your store uses any of them.
 
 ## Keeping it current
 
@@ -104,4 +155,6 @@ stores and purge delete markers to wait ([#217](https://github.com/pgsty/silo/is
 store with no replication, and the release before it has the same fault.
 
 `scripts/check-compose-object-store.py` fails CI when a stack's store and its Api disagree on the bucket, the address
-or the credentials, when the image is not pinned, when a port is open to other hosts, or when a password ships.
+or the credentials, when the Api would not use path-style addresses, when the store does not start through
+`docker/start-object-store.sh` or that script does not create the bucket, when the store's data has no named volume,
+when the image is not pinned, when a port is open to other hosts, or when a password ships.

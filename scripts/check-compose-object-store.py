@@ -23,7 +23,11 @@ Rules:
   R4 every port the store publishes is bound to 127.0.0.1;
   R5 switched on, the Api's S3_BUCKET is the bucket the store creates, its S3_ENDPOINT is http://<store>:9000, and its
      AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are the store's root user and password;
-  R6 the bucket name the example suggests is the one the store creates by default.
+  R6 the bucket name the example suggests is the one the store creates by default;
+  R7 the store starts through docker/start-object-store.sh, mounted from the tree, and that script, run here with a stub
+     image entry point, creates the bucket in the data directory;
+  R8 the store's data directory is a named volume;
+  R9 the Api does not have S3_FORCE_PATH_STYLE=false: the store answers no <bucket>.<store> address.
 
 --root DIR checks another tree, which must be a git repository (tests).
 
@@ -37,6 +41,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -57,8 +62,10 @@ _BUCKET, _USER, _PASSWORD = "probe-bucket", "probe-user", "probe-password-012345
 # What Compose substitutes from the operator's shell or .env.
 _STORE_PROBES = {"S3_BUCKET": _BUCKET, "MINIO_ROOT_USER": _USER, "MINIO_ROOT_PASSWORD": _PASSWORD}
 # What a stack that hands the Api an env file lists there: a probe, or None for the example's own value.
-_API_PROBES = {"S3_BUCKET": _BUCKET, "S3_ENDPOINT": None, "AWS_ACCESS_KEY_ID": _USER,
+_API_PROBES = {"S3_BUCKET": _BUCKET, "S3_ENDPOINT": None, "S3_FORCE_PATH_STYLE": None, "AWS_ACCESS_KEY_ID": _USER,
                "AWS_SECRET_ACCESS_KEY": _PASSWORD}
+_START = "docker/start-object-store.sh"
+_START_IN_STORE = "/usr/local/bin/start-object-store.sh"
 _COMMENTED = re.compile(r"^#\s?([A-Z][A-Z0-9_]*)=(.*)$")
 _PINNED = re.compile(r"^[^@\s]+:[^@/\s]+@sha256:[0-9a-f]{64}$")
 
@@ -118,6 +125,39 @@ def store_of(services):
     return None, None
 
 
+def creates_bucket(script, command, env, tmp):
+    """Whether the start script, given the store's command and settings, makes the bucket and hands over."""
+    data, stub = os.path.join(tmp, "data"), os.path.join(tmp, "docker-entrypoint.sh")
+    os.mkdir(data)
+    with open(stub, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nexit 0\n")
+    os.chmod(stub, 0o755)
+    r = subprocess.run(["/bin/sh", script, command[0], data, *command[2:]], capture_output=True, check=False,
+                       env={"S3_BUCKET": env["S3_BUCKET"], "MINIO_ROOT_PASSWORD": env["MINIO_ROOT_PASSWORD"],
+                            "PATH": f"{tmp}:/usr/bin:/bin"})
+    return r.returncode == 0 and os.path.isdir(os.path.join(data, env["S3_BUCKET"]))
+
+
+def check_store_start(root, compose, name, store, tmp):
+    """Failure lines for R7 and R8, on the store as rendered with the profile on."""
+    failures = []
+    volumes = {v.get("target"): v for v in store.get("volumes") or []}
+    command = store.get("command") or []
+    script = os.path.join(root, _START)
+    mounted = volumes.get(_START_IN_STORE, {}).get("source") or ""
+    if store.get("entrypoint") != ["/bin/sh", _START_IN_STORE]:
+        failures.append(f"{compose}: {name} has entrypoint {store.get('entrypoint')}, not /bin/sh {_START_IN_STORE}; "
+                        "nothing would refuse a public password or create the bucket")
+    if os.path.realpath(mounted) != os.path.realpath(script) or not os.path.isfile(script):
+        failures.append(f"{compose}: {name} mounts '{mounted}' at {_START_IN_STORE}, not {_START}")
+    elif len(command) < 2 or not _env(store).get("S3_BUCKET") or not creates_bucket(script, command, _env(store), tmp):
+        failures.append(f"{compose}: {name} does not create its bucket at start ({_START} with command {command})")
+    data = volumes.get(command[1], {}) if len(command) > 1 else {}
+    if data.get("type") != "volume" or not data.get("source"):
+        failures.append(f"{compose}: {name} keeps no named volume at its data directory; recreating it loses the files")
+    return failures
+
+
 def check_stack(root, compose, tmp):
     """Failure lines for one compose file, or None when it ships no object store."""
     env = _wiring.render_env(root, (compose,))
@@ -174,7 +214,10 @@ def check_stack(root, compose, tmp):
         if not want or got != want:
             failures.append(f"{compose}: with the store on, {_API} has {key} '{got if got is not None else ''}', "
                             f"{name} needs '{want or ''}'")
-    return failures
+    # R9: Program.cs turns path style off on this one value.
+    if (api_env.get("S3_FORCE_PATH_STYLE") or "").lower() == "false":
+        failures.append(f"{compose}: with the store on, {_API} has S3_FORCE_PATH_STYLE 'false'; every upload would fail")
+    return failures + check_store_start(root, compose, name, on[name], tmp)
 
 
 def main(argv=None):
@@ -201,7 +244,8 @@ def main(argv=None):
         print(line)
     if failures:
         return 1
-    print(f"{_NAME}: {len(stacks)} stack(s) give the Api the bucket, address and credentials of the store they ship")
+    print(f"{_NAME}: {len(stacks)} stack(s) give the Api the bucket, address and credentials of the store they ship, and "
+          "the store creates the bucket")
     return 0
 
 

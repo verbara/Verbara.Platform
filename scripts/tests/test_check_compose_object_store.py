@@ -11,6 +11,7 @@ import unittest
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, os.pardir, os.pardir))
 _SCRIPT = os.path.join(_ROOT, "scripts", "check-compose-object-store.py")
+_START = os.path.join(_ROOT, "docker", "start-object-store.sh")
 _IMAGE = "example/store:1.0@sha256:" + "a" * 64
 
 _INLINE = """\
@@ -20,17 +21,25 @@ services:
     environment:
       S3_BUCKET: ${S3_BUCKET:-}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-${MINIO_ROOT_USER:-minioadmin}}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-${MINIO_ROOT_PASSWORD:-}}
   minio:
     image: IMAGE
+    entrypoint: ["/bin/sh", "/usr/local/bin/start-object-store.sh"]
+    command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
       S3_BUCKET: ${S3_BUCKET:-media}
+    volumes:
+      - storedata:/data
+      - ./start-object-store.sh:/usr/local/bin/start-object-store.sh:ro
     ports:
       - "${MINIO_BIND_ADDRESS:-127.0.0.1}:9000:9000"
     profiles: [s3]
+volumes:
+  storedata:
 """.replace("IMAGE", _IMAGE)
 _INLINE_EXAMPLE = """\
 # S3_BUCKET=media
@@ -43,6 +52,7 @@ _FROM_FILE = _INLINE.replace(_API_ENV, "    env_file: [.env.demo]\n", 1)
 _FROM_FILE_EXAMPLE = """\
 # S3_BUCKET=media
 # S3_ENDPOINT=http://minio:9000
+# S3_FORCE_PATH_STYLE=true
 # AWS_ACCESS_KEY_ID=minioadmin
 # AWS_SECRET_ACCESS_KEY=
 """
@@ -56,7 +66,10 @@ class ObjectStoreGuard(unittest.TestCase):
     def check(self, compose, example, extra_files=None):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, "docker"))
-            files = {"docker-compose.demo.yml": compose, ".env.demo.example": example, **(extra_files or {})}
+            with open(_START, encoding="utf-8") as fh:
+                start = fh.read()
+            files = {"docker-compose.demo.yml": compose, ".env.demo.example": example, "start-object-store.sh": start,
+                     **(extra_files or {})}
             for name, text in files.items():
                 with open(os.path.join(root, "docker", name), "w", encoding="utf-8") as fh:
                     fh.write(text)
@@ -127,6 +140,40 @@ class ObjectStoreGuard(unittest.TestCase):
 
     def test_fails_when_the_store_has_no_profile(self):
         self.broken("    profiles: [s3]\n", "", "starts without a profile")
+
+    def test_fails_when_the_store_does_not_start_through_the_script(self):
+        entrypoint = '    entrypoint: ["/bin/sh", "/usr/local/bin/start-object-store.sh"]\n'
+        for new in ("", '    entrypoint: ["docker-entrypoint.sh"]\n'):
+            with self.subTest(entrypoint=new):
+                self.broken(entrypoint, new, "has entrypoint")
+
+    def test_fails_when_the_start_script_is_not_mounted(self):
+        mount = "      - ./start-object-store.sh:/usr/local/bin/start-object-store.sh:ro\n"
+        self.broken(mount, "", "mounts ''")
+        self.broken(mount, mount.replace("./start", "./other"), "other-object-store.sh' at")
+
+    def test_fails_when_the_bucket_is_not_created(self):
+        with open(_START, encoding="utf-8") as fh:
+            start = fh.read()
+        make = 'mkdir -p "$2/$bucket"\n'
+        self.assertIn(make, start)
+        for new in ("", 'mkdir -p "$2/other"\n', make + "exit 1\n"):
+            with self.subTest(script=new):
+                r = self.check(_INLINE, _INLINE_EXAMPLE, {"start-object-store.sh": start.replace(make, new)})
+                self.assert_fails(r, "does not create its bucket")
+        self.broken("    command: server /data --console-address \":9001\"\n", "", "does not create its bucket")
+        self.broken("      S3_BUCKET: ${S3_BUCKET:-media}\n", "", "does not create its bucket")
+
+    def test_fails_when_the_data_volume_is_missing(self):
+        self.broken("      - storedata:/data\n", "", "keeps no named volume")
+        self.broken("storedata:/data", "storedata:/elsewhere", "keeps no named volume")
+        self.broken("      - storedata:/data\n", "      - /data\n", "keeps no named volume")
+        self.broken("      - storedata:/data\n", "      - ./data:/data\n", "keeps no named volume")
+
+    def test_fails_when_path_style_is_off(self):
+        self.broken("S3_FORCE_PATH_STYLE:-true", "S3_FORCE_PATH_STYLE:-false", "S3_FORCE_PATH_STYLE 'false'")
+        example = _FROM_FILE_EXAMPLE.replace("PATH_STYLE=true", "PATH_STYLE=False")
+        self.assert_fails(self.check(_FROM_FILE, example), "S3_FORCE_PATH_STYLE 'false'")
 
     def test_a_required_password_that_stops_the_stack_without_the_store_is_an_error(self):
         compose = _INLINE.replace("MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}",

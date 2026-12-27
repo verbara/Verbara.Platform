@@ -281,7 +281,7 @@ services:
 
   # Bundled S3-compatible object store, opt-in (--profile s3): Silo, the maintained fork of MinIO, whose image is no
   # longer published. The service keeps the name `minio` and reads an existing MinIO volume in place. It holds media
-  # files only; call recordings stay on their own volume. Pinned by tag and digest: nothing bumps it by itself.
+  # files only, never call recordings. Pinned by tag and digest: nothing bumps it by itself.
   # Upgrade, backup and rollback: docs/operations/bundled-object-store.md.
   # The Api reads its side (S3_BUCKET, S3_ENDPOINT, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY) from .env.production;
   # the values here come from the shell or docker/.env and must match them.

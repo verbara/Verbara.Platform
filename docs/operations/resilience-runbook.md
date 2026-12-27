@@ -54,7 +54,7 @@ For each deployed environment, monitor:
 
 **Symptom:** `asterisk_sdk_resilience_circuit_opened_total{policy="storage.s3"}` increments during peak hours.
 
-**What it means:** The S3 service (AWS S3, or the bundled object store) is returning throttling or timeouts. The AWS SDK's built-in retry is disabled (`RetryMode.None`) by design in Platform — ResiliencePolicy owns retry — so this is a real capacity signal, not double-retry noise.
+**What it means:** The S3 service (AWS S3, or the bundled object store) is returning throttling or timeouts. The AWS SDK's built-in retry is disabled (`MaxErrorRetry = 0`) by design in Platform — ResiliencePolicy owns retry — so this is a real capacity signal, not double-retry noise.
 
 **Checklist:**
 1. Bundled object store (`docker compose ... --profile s3`, service `minio`): check that it is healthy, its CPU and disk, and that the Api has its password ([bundled-object-store.md](bundled-object-store.md)). It is a single node: under sustained load, move to an external S3 service.

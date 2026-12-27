@@ -37,7 +37,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   files uploaded before answer 404 until they are copied. `.env.production.example` no longer sets
   `S3_BUCKET=recordings`: a copy of it that still does needs the two `AWS_*` lines, or the `S3_*` lines commented out.
   Before upgrading a store in use, save the old image, stop mirror jobs, review its lifecycle rules and back up its
-  volume: `docs/operations/bundled-object-store.md`.
+  volume: `docs/operations/bundled-object-store.md`. To go back, put the old image back on the `minio` service only:
+  the previous compose files lose the files uploaded since.
 - **Helm: the chart runs one Api replica by default.** `api.replicas` goes from 2 to 1, `api.hpa.enabled` from `true`
   to `false` and `api.hpa.minReplicas` from 2 to 1, and the Api's PodDisruptionBudget renders only when the Api runs
   two or more replicas (one available pod over one replica blocked every node drain). One replica with one active

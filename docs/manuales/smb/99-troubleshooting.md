@@ -429,6 +429,8 @@ El script ya existe en `scripts/backup-pg.sh` con rotación a 30 días.
    - **Poné `MINIO_ROOT_PASSWORD` en el `.env`.** Si ya tenías una propia, dejá la misma. Si usabas la default `minioadmin`, generá una (`openssl rand -hex 32`): el almacén ya no arranca con la default, y los objetos y las claves de acceso existentes siguen funcionando.
    - **Decidí `S3_BUCKET`.** Antes el compose no se lo pasaba al Api y no tenía efecto. Ahora, si está en tu `.env`, el Api guarda y busca los archivos de media en ese bucket: los que ya estaban en `verbara_media` responden 404 hasta que los copies. Si no lo querés, comentalo.
    - **Los puertos 9000 y 9001 quedan sólo en `127.0.0.1`.** Para llegar desde otra máquina, `MINIO_BIND_ADDRESS`.
+   - **Agregá `--profile s3` al `pull` y al `up` de §9.4.** Sin el perfil el almacén no arranca y, con `S3_BUCKET` puesto, toda subida y descarga de media falla.
+   - **Para volver atrás sólo el almacén, no uses el compose anterior:** no le pasa `S3_BUCKET` al Api y lo subido después de actualizar responde 404. Seguí "Roll back the store" del documento de abajo; necesita la imagen vieja que guardaste.
 
    Los pasos completos, la copia de los archivos y el rollback: `docs/operations/bundled-object-store.md`. Si no usás el perfil `s3`, no hay nada que hacer, salvo comentar `S3_BUCKET` si lo habías puesto en el `.env`.
 
@@ -476,6 +478,7 @@ $ dc build asterisk
 
 # Pull + up; recrear el gateway para que tome su configuración nueva.
 # --ignore-buildable: la imagen de Asterisk no se publica (sin el flag el pull falla)
+# Si usás el almacén de objetos (§9.1, paso 9): dc --profile s3 pull … y dc --profile s3 up …
 $ dc pull --ignore-buildable
 $ dc up -d --wait
 $ dc up -d --force-recreate nginx-gateway
