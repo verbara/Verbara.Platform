@@ -264,7 +264,7 @@ public sealed class CallbackRescueOutcomeApplierTests
     {
         using var rig = new OutcomeApplierRig();
         var entry = await rig.SeedAttemptAsync(rowLinkedId: LinkedLeg);
-        rig.CallLiveness.SetUp(LinkedLeg, up: true);
+        rig.CallLiveness.Set(LinkedLeg, RescueCallState.Answered);
 
         await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None);
 

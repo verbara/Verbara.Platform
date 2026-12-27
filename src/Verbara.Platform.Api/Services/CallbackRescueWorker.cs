@@ -515,7 +515,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
             return;
         }
 
-        // Not decided yet (the leg is up and its row could not be linked): the entry stays, and the next sweep asks again.
+        // Not decided yet (nobody answered the leg, or it is up and its row could not be linked): the entry stays, and the
+        // next sweep asks again.
         if (await _applier.ApplyDeadlineAsync(entry, decided?.Outcome, ct).ConfigureAwait(false) != RescueOutcomeStep.NotReturned)
             _registry.Forget(entry.ActionId);
     }

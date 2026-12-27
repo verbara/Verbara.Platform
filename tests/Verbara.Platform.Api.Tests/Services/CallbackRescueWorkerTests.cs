@@ -570,7 +570,7 @@ public sealed class CallbackRescueWorkerTests
         var row = (await ctx.RescueRowsAsync()).Single();
         row.VoiceLinkedId = send.DialId;
         await ctx.Store.SaveAsync(row, CancellationToken.None);
-        ctx.CallLiveness.SetUp(send.DialId, up: true);
+        ctx.CallLiveness.Set(send.DialId, RescueCallState.Answered);
 
         await ctx.RunAsync(send.Deadline - ctx.Now + TimeSpan.FromSeconds(5));
 

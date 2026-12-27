@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -260,8 +262,17 @@ internal sealed class RescueReplayRig : IDisposable
         new(sessions, Pool, store ?? Store, Contacts, contactStore ?? Substitute.For<IContactStore>(), Substitute.For<IAgentStore>(), queues ?? _queues,
             Substitute.For<IAgentCapacityService>(), EventBus, Leader, Clock, NullLogger<VoiceConversationBridge>.Instance, Time);
 
-    public static CallSession Session(string sessionId, string linkedId) =>
-        new(sessionId, linkedId, PrimaryNode, CallDirection.Inbound);
+    /// <summary>A session of this pod, <c>Created</c> as a new one is, or moved to <paramref name="state"/>.</summary>
+    public static CallSession Session(string sessionId, string linkedId, CallSessionState state = CallSessionState.Created)
+    {
+        var session = new CallSession(sessionId, linkedId, PrimaryNode, CallDirection.Inbound);
+        if (state != CallSessionState.Created)
+            SetState(session, state);                         // the session manager's own write; its setter is internal to the Sdk
+        return session;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_State")]
+    private static extern void SetState(CallSession session, CallSessionState state);
 
     /// <summary>
     /// Yields between steps. <see cref="FakeTimeProvider.Advance"/> runs due timer callbacks on the calling thread, so
@@ -296,27 +307,15 @@ internal sealed class RescueReplayRig : IDisposable
 }
 
 /// <summary>
-/// A settable <see cref="IRescueCallLiveness"/>: the linked ids whose call is still up. An unlinked row is asked by its
-/// dialed leg's channel id.
+/// A settable <see cref="IRescueCallLiveness"/>: the state of each linked id's call, <see cref="RescueCallState.Gone"/> until
+/// a test says otherwise. An unlinked row is asked by its dialed leg's channel id.
 /// </summary>
 internal sealed class FakeRescueCallLiveness : IRescueCallLiveness
 {
-    private readonly HashSet<string> _up = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, RescueCallState> _states = new(StringComparer.Ordinal);
 
-    public void SetUp(string linkedId, bool up)
-    {
-        lock (_up)
-        {
-            if (up)
-                _up.Add(linkedId);
-            else
-                _up.Remove(linkedId);
-        }
-    }
+    public void Set(string linkedId, RescueCallState state) => _states[linkedId] = state;
 
-    public Task<bool> IsCallUpAsync(string? linkedId, string channelId, CancellationToken ct)
-    {
-        lock (_up)
-            return Task.FromResult(_up.Contains(string.IsNullOrEmpty(linkedId) ? channelId : linkedId));
-    }
+    public Task<RescueCallState> GetCallStateAsync(string? linkedId, string channelId, CancellationToken ct) =>
+        Task.FromResult(_states.GetValueOrDefault(string.IsNullOrEmpty(linkedId) ? channelId : linkedId));
 }

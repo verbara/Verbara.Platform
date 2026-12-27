@@ -9,6 +9,7 @@ using Verbara.Platform.Core;
 using Verbara.Platform.Storage.InMemory;
 using Verbara.Platform.Storage.TestSupport;
 using Verbara.Sdk.Ami.Responses;
+using Verbara.Sdk.Sessions;
 using Verbara.Sdk.Sessions.Manager;
 
 namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
@@ -195,6 +196,30 @@ public sealed class RescueOutcomeSurvivalTests
         await call.AssertAnsweredOnceAsync("nothing is applied again");
     }
 
+    // Verify P3-4, accepted (design, Risks): a write that committed before its call threw keeps the right outcome and loses its
+    // audit, because an audit is written at most once, after a transition that returned.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Outcome_ShouldKeepTheDecisionAndWriteNoAudit_WhenItsWriteCommitsAndThenThrows(bool answered)
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.Store.AfterRescueStep = Blips(1);
+
+        await (answered ? call.ReplayAnswerAsync() : call.ReplayBusyAsync());
+        var decided = await call.OriginalAsync();
+        await call.Rig.RunAsync(TimeSpan.FromSeconds(20));    // the re-delivery finds the step already done
+
+        decided.Metadata.Should().NotContainKeys(CallbackRescueKeys.DialRecord);
+        if (answered)
+            decided.State.Should().Be(ConversationState.Resolved);
+        else
+            decided.Metadata.Should().ContainKey(CallbackRescueKeys.NextAttemptAt).And.NotContainKey(CallbackRescueKeys.CallbackStuck);
+        (await call.OriginalAsync()).Should().BeEquivalentTo(decided, "no second transition changed the original");
+        call.Rig.Audit.ReceivedCalls().Should().BeEmpty("the transition that decided the attempt never returned");
+        call.Rig.Observer.IsTracking(call.Entry.ActionId).Should().BeFalse("the re-delivery's transition returned, lost");
+    }
+
     // Audit round 7, P2: past the re-deliveries only the pending sweep applied a held outcome, and that sweep does not list
     // an original a human closed.
 
@@ -339,7 +364,8 @@ public sealed class RescueOutcomeSurvivalTests
         await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
         await call.PassRowSettleAsync();
 
-        (await call.AssertEscalatedOnceAsync()).Should().Contain("rescue_conversation", call.Entry.RescueId.Value);
+        (await call.AssertEscalatedOnceAsync()).Should().Contain("rescue_conversation", call.Entry.RescueId.Value)
+            .And.NotContainKey("observed_outcome", "the audit carries one of the two fields, never both");
         await call.AssertRowKeptUnlinkedAsync();
         await call.AssertSettledForGoodAsync();
     }
@@ -488,7 +514,7 @@ public sealed class RescueOutcomeSurvivalTests
     public async Task Deadline_ShouldReadThePodLocalSession_WhenAsteriskAnswersSuccessWithAnEmptyState()
     {
         using var call = await DialedRescue.CreateAsync();
-        call.HoldLiveSession();                               // the row is unlinked: the session is found by the channel id
+        call.HoldLiveSession();                               // Queued; the row is unlinked: found by the channel id
         call.LegIs("");
 
         await call.RunToFirstSweepAfterTheDeadlineAsync();
@@ -576,6 +602,168 @@ public sealed class RescueOutcomeSurvivalTests
         await call.RunToFirstSweepAfterTheDeadlineAsync();
 
         (await call.AssertEscalatedOnceAsync()).Should().NotContainKey("rescue_conversation", "there is no row to check");
+    }
+
+    // Verify P2-2: a dial that left late still rings at the deadline. Only Up is a customer who answered.
+
+    [Theory]
+    [InlineData("Ringing")]
+    [InlineData("Down")]
+    public async Task Deadline_ShouldStayUndecided_WhenTheLegIsNotAnswered(string state)
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs(state);
+
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+        await call.AssertStillInFlightAsync("nobody answered yet");
+        call.Rig.Observer.IsTracking(call.Entry.ActionId).Should().BeTrue("the outcome can still arrive");
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+
+        await call.AssertStillInFlightAsync("each sweep asks again until the stale bound");
+        call.Rig.Connection.GetVars.Count(a => a.Channel == call.Entry.ChannelId).Should().Be(12, "one query per sweep, 65 s to 120 s");
+        call.Rig.Dials.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData("Ringing")]
+    [InlineData("Down")]
+    public async Task Outcome_ShouldScheduleTheSecondCall_WhenABusyArrivesAfterAnUndecidedDeadline(string state)
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs(state);
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+
+        await call.ReplayBusyAsync();
+        call.LegEnded();
+        await call.Rig.RunAsync(TimeSpan.FromSeconds(65));
+
+        call.Rig.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "busy");
+        call.Rig.AuditsOf("conversation.callback.enqueued").Should().BeEmpty("nobody answered");
+        call.Rig.AuditsOf("conversation.callback.escalated").Should().BeEmpty();
+        call.Rig.Dials.Should().HaveCount(2, "a busy line is called a second time");
+        (await call.RowAsync()).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Outcome_ShouldLinkAndResolveOnce_WhenTheCustomerAnswersAfterAnUndecidedDeadline()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Ringing");
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+
+        call.LegIs("Up");
+        await call.ReplayAnswerAsync();
+        await call.Rig.RunAsync(2 * RescueReplayRig.SweepInterval);
+
+        await call.AssertAnsweredOnceAsync("the customer answered a call that left late");
+    }
+
+    [Theory]
+    [InlineData("Ringing", false)]
+    [InlineData("Ringing", true)]
+    [InlineData("Down", false)]
+    public async Task Deadline_ShouldEscalateNoOutcomeAndKeepTheRow_WhenTheLegIsStillUnansweredPastTheStaleBound(string state, bool linked)
+    {
+        using var call = await DialedRescue.CreateAsync();
+        if (linked)
+            await call.LinkRowAsync();
+        call.LegIs(state);
+
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        (await call.OriginalAsync()).Metadata.Should().Contain(CallbackRescueKeys.DialActionId, call.Entry.ActionId, "still undecided");
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+        await call.PassRowSettleAsync();
+
+        (await call.AssertEscalatedOnceAsync()).Should().Contain("rescue_conversation", call.Entry.RescueId.Value)
+            .And.NotContainKey("observed_outcome");
+        var row = await call.RowAsync();
+        row.Should().NotBeNull("the phone may still be answered, so the row is kept");
+        row!.State.Should().Be(ConversationState.Queued);
+        row.VoiceLinkedId.Should().Be(linked ? call.Entry.ChannelId : null);
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldStayUndecidedThenKeepTheRow_WhenTheQueryFailsAndThisPodsSessionNeverReachedTheQueue()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.HoldLiveSession(CallSessionState.Created);       // an originated leg that rings stays Created in the Sdk
+        call.LegIs("");
+
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+        await call.AssertStillInFlightAsync("the dialplan runs only after the answer, so nobody answered yet");
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        await call.AssertStillInFlightAsync("still inside the stale bound");
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+        await call.PassRowSettleAsync();
+
+        (await call.AssertEscalatedOnceAsync()).Should().Contain("rescue_conversation", call.Entry.RescueId.Value);
+        await call.AssertRowKeptUnlinkedAsync();
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldEscalateNoOutcomeWithNoSecondCall_WhenAReplicaWithoutTheEntryFindsTheLegRingingThenGone()
+    {
+        // The lease moved: this replica never placed the call, so it hears no outcome of it.
+        using var call = await DialedRescue.CreateAsync();
+        using var other = new RescueReplayRig(
+            call.Store, queueId: call.Rig.QueueId, time: call.Rig.Time, callSessions: Substitute.For<ICallSessionManager>());
+        call.Rig.Time.Advance(TimeSpan.FromSeconds(64));
+        other.Connection.OnGetVar = static asked => new GetVarResponse { Response = "Success", Variable = asked.Variable, Value = "Ringing" };
+
+        await other.RunAsync(TimeSpan.FromSeconds(1));
+        other.Connection.GetVars.Should().ContainSingle("the first sweep past the deadline asked Asterisk");
+        await call.AssertStillInFlightAsync("the phone still rings");
+        other.Audit.ReceivedCalls().Should().BeEmpty();
+        other.Connection.OnGetVar = null;                     // the leg ended; its busy went to the replica that placed it
+        await other.RunAsync(TimeSpan.FromMinutes(3));
+
+        other.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "no_outcome");
+        other.AuditsOf("conversation.callback.escalated").Should().ContainSingle().Which.Should().Contain("reason", "no_outcome");
+        (await call.RowAsync()).Should().BeNull("no call is behind the row");
+        other.Dials.Should().BeEmpty();
+        call.Rig.Dials.Should().ContainSingle();
+    }
+
+    // Verify P3-1, P3-2: a failure this replica observed and could not write is past its stale bound.
+
+    [Theory]
+    [InlineData("")]                                          // the query failed: this pod's session would say answered
+    [InlineData("Up")]
+    [InlineData("Ringing")]
+    public async Task Deadline_ShouldEscalateAndAskNothing_WhenTheExpiredOutcomeIsAFailure(string state)
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.HoldLiveSession();                               // stale: it never ended
+        call.LegIs(state);
+
+        await call.ExpireABusyOutcomeAsync();
+
+        (await call.AssertEscalatedOnceAsync()).Should().NotContainKey("rescue_conversation", "no row is kept");
+        (await call.RowAsync()).Should().BeNull("nobody is on the line");
+        call.Rig.Connection.GetVars.Should().BeEmpty("the observed failure already says what the phone did");
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Deadline_ShouldRemoveTheLinkedRow_WhenTheExpiredOutcomeIsAFailure(bool abandoned)
+    {
+        using var call = await DialedRescue.CreateAsync();
+        await call.LinkRowAsync();                            // the bridge tracked the failed leg
+        if (abandoned)
+        {
+            var row = (await call.RowAsync())!;
+            row.TransitionTo(ConversationState.Abandoned, call.Rig.Time.GetUtcNow());
+            await call.Store.SaveAsync(row, CancellationToken.None);
+        }
+
+        await call.ExpireABusyOutcomeAsync();
+
+        (await call.AssertEscalatedOnceAsync()).Should().NotContainKey("observed_outcome", "only an observed answer is named")
+            .And.NotContainKey("rescue_conversation");
+        (await call.RowAsync()).Should().BeNull("the observed failure proves nobody is on the call");
     }
 
     [Fact]
@@ -728,10 +916,10 @@ internal sealed class DialedRescue : IDisposable
     /// <summary>Asterisk knows no channel by the dialed leg's id (the replay connection's default answer).</summary>
     public void LegEnded() => Rig.Connection.OnGetVar = null;
 
-    /// <summary>This pod holds a session of the call that has not ended.</summary>
-    public void HoldLiveSession()
+    /// <summary>This pod holds a session of the call that has not ended, by default one that reached the queue.</summary>
+    public void HoldLiveSession(CallSessionState state = CallSessionState.Queued)
     {
-        var session = RescueReplayRig.Session("s-rescue", Entry.ChannelId);
+        var session = RescueReplayRig.Session("s-rescue", Entry.ChannelId, state);
         _sessions.GetByLinkedId(Entry.ChannelId).Returns(session);
     }
 
@@ -745,6 +933,20 @@ internal sealed class DialedRescue : IDisposable
     public Task RunToFirstSweepAfterTheDeadlineAsync() => RunToAsync(Entry.StartedAt + TimeSpan.FromSeconds(65));
 
     public Task RunToLastSweepBeforeTheStaleBoundAsync() => RunToAsync(Entry.StartedAt + TimeSpan.FromSeconds(120));
+
+    /// <summary>
+    /// A busy outcome is observed and every write of it fails until its stale bound; the store then recovers, the first sweep
+    /// past the bound runs, and <c>RowSettle</c> passes.
+    /// </summary>
+    public async Task ExpireABusyOutcomeAsync()
+    {
+        Store.BeforeRescueStep = static () => throw RescueOutcomeSurvivalTests.Blip();
+        await ReplayBusyAsync();
+        await RunToLastSweepBeforeTheStaleBoundAsync();
+        Store.BeforeRescueStep = null;
+        await Rig.RunAsync(RescueReplayRig.SweepInterval);
+        await PassRowSettleAsync();
+    }
 
     public Task PassRowSettleAsync() => Rig.RunAsync(Rig.Rescue.RowSettle);
 

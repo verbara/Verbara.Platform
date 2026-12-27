@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -46,11 +45,11 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
     // ─── Asterisk's own bytes ─────────────────────────────────────────────────────────────────────────────────────
 
     [Theory]
-    [InlineData("up", false, true)]
-    [InlineData("up", true, true)]
-    [InlineData("gone", false, false)]
-    [InlineData("gone", true, false)]   // the session is stale: the gap that lost the outcome lost the hangup too
-    public async Task IsCallUpAsync_ShouldFollowAsterisk_WhenItAnswersWithTheCapturedBytes(string moment, bool holdsSession, bool expected)
+    [InlineData("up", false, "Answered")]
+    [InlineData("up", true, "Answered")]
+    [InlineData("gone", false, "Gone")]
+    [InlineData("gone", true, "Gone")]   // the session is stale: the gap that lost the outcome lost the hangup too
+    public async Task GetCallStateAsync_ShouldFollowAsterisk_WhenItAnswersWithTheCapturedBytes(string moment, bool holdsSession, string expected)
     {
         var (frame, token) = Captured(moment);
         var peer = new ScriptedAmiPeer { AnswerGetVar = actionId => frame.Replace(token, actionId, StringComparison.Ordinal) };
@@ -59,7 +58,7 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
         if (holdsSession)
             HoldLiveSession(Leg);
 
-        (await _sut.IsCallUpAsync(Leg, Leg, CancellationToken.None)).Should().Be(expected);
+        (await _sut.GetCallStateAsync(Leg, Leg, CancellationToken.None)).ToString().Should().Be(expected);
 
         peer.GetVars.Should().ContainSingle().Which.Should().Contain("Channel", Leg).And.Contain("Variable", "CHANNEL(state)");
         _logs.Records.Should().BeEmpty("Asterisk answered");
@@ -67,18 +66,41 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
     }
 
     [Theory] // not captured: the empty Value that the probe's reading names, and a state other than Up
-    [InlineData("Response: Success\r\nActionID: {0}\r\nVariable: CHANNEL(state)\r\nValue: ", false, 1)]
-    [InlineData("Response: Success\r\nActionID: {0}\r\nVariable: CHANNEL(state)\r\nValue: Ringing", true, 0)]
-    [InlineData("Response: Error\r\nActionID: {0}\r\nMessage: Permission denied", false, 1)]
-    public async Task IsCallUpAsync_ShouldReadOnlyANamedStateAsUp_WhenTheAnswerIsParsedByTheSdk(string frame, bool expected, int logged)
+    [InlineData("Response: Success\r\nActionID: {0}\r\nVariable: CHANNEL(state)\r\nValue: ", "Gone", 1)]
+    [InlineData("Response: Success\r\nActionID: {0}\r\nVariable: CHANNEL(state)\r\nValue: Ringing", "Unanswered", 0)]
+    [InlineData("Response: Success\r\nActionID: {0}\r\nVariable: CHANNEL(state)\r\nValue: Up", "Answered", 0)]
+    [InlineData("Response: Error\r\nActionID: {0}\r\nMessage: Permission denied", "Gone", 1)]
+    public async Task GetCallStateAsync_ShouldReadOnlyUpAsAnswered_WhenTheAnswerIsParsedByTheSdk(string frame, string expected, int logged)
     {
         var peer = new ScriptedAmiPeer { AnswerGetVar = actionId => frame.Replace("{0}", actionId, StringComparison.Ordinal) };
         await using var connection = await ScriptedAmiPeer.ConnectAsync(peer);
         UsePrimary(connection);
 
-        (await _sut.IsCallUpAsync(null, Leg, CancellationToken.None)).Should().Be(expected);
+        (await _sut.GetCallStateAsync(null, Leg, CancellationToken.None)).ToString().Should().Be(expected);
 
         QueryFailures().Should().Be(logged);
+    }
+
+    // rescue-callback-follow-ups, verify P2-2: only Up is a customer who answered; the leg of a late dial can still ring.
+    [Theory]
+    [InlineData("Up", "Answered")]
+    [InlineData(" up ", "Answered")]
+    [InlineData("Ringing", "Unanswered")]
+    [InlineData("Down", "Unanswered")]
+    [InlineData("Ring", "Unanswered")]
+    [InlineData("Busy", "Unanswered")]
+    [InlineData("Rsrvd", "Unanswered")]
+    [InlineData("Unknown (7)", "Unanswered")]
+    public async Task GetCallStateAsync_ShouldBeAnsweredOnlyForUp_WhenAsteriskNamesAState(string state, string expected)
+    {
+        _ami.OnGetVar = _ => new GetVarResponse { Response = "Success", Value = state };
+        UsePrimary(_ami);
+        HoldLiveSession(Leg);
+
+        (await _sut.GetCallStateAsync(Leg, Leg, CancellationToken.None)).ToString().Should().Be(expected);
+
+        _logs.Records.Should().BeEmpty("Asterisk answered");
+        _sessions.DidNotReceiveWithAnyArgs().GetByLinkedId(default!);
     }
 
     // ─── A failed query: one log line, then this pod's session ────────────────────────────────────────────────────
@@ -102,14 +124,14 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
 
     [Theory]
     [MemberData(nameof(EveryFailure))]
-    public async Task IsCallUpAsync_ShouldLogOnceAndReadThisPodsSession_WhenTheQueryFailed(Failure failure, bool linked, bool holdsSession)
+    public async Task GetCallStateAsync_ShouldLogOnceAndReadThisPodsSession_WhenTheQueryFailed(Failure failure, bool linked, bool holdsSession)
     {
         await using var connection = await FailAsync(failure);
         const string RowLink = "linked-elsewhere";
         if (holdsSession)
             HoldLiveSession(linked ? RowLink : Leg);
 
-        var asked = _sut.IsCallUpAsync(linked ? RowLink : null, Leg, CancellationToken.None);
+        var asked = _sut.GetCallStateAsync(linked ? RowLink : null, Leg, CancellationToken.None);
         if (failure == Failure.Timeout)
         {
             _time.Advance(SessionRescueCallLiveness.QueryTimeout - TimeSpan.FromMilliseconds(1));
@@ -117,33 +139,39 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
             _time.Advance(TimeSpan.FromMilliseconds(1));
         }
 
-        (await asked.WaitAsync(HangGuard)).Should().Be(holdsSession);
+        (await asked.WaitAsync(HangGuard)).Should().Be(holdsSession ? RescueCallState.Answered : RescueCallState.Gone);
 
         QueryFailures().Should().Be(1);
         _logs.Records.Should().ContainSingle();
     }
 
     [Theory]
-    [InlineData(CallSessionState.Completed)]
-    [InlineData(CallSessionState.Failed)]
-    [InlineData(CallSessionState.TimedOut)]
-    public async Task IsCallUpAsync_ShouldBeNotUp_WhenTheQueryFailedAndThisPodsSessionEnded(CallSessionState state)
+    [InlineData(CallSessionState.Created, "Unanswered")]      // an originated leg that rings stays Created in the Sdk
+    [InlineData(CallSessionState.Dialing, "Unanswered")]
+    [InlineData(CallSessionState.Ringing, "Unanswered")]
+    [InlineData(CallSessionState.Queued, "Answered")]         // the dialplan runs only after the answer
+    [InlineData(CallSessionState.Connected, "Answered")]
+    [InlineData(CallSessionState.OnHold, "Answered")]
+    [InlineData(CallSessionState.Completed, "Gone")]
+    [InlineData(CallSessionState.Failed, "Gone")]
+    [InlineData(CallSessionState.TimedOut, "Gone")]
+    public async Task GetCallStateAsync_ShouldFollowThisPodsSession_WhenTheQueryFailed(CallSessionState state, string expected)
     {
-        var ended = RescueReplayRig.Session("s-1", Leg);
-        SetState(ended, state);                               // the session manager's own write; its setter is internal to the Sdk
-        _sessions.GetByLinkedId(Leg).Returns(ended);
+        HoldSession(Leg, state);
 
-        (await _sut.IsCallUpAsync(Leg, Leg, CancellationToken.None)).Should().BeFalse();
+        (await _sut.GetCallStateAsync(Leg, Leg, CancellationToken.None)).ToString().Should().Be(expected);
+
+        QueryFailures().Should().Be(1);
     }
 
     [Fact]
-    public async Task IsCallUpAsync_ShouldThrowAndReadNoSession_WhenTheCallerCancels()
+    public async Task GetCallStateAsync_ShouldThrowAndReadNoSession_WhenTheCallerCancels()
     {
         // The host stops while Asterisk is asked: that is no answer, and must not decide the attempt.
         await using var connection = await UseSilentPeerAsync();
         HoldLiveSession(Leg);
         using var stopping = new CancellationTokenSource();
-        var asked = _sut.IsCallUpAsync(Leg, Leg, stopping.Token);
+        var asked = _sut.GetCallStateAsync(Leg, Leg, stopping.Token);
 
         await stopping.CancelAsync();
 
@@ -153,16 +181,16 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
     }
 
     [Fact]
-    public async Task IsCallUpAsync_ShouldLookTheConnectionUpOnEachQuery_WhenThePrimaryServerAppearsAfterConstruction()
+    public async Task GetCallStateAsync_ShouldLookTheConnectionUpOnEachQuery_WhenThePrimaryServerAppearsAfterConstruction()
     {
         // The host builds this service with no telephony configured; nothing is resolved until a deadline asks.
-        (await _sut.IsCallUpAsync(null, Leg, CancellationToken.None)).Should().BeFalse();
+        (await _sut.GetCallStateAsync(null, Leg, CancellationToken.None)).Should().Be(RescueCallState.Gone);
         QueryFailures().Should().Be(1);
 
         _ami.OnGetVar = static _ => new GetVarResponse { Response = "Success", Value = "Up" };
         UsePrimary(_ami);
 
-        (await _sut.IsCallUpAsync(null, Leg, CancellationToken.None)).Should().BeTrue();
+        (await _sut.GetCallStateAsync(null, Leg, CancellationToken.None)).Should().Be(RescueCallState.Answered);
         QueryFailures().Should().Be(1);
     }
 
@@ -197,9 +225,12 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
     private void UsePrimary(IAmiConnection connection) =>
         _pool.AddExistingServer("primary", new VerbaraServer(connection, NullLogger<VerbaraServer>.Instance));
 
-    private void HoldLiveSession(string linkedId)
+    /// <summary>This pod holds a session of an answered call that has not ended.</summary>
+    private void HoldLiveSession(string linkedId) => HoldSession(linkedId, CallSessionState.Queued);
+
+    private void HoldSession(string linkedId, CallSessionState state)
     {
-        var session = RescueReplayRig.Session("s-1", linkedId);
+        var session = RescueReplayRig.Session("s-1", linkedId, state);
         _sessions.GetByLinkedId(linkedId).Returns(session);
     }
 
@@ -212,9 +243,6 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
         var node = JsonNode.Parse(File.ReadAllText(path))!["frames"]!.AsArray().Single(f => f!["moment"]!.GetValue<string>() == moment)!;
         return (node["frame"]!.GetValue<string>(), node["actionId"]!.GetValue<string>());
     }
-
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_State")]
-    private static extern void SetState(CallSession session, CallSessionState state);
 
     public void Dispose()
     {

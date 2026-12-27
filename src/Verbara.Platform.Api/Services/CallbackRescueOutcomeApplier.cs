@@ -27,9 +27,10 @@ namespace Verbara.Platform.Api.Services;
 ///   <item>the customer already back in another open conversation (design D7) → marker cleared, <c>callbackCancelled</c>,
 ///   original resolved, <c>conversation.callback.cancelled</c> naming that conversation, reason <c>returned</c>; the same
 ///   for a newer drop of the customer, reason <c>superseded</c> (rescue-callback-follow-ups, design D1, D2);</item>
-///   <item>no outcome by the deadline → answered when an agent took the row or Asterisk reports the dialed leg up (the row
-///   linked first, as above; rescue-callback-follow-ups, design D6), else <c>conversation.callback.failed</c>
-///   (<c>no_outcome</c>) and escalated <c>no_outcome</c>.</item>
+///   <item>no outcome by the deadline → answered when an agent took the row or Asterisk reports the dialed leg <c>Up</c> (the
+///   row linked first, as above; rescue-callback-follow-ups, design D6); undecided until the stale bound while the leg exists
+///   and nobody answered it; else <c>conversation.callback.failed</c> (<c>no_outcome</c>) and escalated
+///   <c>no_outcome</c>.</item>
 /// </list>
 /// </summary>
 internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeSink, IDisposable
@@ -136,7 +137,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
 
     /// <summary>
     /// Removes the rescue row of a failed dial whose original left WrapUp (a person closed or resolved it) before the outcome
-    /// could be written: no transition can win any more, and an observed failure proves nobody is on that call.
+    /// could be written, or whose attempt its deadline settled: an observed failure proves nobody is on that call.
     /// </summary>
     public Task RemoveFailedRowAsync(RescueDialEntry entry)
     {
@@ -179,18 +180,21 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
 
     /// <summary>
     /// The deadline of the attempt <paramref name="entry"/> passed with no outcome applied (design D2; rescue-callback-follow-ups,
-    /// design D6): the attempt is answered when its rescue row was taken by an agent, or when the dialed leg is up and its call
-    /// is tracked by a conversation (<see cref="EnsureRowLinkedAsync"/>). While that link fails the attempt is left undecided
-    /// (<see cref="RescueOutcomeStep.NotReturned"/>) for a later sweep, until the stale bound; past it the original is
-    /// escalated and the row kept, named in the audit as <c>rescue_conversation</c>. Otherwise it is a <c>no_outcome</c>
-    /// failure, escalated, and only when this transition won is a still <c>Queued</c>, unlinked row removed.
+    /// design D6): the attempt is answered when its rescue row was taken by an agent, or when the dialed leg was answered and its
+    /// call is tracked by a conversation (<see cref="EnsureRowLinkedAsync"/>). While that link fails, or while the leg exists and
+    /// nobody answered it, the attempt is left undecided (<see cref="RescueOutcomeStep.NotReturned"/>) for a later sweep, until
+    /// the stale bound; past it the original is escalated and the row kept, named in the audit as <c>rescue_conversation</c>.
+    /// Otherwise it is a <c>no_outcome</c> failure, escalated, and only when this transition won is a still <c>Queued</c>,
+    /// unlinked row removed.
     /// </summary>
     public Task<RescueOutcomeStep> ApplyDeadlineAsync(RescueDialEntry entry, CancellationToken ct) => ApplyDeadlineAsync(entry, expired: null, ct);
 
     /// <summary>
     /// The same decision when this pod still holds <paramref name="expired"/>, an outcome it observed and could not apply
     /// within the stale bound: an answered one is named in the escalation as <c>observed_outcome</c>
-    /// (rescue-callback-follow-ups, design D6), so the supervisor knows the customer answered.
+    /// (rescue-callback-follow-ups, design D6), so the supervisor knows the customer answered. A failed one proves nobody is on
+    /// the call: nothing is asked about it, the attempt is escalated, and its row is removed as
+    /// <see cref="ApplyOutcomeAsync"/> does, linked or not, once the transition returned.
     /// </summary>
     public async Task<RescueOutcomeStep> ApplyDeadlineAsync(RescueDialEntry entry, RescueDialOutcome? expired, CancellationToken ct)
     {
@@ -199,10 +203,20 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         if (row is not null && IsTakenByAnAgent(row))
             return await ApplyTrackedAnswerAsync(entry, holder: null, ct).ConfigureAwait(false);
 
+        var observedFailure = expired is { Class: not RescueDialOutcomeClass.Answered };
+        var state = row is null || observedFailure
+            ? RescueCallState.Gone
+            : await _calls.GetCallStateAsync(row.VoiceLinkedId, entry.ChannelId, ct).ConfigureAwait(false);
         var keepRow = false;
-        if (row is not null && await _calls.IsCallUpAsync(row.VoiceLinkedId, entry.ChannelId, ct).ConfigureAwait(false))
+        if (state == RescueCallState.Unanswered)
         {
-            var (link, holder) = string.IsNullOrEmpty(row.VoiceLinkedId)
+            if (!RescueDialOutcomeObserver.IsPastStaleBound(entry, _time.GetUtcNow()))
+                return RescueOutcomeStep.NotReturned;
+            keepRow = true;   // the customer may still answer: the call needs its row
+        }
+        else if (state == RescueCallState.Answered)
+        {
+            var (link, holder) = string.IsNullOrEmpty(row!.VoiceLinkedId)
                 ? await EnsureRowLinkedAsync(entry, ct).ConfigureAwait(false)
                 : (RowLink.Linked, null);
             if (link is RowLink.Linked or RowLink.HeldElsewhere)
@@ -220,7 +234,9 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
             escalationReason: NoOutcomeClass, reason: null, cause: null,
             observedOutcome: !keepRow && expired is { Class: RescueDialOutcomeClass.Answered } ? expired.ClassName : null,
             keptRow: keepRow ? entry.RescueId : null, ct).ConfigureAwait(false);
-        if (won && !keepRow && row is { State: ConversationState.Queued } && string.IsNullOrEmpty(row.VoiceLinkedId))
+        if (observedFailure)
+            await RemoveFailedRowAsync(entry).ConfigureAwait(false);
+        else if (won && !keepRow && row is { State: ConversationState.Queued } && string.IsNullOrEmpty(row.VoiceLinkedId))
             await RemoveRowAsync(entry.Tenant, entry.RescueId, s_deadlineRowStates, requireUnlinked: true).ConfigureAwait(false);
         return won ? RescueOutcomeStep.Won : RescueOutcomeStep.Lost;
     }

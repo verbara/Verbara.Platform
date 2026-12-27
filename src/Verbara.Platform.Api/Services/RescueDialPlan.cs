@@ -150,13 +150,26 @@ internal interface IRescueDialRegistry
     IReadOnlyList<RescueDialEntry> ListUnappliedFailures();
 }
 
-/// <summary>Whether a rescue call is still up, asked at an attempt's deadline (rescue-callback-follow-ups, design D6).</summary>
+/// <summary>What is known of a rescue call at its attempt's deadline (rescue-callback-follow-ups, design D6).</summary>
+internal enum RescueCallState
+{
+    /// <summary>There is no call, or it ended.</summary>
+    Gone = 0,
+
+    /// <summary>The dialed leg exists and nobody answered it yet.</summary>
+    Unanswered = 1,
+
+    /// <summary>The customer answered and the call is up.</summary>
+    Answered = 2,
+}
+
+/// <summary>What became of a rescue call, asked at an attempt's deadline (rescue-callback-follow-ups, design D6).</summary>
 internal interface IRescueCallLiveness
 {
     /// <summary>
-    /// True when the call is up. <paramref name="linkedId"/> is the rescue row's linked id, <see langword="null"/> or empty
+    /// The state of the call. <paramref name="linkedId"/> is the rescue row's linked id, <see langword="null"/> or empty
     /// when the row is unlinked; <paramref name="channelId"/> is the dialed leg's pre-assigned channel id, which Asterisk is
     /// asked about. A cancelled <paramref name="ct"/> throws: it is not an answer.
     /// </summary>
-    Task<bool> IsCallUpAsync(string? linkedId, string channelId, CancellationToken ct);
+    Task<RescueCallState> GetCallStateAsync(string? linkedId, string channelId, CancellationToken ct);
 }

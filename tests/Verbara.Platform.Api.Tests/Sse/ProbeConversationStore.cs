@@ -146,6 +146,12 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     /// </summary>
     public Action? BeforeRescueStep { get; set; }
 
+    /// <summary>
+    /// Runs after every <see cref="TryApplyRescueStepAsync"/> the store returned from; when it throws, the step is committed
+    /// and its caller sees a failed write, as when the connection drops after the server committed.
+    /// </summary>
+    public Action? AfterRescueStep { get; set; }
+
     /// <summary>Runs before every <see cref="TryLinkRescueRowAsync"/> reaches the store; it may throw, as a store blip does.</summary>
     public Action? BeforeRescueLink { get; set; }
 
@@ -154,10 +160,12 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     /// <summary>How many <see cref="TryLinkRescueRowAsync"/> calls wrote a link.</summary>
     public int RescueLinks => Volatile.Read(ref _rescueLinks);
 
-    public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct)
+    public async Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct)
     {
         BeforeRescueStep?.Invoke();
-        return inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
+        var won = await inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
+        AfterRescueStep?.Invoke();
+        return won;
     }
 
     public Task<IReadOnlyList<Conversation>> ListInactiveAsync(TenantId tenantId, IReadOnlyCollection<ConversationState> states, DateTimeOffset cutoff, int limit, CancellationToken ct) =>
