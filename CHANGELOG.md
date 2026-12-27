@@ -50,6 +50,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - A call that arrives while its cluster node is being removed no longer stays held until a restart.
   - Call Analytics and the Postgres cluster transport run on the data source they are given.
   - A retention batch size below 1 now fails at start. Platform keeps the default of 10 000. (#818)
+- **Voice rescue: a re-arm is refused while the rescue is off, and its logs no longer carry the customer's number.**
+  `POST /api/v1/supervisor/conversations/{id}/retry-callback` answers **409** `Voice rescue is switched off for this
+  tenant.` when `voice_callback_grace_seconds` is 0 or less, and changes nothing; it used to answer 204, and the rescue
+  then dropped the item without a trace. The rescue's log lines carry `NumberLast4`, the last four digits, in place of
+  `Number`: a log query on that field needs the new name. `conversation.callback.cancelled` gains `reason` (`returned`
+  or `superseded`), and `conversation.callback.escalated` gains the reason `rescue_disabled` and, with `no_outcome`, the
+  optional fields `rescue_conversation` and `observed_outcome`. (#N)
 - **`MailKit` `4.18.2` → `5.2.0`** in the Mail service, which now brings `MimeKit.Core` `5.2.0`; the separate `MimeKit`
   pin is gone. Two things differ for an operator. An inbound survey reply with a single header longer than 32 KiB is
   refused by the parser: the poller logs it, tries it again up to its limit and passes it, and the mailbox goes on. And
@@ -74,6 +81,25 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   columns, `voice_callback_grace_seconds` (`0` switches the rescue off) and `voice_callback_max_retries`, are set by
   SQL only. New host options `VoiceRescue:*`, every duration written `hh:mm:ss` (a bare `2` is 2 days, and the Api
   refuses to start). Migration `040`. Operation: `docs/operations/voice-callback-rescue.md`. (#834)
+
+- **A dropped customer is no longer left without a rescue call or a supervisor item.** Four defects of the voice rescue
+  callback, the first two introduced by #834 and in no release:
+  - *Another conversation cancelled the rescue by mistake.* Any open conversation of the contact counted as the
+    customer being back: an older stuck rescue, the wrap-up of the previous call, or, for withheld numbers, another
+    caller. Now only a conversation started at or after the drop counts; a newer drop of the same customer supersedes
+    the older rescue, so the customer gets one; and a drop with no usable number always reaches the supervisor.
+  - *A database failure lost the outcome of a call.* An outcome whose write failed was dropped, so a busy customer was
+    never retried and an answered call could be resolved without its conversation. It is now kept and written again
+    after `VoiceRescue:OutcomeApplyRetryDelays` (new, default 1, 3 and 10 s) and at the attempt's deadline, and an
+    original is resolved only once its call is linked. At the deadline the Api asks Asterisk whether the call is up, so
+    a customer waiting in the queue on another replica's call is not escalated.
+  - *A dropped rescue call inherited the previous drop's count, and could be called back on the wrong number.* It got
+    fewer calls than the tenant allows, none with 0 retries, and the number came from the caller id of the rescue's own
+    leg, which can be the tenant's. Each drop now has its own count, and the callback goes to the number the rescue dialed.
+  - *Switching the rescue off discarded rescues in progress.* They now go to the supervisor as `rescue_disabled`.
+
+  Before re-arming a stuck voice item created before this upgrade, read "Upgrading from an earlier image" in
+  `docs/operations/voice-callback-rescue.md`: one left by `v2.45.0` or earlier can carry the tenant's own number. (#N)
 
 - **Every tenant's agent load is rebuilt after a restart.** The Api rebuilds each agent's in-memory capacity load
   from the conversations it holds on first use after a start, but it did so once per process: only the first tenant
