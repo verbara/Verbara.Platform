@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -53,7 +54,8 @@ internal sealed class RescueReplayRig : IDisposable
 
     public RescueReplayRig(
         IConversationStore? store = null, string tenant = "m1", bool dialableTrunk = true, bool withTimeoutWorker = false,
-        EntityId? queueId = null, FakeTimeProvider? time = null, IAgentLivenessStore? liveness = null, IAgentStore? agents = null)
+        EntityId? queueId = null, FakeTimeProvider? time = null, IAgentLivenessStore? liveness = null, IAgentStore? agents = null,
+        ICallSessionManager? callSessions = null, ILogger<CallbackRescueOutcomeApplier>? applierLogger = null)
     {
         // Task 2.8: a test that drives the host's endpoints too passes the host's clock, and the agent stores the
         // worthiness check reads (an agent alive and online makes a clean drop unworthy).
@@ -82,9 +84,14 @@ internal sealed class RescueReplayRig : IDisposable
         Executor = executor;
         // Task 2.2: the send step registers each dial with the outcome observer before it sends. Task 2.3: the observer's
         // sink is the outcome applier, which also decides the deadline and the escalations for the worker.
+        // rescue-callback-follow-ups task 1.2: with this pod's sessions given, the deadline uses the production liveness over
+        // the same primary connection, instead of the settable one.
+        IRescueCallLiveness calls = callSessions is null
+            ? CallLiveness
+            : new SessionRescueCallLiveness(callSessions, Pool, Time, NullLogger<SessionRescueCallLiveness>.Instance);
         Applier = new CallbackRescueOutcomeApplier(
-            Store, AuthConfig, Audit, EventBus, CallLiveness, Options.Create(Rescue), Time,
-            NullLogger<CallbackRescueOutcomeApplier>.Instance);
+            Store, AuthConfig, Audit, EventBus, calls, Options.Create(Rescue), Time,
+            applierLogger ?? NullLogger<CallbackRescueOutcomeApplier>.Instance);
         Observer = new RescueDialOutcomeObserver(
             Pool, Applier, Options.Create(Rescue), Time, NullLogger<RescueDialOutcomeObserver>.Instance);
         Originator = new CallbackOriginator(

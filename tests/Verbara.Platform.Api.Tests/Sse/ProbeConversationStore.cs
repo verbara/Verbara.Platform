@@ -131,7 +131,25 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct) =>
         OutAll(inner.ListCallbackStuckAsync(tenantId, ct));
 
-    public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct) => inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
+    /// <summary>
+    /// Runs before every <see cref="TryApplyRescueStepAsync"/> reaches the store; it may throw, as a store blip does
+    /// (rescue-callback-follow-ups task 1.2).
+    /// </summary>
+    public Action? BeforeRescueStep { get; set; }
+
+    /// <summary>Runs before every <see cref="TryLinkRescueRowAsync"/> reaches the store; it may throw, as a store blip does.</summary>
+    public Action? BeforeRescueLink { get; set; }
+
+    private int _rescueLinks;
+
+    /// <summary>How many <see cref="TryLinkRescueRowAsync"/> calls wrote a link.</summary>
+    public int RescueLinks => Volatile.Read(ref _rescueLinks);
+
+    public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct)
+    {
+        BeforeRescueStep?.Invoke();
+        return inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
+    }
 
     public Task<IReadOnlyList<Conversation>> ListInactiveAsync(TenantId tenantId, IReadOnlyCollection<ConversationState> states, DateTimeOffset cutoff, int limit, CancellationToken ct) =>
         OutAll(inner.ListInactiveAsync(tenantId, states, cutoff, limit, ct));
@@ -143,7 +161,15 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<DateTimeOffset?> FindLastInboundAtAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) => inner.FindLastInboundAtAsync(tenantId, contactId, channel, ct);
     public Task<int> DeleteByContactAsync(TenantId tenantId, EntityId contactId, CancellationToken ct) => inner.DeleteByContactAsync(tenantId, contactId, ct);
     public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) => inner.DeleteIfNoMessagesAsync(tenantId, conversationId, ct);
-    public Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct) => inner.TryLinkRescueRowAsync(tenantId, rescueId, voiceLinkedId, ct);
+    public async Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct)
+    {
+        BeforeRescueLink?.Invoke();
+        var linked = await inner.TryLinkRescueRowAsync(tenantId, rescueId, voiceLinkedId, ct);
+        if (linked)
+            Interlocked.Increment(ref _rescueLinks);
+        return linked;
+    }
+
     public Task<bool> TryRemoveRescueRowAsync(TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct) => inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
     public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) => inner.DeleteClosedBeforeAsync(tenantId, cutoff, ct);
     public Task<bool> TryConditionalCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) => inner.TryConditionalCloseWrapUpAsync(tenantId, conversationId, now, ct);
