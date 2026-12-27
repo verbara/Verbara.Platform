@@ -9,7 +9,7 @@ namespace Verbara.Platform.Api.Services;
 /// AOT-safe (rescue-callback-follows-the-dial-outcome task 1.4). Durations are <see cref="TimeSpan"/> text in the
 /// invariant culture (<c>00:01:00</c>); <c>RetryDelays</c> is an array (<c>VoiceRescue:RetryDelays:0</c>,
 /// <c>VoiceRescue:RetryDelays:1</c>, or <c>VoiceRescue__RetryDelays__0</c> in the environment) that replaces the whole
-/// default when any element is set. An unparsable or out-of-range value fails startup with a message naming the key
+/// default when any element is set, and so is <c>OutcomeApplyRetryDelays</c>. An unparsable or out-of-range value fails startup with a message naming the key
 /// (<see cref="VoiceRescueOptionsValidator"/> + <c>ValidateOnStart</c>); an empty value counts as unset and keeps the
 /// default.
 /// </summary>
@@ -22,6 +22,7 @@ internal static class VoiceRescueOptionsSetup
     public const string RescueWindowKey = SectionName + ":RescueWindow";
     public const string HangupCauseWaitKey = SectionName + ":HangupCauseWait";
     public const string RowSettleKey = SectionName + ":RowSettle";
+    public const string OutcomeApplyRetryDelaysKey = SectionName + ":OutcomeApplyRetryDelays";
 
     /// <summary>
     /// Copies every key the section sets onto <paramref name="options"/>. An unparsable value leaves the default in
@@ -32,20 +33,10 @@ internal static class VoiceRescueOptionsSetup
         ArgumentNullException.ThrowIfNull(section);
         ArgumentNullException.ThrowIfNull(options);
 
-        var delays = SetRetryDelayElements(section);
-        if (delays.Count > 0)
-        {
-            // One unparsable element keeps the whole default; FindUnparsable reports it.
-            var parsed = new List<TimeSpan>(delays.Count);
-            foreach (var (_, value) in delays)
-            {
-                if (TryParseDuration(value, out var delay))
-                    parsed.Add(delay);
-            }
-
-            if (parsed.Count == delays.Count)
-                options.RetryDelays = parsed;
-        }
+        if (TryReadDurations(section, "RetryDelays", out var retryDelays))
+            options.RetryDelays = retryDelays;
+        if (TryReadDurations(section, "OutcomeApplyRetryDelays", out var applyDelays))
+            options.OutcomeApplyRetryDelays = applyDelays;
 
         if (TryParseDuration(section["OutcomeMargin"], out var margin))
             options.OutcomeMargin = margin;
@@ -63,12 +54,8 @@ internal static class VoiceRescueOptionsSetup
         ArgumentNullException.ThrowIfNull(section);
 
         var failures = new List<string>();
-        var scalar = section["RetryDelays"];
-        if (!string.IsNullOrWhiteSpace(scalar))
-            failures.Add($"{RetryDelaysKey} must be an array ({RetryDelaysKey}:0, {RetryDelaysKey}:1), not a single " +
-                $"value (got '{scalar}').");
-        foreach (var (index, value) in SetRetryDelayElements(section))
-            AddIfNotDuration(failures, $"{RetryDelaysKey}:{index}", value);
+        AddUnparsableElements(failures, section, "RetryDelays", RetryDelaysKey);
+        AddUnparsableElements(failures, section, "OutcomeApplyRetryDelays", OutcomeApplyRetryDelaysKey);
         AddIfNotDuration(failures, OutcomeMarginKey, section["OutcomeMargin"]);
         AddIfNotDuration(failures, RescueWindowKey, section["RescueWindow"]);
         AddIfNotDuration(failures, HangupCauseWaitKey, section["HangupCauseWait"]);
@@ -88,11 +75,38 @@ internal static class VoiceRescueOptionsSetup
     }
 
     /// <summary>
-    /// The <c>RetryDelays</c> elements that carry a value, in index order (the configuration orders numeric keys
-    /// numerically). Empty elements count as unset.
+    /// Reads the array <paramref name="name"/>. False when no element is set, or when one is unparsable: that keeps the
+    /// whole default, and <see cref="FindUnparsable"/> reports it.
     /// </summary>
-    private static List<(string Index, string Value)> SetRetryDelayElements(IConfiguration section) =>
-        section.GetSection("RetryDelays").GetChildren()
+    private static bool TryReadDurations(IConfiguration section, string name, out List<TimeSpan> durations)
+    {
+        var elements = SetElements(section, name);
+        durations = new List<TimeSpan>(elements.Count);
+        foreach (var (_, value) in elements)
+        {
+            if (!TryParseDuration(value, out var duration))
+                return false;
+            durations.Add(duration);
+        }
+
+        return durations.Count > 0;
+    }
+
+    private static void AddUnparsableElements(List<string> failures, IConfiguration section, string name, string key)
+    {
+        var scalar = section[name];
+        if (!string.IsNullOrWhiteSpace(scalar))
+            failures.Add($"{key} must be an array ({key}:0, {key}:1), not a single value (got '{scalar}').");
+        foreach (var (index, value) in SetElements(section, name))
+            AddIfNotDuration(failures, $"{key}:{index}", value);
+    }
+
+    /// <summary>
+    /// The elements of the array <paramref name="name"/> that carry a value, in index order (the configuration orders
+    /// numeric keys numerically). Empty elements count as unset.
+    /// </summary>
+    private static List<(string Index, string Value)> SetElements(IConfiguration section, string name) =>
+        section.GetSection(name).GetChildren()
             .Where(child => !string.IsNullOrWhiteSpace(child.Value))
             .Select(child => (child.Key, child.Value!))
             .ToList();
@@ -109,7 +123,8 @@ internal static class VoiceRescueOptionsSetup
 
 /// <summary>
 /// The ranges of task 1.4 (each retry delay 30 s to 30 min, exactly two; the hangup-cause wait 1 to 10 s; the row
-/// settle 1 to 30 s; the outcome margin 1 s to 5 min; the rescue window 1 min to 2 h), plus every value of
+/// settle 1 to 30 s; the outcome margin 1 s to 5 min; the rescue window 1 min to 2 h) and of rescue-callback-follow-ups
+/// task 1.3 (one to three outcome re-delivery delays, each 0.5 s to 30 s), plus every value of
 /// <paramref name="section"/> the binder could not read; each failure names its key.
 /// </summary>
 internal sealed class VoiceRescueOptionsValidator(IConfiguration section) : IValidateOptions<VoiceRescueOptions>
@@ -140,6 +155,21 @@ internal sealed class VoiceRescueOptionsValidator(IConfiguration section) : IVal
             VoiceRescueOptions.MinHangupCauseWait, VoiceRescueOptions.MaxHangupCauseWait);
         AddIfOutOfRange(failures, VoiceRescueOptionsSetup.RowSettleKey, options.RowSettle,
             VoiceRescueOptions.MinRowSettle, VoiceRescueOptions.MaxRowSettle);
+
+        var applyDelays = options.OutcomeApplyRetryDelays;
+        if (applyDelays is null
+            || applyDelays.Count is < VoiceRescueOptions.MinOutcomeApplyRetryDelayCount or > VoiceRescueOptions.MaxOutcomeApplyRetryDelayCount)
+        {
+            failures.Add($"{VoiceRescueOptionsSetup.OutcomeApplyRetryDelaysKey} must hold " +
+                $"{VoiceRescueOptions.MinOutcomeApplyRetryDelayCount} to {VoiceRescueOptions.MaxOutcomeApplyRetryDelayCount} " +
+                $"delays (got {applyDelays?.Count ?? 0}).");
+        }
+        else
+        {
+            for (var i = 0; i < applyDelays.Count; i++)
+                AddIfOutOfRange(failures, $"{VoiceRescueOptionsSetup.OutcomeApplyRetryDelaysKey}:{i}", applyDelays[i],
+                    VoiceRescueOptions.MinOutcomeApplyRetryDelay, VoiceRescueOptions.MaxOutcomeApplyRetryDelay);
+        }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
     }
