@@ -50,13 +50,13 @@ spec:
       memory: 2Gi
   # -- Backup configuration --
   # Local staging: local-path-provisioner does NOT support VolumeSnapshots,
-  # so backup requires an S3-compatible object store (MinIO, AWS S3, etc.).
+  # so backup requires an S3-compatible object store (AWS S3, Silo, etc.).
   # Uncomment and configure when object store is available:
   #
   # backup:
   #   barmanObjectStore:
   #     destinationPath: s3://cnpg-backups/postgres
-  #     endpointURL: http://minio.r55-data.svc.cluster.local:9000
+  #     endpointURL: http://<object-store>.r55-data.svc.cluster.local:9000
   #     s3Credentials:
   #       accessKeyId:
   #         name: cnpg-s3-credentials

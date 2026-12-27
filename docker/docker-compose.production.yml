@@ -17,7 +17,8 @@
 # (platform-api, renderer, mail, realtime) and Postgres read their settings
 # from that file as given. Compose's own ${VAR} substitution reads the shell
 # or .env instead, never .env.production, so the values written as ${VAR}
-# below (MINIO_ROOT_USER and MINIO_ROOT_PASSWORD, VERBARA_GATEWAY_IP,
+# below (MINIO_ROOT_USER, MINIO_ROOT_PASSWORD, MINIO_BIND_ADDRESS and S3_BUCKET
+# of the object store, VERBARA_GATEWAY_IP,
 # VERBARA_NETWORK_SUBNET, VERBARA_NETWORK_IP_RANGE, PLATFORM_WEB_TAG) go in the
 # shell or docker/.env.
 # .env.production carries:
@@ -72,6 +73,9 @@ services:
       - ForwardedHeaders__TrustedProxies__0=${VERBARA_GATEWAY_IP:-172.31.251.10}/32
     env_file:
       - .env.production
+    volumes:
+      # Media files, while S3_BUCKET is unset in .env.production.
+      - media:/app/media
     depends_on:
       postgres:
         condition: service_healthy
@@ -275,25 +279,42 @@ services:
       timeout: 5s
       retries: 5
 
+  # Bundled S3-compatible object store, opt-in (--profile s3): Silo, the maintained fork of MinIO, whose image is no
+  # longer published. The service keeps the name `minio` and reads an existing MinIO volume in place. It holds media
+  # files only; call recordings stay on their own volume. Pinned by tag and digest: nothing bumps it by itself.
+  # Upgrade, backup and rollback: docs/operations/bundled-object-store.md.
+  # The Api reads its side (S3_BUCKET, S3_ENDPOINT, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY) from .env.production;
+  # the values here come from the shell or docker/.env and must match them.
   minio:
-    image: minio/minio
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z@sha256:4689ceceda2aa0fd266c3c25036442a5c3af47abff78598a29c6df567c0942b8
+    logging: *default-logging
+    entrypoint: ["/bin/sh", "/usr/local/bin/start-object-store.sh"]
     command: server /data --console-address ":9001"
-    volumes:
-      - miniodata:/data
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      # No default: start-object-store.sh refuses an empty password and the public one.
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+      # Created at start when it does not exist.
+      S3_BUCKET: ${S3_BUCKET:-media}
+    volumes:
+      - miniodata:/data
+      - ./start-object-store.sh:/usr/local/bin/start-object-store.sh:ro
+    # Host loopback only; MINIO_BIND_ADDRESS opens it to other hosts.
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${MINIO_BIND_ADDRESS:-127.0.0.1}:9000:9000"
+      - "${MINIO_BIND_ADDRESS:-127.0.0.1}:9001:9001"
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 10s
+      timeout: 6s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
-    logging: *default-logging
     deploy:
       resources:
         limits:
           memory: 512M
-    profiles:
-      - s3
+    profiles: [s3]
 
 # The project network gets a fixed subnet so nginx-gateway can have a fixed address
 # that platform-api trusts for X-Forwarded-For (see ForwardedHeaders__TrustedProxies__0).
@@ -310,5 +331,6 @@ networks:
 
 volumes:
   pgdata:
+  media:
   miniodata:
   redisdata:

@@ -79,8 +79,9 @@ PG_POOL_MAX=20
 | Opus 48 kbps stereo | 48 kbps | ~22 | 97 GB |
 
 **Recomendación:** ratio típico SMB:
-- Recordings retention: 30-90 días en local + S3 cold para >90 días.
-- Si retención legal del cliente exige 3+ años → S3/MinIO `--profile s3` mandatorio.
+- Recordings retention: 30-90 días en el disco del servidor.
+- Las grabaciones viven sólo en disco local: Verbara no las sube a S3, y el perfil `s3` del compose guarda archivos de media, no grabaciones.
+- Si la retención legal del cliente exige más (3+ años) → dimensioná el disco para todo ese período, o archivá los archivos viejos con tu propia herramienta de backup antes de borrarlos. La consola no reproduce una grabación que ya no está en el disco.
 
 ## Storage growth — DB
 
@@ -175,7 +176,6 @@ $ bash scripts/capacity-calc.sh \
   • RTP range: 20000-20400 (200 calls peak headroom)
   • WAN simétrica: 50 Mbps
   • Storage anual recordings: ~1.6 TB
-    → habilitar S3 profile + retention 30 días en local
 
 Variables .env propuestas:
   RTP_PORT_END=20400

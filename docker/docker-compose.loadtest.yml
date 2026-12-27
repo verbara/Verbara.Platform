@@ -6,7 +6,7 @@
 # user on first boot via Loadtest__SeedTenant=true).
 #
 # Compose file is intentionally separate from docker-compose.full.yml so
-# the loadtest stack stays minimal (no MinIO, no demo seed, no Web UI).
+# the loadtest stack stays minimal (no object store, no demo seed, no Web UI).
 
 services:
   postgres:

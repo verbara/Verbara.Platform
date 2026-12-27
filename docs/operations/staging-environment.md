@@ -209,7 +209,7 @@ A fresh Phase 0L bring-up was the first scenario to exercise them.
 
 **Known limitations:**
 - Kamailio + RTPEngine use `hostNetwork: true` — NetworkPolicies do NOT apply to these pods
-- `local-path-provisioner` does not support VolumeSnapshots — CNPG backup needs S3/MinIO
+- `local-path-provisioner` does not support VolumeSnapshots — CNPG backup needs an S3-compatible object store
 - Staging secrets hardcoded in templates (tagged `r55-staging-only-change-prod`) — production requires external secret management
 
 ### Bootstrap

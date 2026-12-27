@@ -27,6 +27,17 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Deleted` status in the write itself, so no other writer, and no rename that read the tenant before a delete,
   moves it out (measured on PostgreSQL 16 and 18 as verbara-lab `PLT-TLC-01`). A client that reactivated a deleted
   tenant, or set `Deleted` through `PUT`, now gets 409 or 400; the console offers neither. (#805)
+- **The bundled object store (`--profile s3`) runs Silo and needs your own password.** The `minio/minio` image the
+  full, production and reference SMB stacks used can no longer be pulled. The service keeps the name `minio`, its
+  volume and its `MINIO_*` variables, and now runs `pgsty/silo`, the maintained fork of MinIO, pinned by tag and
+  digest; it reads existing MinIO data in place. It refuses to start while `MINIO_ROOT_PASSWORD` is empty or the public
+  `minioadmin`; a stack started without the profile needs no password. Ports 9000 and 9001 answer on `127.0.0.1`
+  only, unless `MINIO_BIND_ADDRESS` says otherwise. In the full and reference SMB stacks `S3_BUCKET` had no effect; it
+  now reaches the Api, so an env file that already sets it moves media files to the bucket at the next `up`, and
+  files uploaded before answer 404 until they are copied. `.env.production.example` no longer sets
+  `S3_BUCKET=recordings`: a copy of it that still does needs the two `AWS_*` lines, or the `S3_*` lines commented out.
+  Before upgrading a store in use, save the old image, stop mirror jobs, review its lifecycle rules and back up its
+  volume: `docs/operations/bundled-object-store.md`.
 - **Helm: the chart runs one Api replica by default.** `api.replicas` goes from 2 to 1, `api.hpa.enabled` from `true`
   to `false` and `api.hpa.minReplicas` from 2 to 1, and the Api's PodDisruptionBudget renders only when the Api runs
   two or more replicas (one available pod over one replica blocked every node drain). One replica with one active
@@ -147,6 +158,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its last four digits as `NumberLast4`, and only when the number has five digits or more: with four digits or fewer, such
   as `+911` or `1234`, the field is empty. A log query or alert that reads the `Number` field of these two messages must
   read `NumberLast4`. (#839)
+
+- **Media files reach the bundled object store, and survive an Api update in production.** With `--profile s3` the
+  store started but nothing used it: no stack created the bucket, the full and reference SMB stacks passed the Api no
+  S3 setting, and the production example named no credentials, so every upload answered 500. The store now creates the
+  bucket, and the Api gets its bucket, address and credentials. Without S3, the production stack keeps media files in
+  a new `media` volume; before, recreating the Api container lost them. Copy files out of a running container
+  (`docker cp <api container>:/app/media .`) before this update if you need them. The guides no longer say that call
+  recordings go to S3: they are always local files. New CI guard `scripts/check-compose-object-store.py`.
 
 ### Known limitations
 

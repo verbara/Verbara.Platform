@@ -239,7 +239,7 @@ $ docker exec verbara-asterisk find /var/spool/asterisk/recording -type f -mtime
 
 > 💡 **Habilitar rotación automática** en Verbara: `/admin/tenant-settings → Retention → Call recordings = 90 days`. La plataforma corre el sweeper diariamente.
 
-> 💡 **Mover recordings a S3/MinIO** evita este problema — perfil `s3` en el compose.
+> ⚠️ **El perfil `s3` no evita este problema.** Guarda archivos de media (subidas por `/api/v1/media`), no grabaciones: esas quedan siempre en el disco local. Si necesitás conservarlas más tiempo, copialas a otro almacenamiento con tu herramienta de backup antes de borrarlas.
 
 #### 5.2 Logs de Docker grandes
 
@@ -421,6 +421,16 @@ El script ya existe en `scripts/backup-pg.sh` con rotación a 30 días.
    - **Secreto de respuesta de las encuestas por email, obligatorio.** El Api firma la dirección de respuesta de cada encuesta CSAT por email sólo con `CSAT_REPLY_TOKEN_SECRET` (el compose lo pasa al Api como `Csat__Email__TokenSigningSecret` y a Mail como `Imap__TokenSigningSecret`), de 32 bytes o más. Ya no hay respaldo: con un valor más corto el Api arranca, deja un aviso y no manda encuestas por email. Si tu valor tiene 32 bytes o más, no hay nada que hacer; si es más corto o es el placeholder del ejemplo, reemplazalo por `openssl rand -base64 32` y leé en el **Upgrading** de v2.44.0 cómo elegir entre esperar las respuestas pendientes o rotarlo ya.
 
    Además, la pregunta CSAT de voz ahora suena con voces Piper: después de `dc build asterisk` (§9.4) recreá Asterisk con `dc up -d --renew-anon-volumes asterisk`; un `up -d` simple sigue reproduciendo las grabaciones viejas.
+
+9. **Si usás el perfil `s3` (almacén de objetos) y pasás a la versión siguiente a v2.45.0.** La imagen de MinIO ya no se publica; el servicio `minio` pasa a correr Silo, su fork mantenido, y lee el mismo volumen `verbara_minio_data`. Antes de actualizar:
+   - **Guardá la imagen vieja**, que no se puede volver a bajar: `docker save minio/minio:latest -o minio-image.tar`.
+   - **Pará los `mc mirror`** y cualquier otro proceso que escriba en el almacén, y **revisá las reglas de expiración** de tus buckets (`mc ilm rule ls`): Silo lista objetos que MinIO ocultaba, y una regla vencida puede borrarlos.
+   - **Pará el almacén y respaldá el volumen** (`dc --profile s3 stop minio`, después el `tar` de `docker_verbara_minio_data`, igual que en §8).
+   - **Poné `MINIO_ROOT_PASSWORD` en el `.env`.** Si ya tenías una propia, dejá la misma. Si usabas la default `minioadmin`, generá una (`openssl rand -hex 32`): el almacén ya no arranca con la default, y los objetos y las claves de acceso existentes siguen funcionando.
+   - **Decidí `S3_BUCKET`.** Antes el compose no se lo pasaba al Api y no tenía efecto. Ahora, si está en tu `.env`, el Api guarda y busca los archivos de media en ese bucket: los que ya estaban en `verbara_media` responden 404 hasta que los copies. Si no lo querés, comentalo.
+   - **Los puertos 9000 y 9001 quedan sólo en `127.0.0.1`.** Para llegar desde otra máquina, `MINIO_BIND_ADDRESS`.
+
+   Los pasos completos, la copia de los archivos y el rollback: `docs/operations/bundled-object-store.md`. Si no usás el perfil `s3`, no hay nada que hacer, salvo comentar `S3_BUCKET` si lo habías puesto en el `.env`.
 
 ### 9.2 Cambios del `.env` (comparalo con el `.env.reference-smb.example` del tag nuevo)
 
