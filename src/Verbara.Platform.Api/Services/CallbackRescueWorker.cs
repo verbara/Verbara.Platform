@@ -24,9 +24,9 @@ namespace Verbara.Platform.Api.Services;
 ///
 /// <para><b>Grace + cancel-on-return:</b> the per-tenant
 /// <see cref="TenantAuthConfig.VoiceCallbackGraceSeconds"/> (default 25) bounds how long after the
-/// drop we wait before calling back. <c>&lt;= 0</c> disables voice rescue for the tenant (the
-/// pending marker is simply cleared). The grace also gives a transient blip time to self-heal:
-/// only after it elapses does the worthiness check run.</para>
+/// drop we wait before calling back. <c>&lt;= 0</c> disables voice rescue for the tenant: a drop the rescue
+/// has not taken is simply unmarked, one it has taken is escalated with <c>rescue_disabled</c>. The grace also
+/// gives a transient blip time to self-heal: only after it elapses does the worthiness check run.</para>
 ///
 /// <para><b>Worthiness:</b> a callback fires only when the agent leg ended ABNORMALLY
 /// (<c>agentLegAbnormal == "true"</c>) OR — as a backstop for a "clean" hangup whose cause was
@@ -254,7 +254,20 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         var policy = await PolicyForAsync(tenantId, policies, ct).ConfigureAwait(false);
         if (policy.GraceSeconds <= 0)
         {
-            await ClearPendingAsync(conv, ct).ConfigureAwait(false);   // tenant disabled voice rescue
+            // The tenant switched voice rescue off (rescue-callback-follow-ups design D8): a customer the rescue owes a call,
+            // a re-armed original included, goes to the supervisor; a drop it has not taken is only unmarked.
+            if (IsTrue(conv, CallbackRescueKeys.CallbackRescueTaken))
+            {
+                var counted = ReadAttempts(conv);
+                await _applier.EscalateAsync(
+                    tenantId, conversationId, RescueStepExpectation.PendingWithNoAttemptInFlight(counted), counted, "rescue_disabled", ct)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await ClearPendingAsync(conv, ct, notTaken: true).ConfigureAwait(false);
+            }
+
             return;
         }
 
@@ -543,9 +556,10 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
     }
 
     /// <summary>Clears the marker of an original the rescue does not act on (disabled tenant, unworthy drop, corrupt grace).</summary>
-    private Task<bool> ClearPendingAsync(Conversation conv, CancellationToken ct) =>
+    /// <remarks>With <paramref name="notTaken"/>, an original another processor took since it was read keeps its mark.</remarks>
+    private Task<bool> ClearPendingAsync(Conversation conv, CancellationToken ct, bool notTaken = false) =>
         _conversations.TryApplyRescueStepAsync(
-            conv.TenantId, conv.ConversationId, RescueStepExpectation.PendingWithNoAttemptInFlight(),
+            conv.TenantId, conv.ConversationId, RescueStepExpectation.PendingWithNoAttemptInFlight() with { NotTaken = notTaken },
             new RescueStepChange { Remove = s_clearKeys }, ct);
 
     private async Task<TenantRescuePolicy> PolicyForAsync(
@@ -555,11 +569,14 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
             return policy;
         var cfg = await _authConfigStore.GetAsync(tenantId.Value, ct).ConfigureAwait(false);
         policy = new TenantRescuePolicy(
-            cfg?.VoiceCallbackGraceSeconds ?? DefaultGraceSeconds,
+            GraceSecondsOf(cfg),
             CallbackRescueOutcomeApplier.CapFor(cfg?.VoiceCallbackMaxRetries ?? CallbackRescueOutcomeApplier.DefaultMaxRetries));
         policies[tenantId.Value] = policy;
         return policy;
     }
+
+    /// <summary>A tenant's rescue grace in seconds, the column default without a config row; 0 or less = the rescue is off.</summary>
+    internal static int GraceSecondsOf(TenantAuthConfig? config) => config?.VoiceCallbackGraceSeconds ?? DefaultGraceSeconds;
 
     /// <summary>
     /// The number a rescue of <paramref name="conv"/> may call, or <see langword="null"/> when none is known to be the

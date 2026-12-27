@@ -158,6 +158,7 @@ public sealed class CallbackRescueWorkerTests
 
         ctx.Originator.Sends.Should().BeEmpty();
         (await ctx.GetAsync(original)).Metadata.Should().NotContainKey("pendingCallbackEval").And.NotContainKey("callbackStuck");
+        ctx.AuditsOf("conversation.callback.escalated").Should().BeEmpty("the rescue had not taken this drop");
     }
 
     [Fact]
@@ -899,8 +900,7 @@ public sealed class CallbackRescueWorkerTests
         await ctx.AssertStuckAsync(rescueRow, "max_attempts");
     }
 
-    [RedFirstFact("task 2.5 escalates a taken original")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task EvaluateAsync_ShouldEscalateRescueDisabled_WhenATakenOriginalIsFoundOnADisabledTenant()
     {
         using var ctx = new TestContext();
@@ -918,6 +918,48 @@ public sealed class CallbackRescueWorkerTests
         (await ctx.GetAsync(original)).Metadata.Keys.Should().Contain(
             "callbackStuck", "a customer the rescue already called must not vanish: neither pending nor with the supervisor");
         await ctx.AssertStuckAsync(original, "rescue_disabled");
+    }
+
+    // ─── rescue-callback-follow-ups task 2.5: the off switch (design D8) ─────────────────────────────────────────
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldLetTheOutcomeDecideFirst_WhenTheTenantIsSwitchedOffWithAnAttemptInFlight()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        ctx.Originator.Sends.Should().ContainSingle();
+
+        ctx.AuthConfig.SeedVoiceCallbackGraceSeconds(Tenant, 0);
+        await ctx.SweepAsync();
+
+        (await ctx.GetAsync(original)).Metadata.Should().Contain("pendingCallbackEval", "true")
+            .And.ContainKey("callbackDialState", "the call may still be answered").And.NotContainKey("callbackStuck");
+        ctx.AuditsOf("conversation.callback.escalated").Should().BeEmpty();
+
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.Busy, cause: 17);
+        await ctx.RunAsync(TimeSpan.FromMinutes(10));
+
+        ctx.Originator.Sends.Should().ContainSingle("no further call on a disabled tenant");
+        await ctx.AssertStuckAsync(original, "rescue_disabled");
+        ctx.AuditsOf("conversation.callback.escalated").Should().ContainSingle().Which.Should().Contain("attempts", "1");
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldResolveTheOriginal_WhenTheCallInFlightIsAnsweredAfterTheTenantIsSwitchedOff()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        ctx.AuthConfig.SeedVoiceCallbackGraceSeconds(Tenant, 0);
+        await ctx.SweepAsync();
+
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.Answered);
+        await ctx.RunAsync(TimeSpan.FromSeconds(10));
+
+        (await ctx.GetAsync(original)).State.Should().Be(ConversationState.Resolved);
+        ctx.AuditsOf("conversation.callback.enqueued").Should().ContainSingle();
+        ctx.AuditsOf("conversation.callback.escalated").Should().BeEmpty();
     }
 
     [Fact]

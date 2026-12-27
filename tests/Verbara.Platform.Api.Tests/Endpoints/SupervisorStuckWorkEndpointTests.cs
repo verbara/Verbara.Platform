@@ -230,8 +230,7 @@ public sealed class SupervisorStuckWorkEndpointTests : IClassFixture<Authenticat
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
-    [RedFirstFact("task 2.5 refuses the re-arm while the rescue is off")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RetryCallback_ShouldReturnConflict_WhenTheTenantRescueIsOff()
     {
         var owner = await SeedAgentAsync(AgentState.Offline, "RescueOff Owner");
@@ -260,6 +259,7 @@ public sealed class SupervisorStuckWorkEndpointTests : IClassFixture<Authenticat
                 new AuditQuery(Action: "conversation.callback.retry_requested", Page: 1, PageSize: 100),
                 CancellationToken.None);
             audits.Items.Should().NotContain(e => e.TargetId == conv.ConversationId.Value, "a refused re-arm audits nothing");
+            (await GetStuckAsync()).Should().ContainSingle(c => c.ConversationId == conv.ConversationId.Value);
         }
         finally
         {
