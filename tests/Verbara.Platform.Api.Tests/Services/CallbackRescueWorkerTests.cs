@@ -1244,18 +1244,6 @@ public sealed class CallbackRescueWorkerTests
     }
 
     [Fact]
-    public async Task EvaluateAsync_ShouldPlaceTheCallAtOnce_WhenAnUntakenDropCarriesALaterDueTime()
-    {
-        using var ctx = new TestContext();
-        await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, mutate: c => c.SetMetadata(
-            "callbackNextAttemptAt", (c.UpdatedAt!.Value + TimeSpan.FromHours(1)).ToString("O", CultureInfo.InvariantCulture)));
-
-        await ctx.SweepAsync();
-
-        ctx.Originator.Sends.Should().ContainSingle("the first call of a drop falls due at the end of its grace");
-    }
-
-    [Fact]
     public async Task ReArm_ShouldKeepTheDropInstant_WhenALegacyStuckOriginalIsReArmedAfterACustomerReturn()
     {
         // As the image of #834 leaves an escalated original: taken, no callbackDroppedAt, callbackEvalSince = the drop.

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Verbara.Platform.Api.Tests.Sse;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
@@ -6,8 +7,8 @@ using Verbara.Platform.Storage.InMemory;
 namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
 
 /// <summary>
-/// rescue-callback-follow-ups task 2.1 (design D1, D2): what the worker's cancel step does when the order of a sweep or
-/// another processor is against it. The production rescue path over one detached InMemory store
+/// rescue-callback-follow-ups tasks 2.1 and 2.3 (design D1, D2, D5): what the worker's take and cancel steps do when the
+/// order of a sweep or another processor is against them. The production rescue path over one detached InMemory store
 /// (<see cref="RescueReplayRig"/>); the two concurrent sweeps are in <see cref="RescueOutcomePostgresRaceTests"/>.
 /// </summary>
 public sealed class RescueCancelStepTests
@@ -76,5 +77,22 @@ public sealed class RescueCancelStepTests
         rig.AuditsOf("conversation.callback.cancelled").Should().BeEmpty();
         (await rig.GetAsync(original))!.Metadata.Should().Contain(CallbackRescueKeys.DialState, "sending")
             .And.Contain(CallbackRescueKeys.CallbackAttempts, "1").And.NotContainKey(CallbackRescueKeys.NextAttemptAt);
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldPlaceTheCallAtOnce_WhenAnUntakenDropCarriesALaterDueTime()
+    {
+        // Task 2.3 (design D5): the take removes the due time from the row, and this sweep goes on with the copy it loaded
+        // before, so the store must hand out copies.
+        using var rig = new RescueReplayRig(new ProbeConversationStore(new InMemoryConversationStore(), detached: true));
+        var later = (rig.Time.GetUtcNow() + TimeSpan.FromHours(1)).ToString("O", CultureInfo.InvariantCulture);
+        var original = await rig.SeedDroppedOriginalAsync(mutate: c => c.SetMetadata(CallbackRescueKeys.NextAttemptAt, later));
+        rig.Time.Advance(Grace);
+
+        await rig.Worker.SweepOnceAsync(CancellationToken.None);
+        await rig.SettleAsync();
+
+        rig.Dials.Should().ContainSingle("the first call of a drop falls due at the end of its grace");
+        (await rig.GetAsync(original))!.Metadata.Should().NotContainKey(CallbackRescueKeys.NextAttemptAt);
     }
 }
