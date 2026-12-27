@@ -89,6 +89,26 @@ public sealed class CsatReplyMailHandlerTests
     }
 
     [Fact]
+    public async Task HandleReplyAsync_ShouldReadTheBodyRating_WhenTheReplyIsSigned()
+    {
+        // MimeKit 5 without its cryptography package parses multipart/signed as a plain multipart.
+        var token = _signer.Sign("ten-42", "conv-1", "resp-1", Now);
+        var sut = NewHandler(new FakeResolver { ByToken = DispatchFor("ten-42") }, out var forwarder);
+        var raw = string.Join("\r\n",
+            "From: customer@example.com", $"To: csat+{token}@example.com", "Subject: Re: survey", "MIME-Version: 1.0",
+            "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; micalg=sha-256; boundary=b", "",
+            "--b", "Content-Type: text/plain", "", "4", "--b",
+            "Content-Type: application/pkcs7-signature; name=smime.p7s", "Content-Transfer-Encoding: base64", "", "AAAA", "--b--", "");
+        using var stream = new MemoryStream(System.Text.Encoding.ASCII.GetBytes(raw));
+        var message = await MimeMessage.LoadAsync(stream);
+
+        var outcome = await sut.HandleReplyAsync(message, CancellationToken.None);
+
+        outcome.Should().Be(CsatReplyOutcome.Captured);
+        forwarder.Calls.Should().ContainSingle().Which.Rating.Should().Be(4);
+    }
+
+    [Fact]
     public async Task HandleReplyAsync_ShouldReturnNoRating_WhenNeitherSubjectNorBodyHasOneToFive()
     {
         var token = _signer.Sign("ten-42", "conv-1", "resp-1", Now);
