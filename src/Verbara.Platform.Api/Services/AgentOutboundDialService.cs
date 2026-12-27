@@ -128,7 +128,7 @@ internal sealed partial class AgentOutboundDialService : IAgentOutboundDialServi
         var number = DialNumber.Normalize(toNumber);
         if (string.IsNullOrEmpty(number))
             return new VoiceDialOutcome(false, null, "invalid-number");
-        var numberLast4 = LastFourOf(number);
+        var numberLast4 = VoiceNumber.LastFour(number);
 
         var agent = await _agents.GetByIdAsync(tenantId, agentId, ct).ConfigureAwait(false);
         if (agent is null)
@@ -295,16 +295,6 @@ internal sealed partial class AgentOutboundDialService : IAgentOutboundDialServi
         {
             LogCapacityFailed(agentId.Value, "release", ex.Message);
         }
-    }
-
-    /// <summary>
-    /// What a dial log says of the dialed number: its last four digits when it has five digits or more, otherwise nothing,
-    /// because four digits or fewer would be the whole number. Only digits count, so a <c>+</c> or a separator does not.
-    /// </summary>
-    internal static string LastFourOf(string dialNumber)
-    {
-        var digits = string.Concat(dialNumber.Where(char.IsAsciiDigit));
-        return digits.Length < 5 ? string.Empty : digits[^4..];
     }
 
     [LoggerMessage(Level = LogLevel.Warning,

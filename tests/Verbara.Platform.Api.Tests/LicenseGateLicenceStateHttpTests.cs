@@ -100,7 +100,7 @@ public sealed class LicenseGateLicenceStateHttpTests
 
         logs.Records.Should().ContainSingle(r => r.Category == typeof(LicenseGateMiddleware).FullName)
             .Which.Message.Should().StartWith("License gate: feature 'Dialer' not licensed").And
-            .EndWith("/admin/dnc-lists/{id:long}/check/{phone}");
+            .EndWith("/api/v{version:apiVersion}/admin/dnc-lists/{id:long}/check/{phone}");
         logs.Records.SelectMany(r => r.StateValues.Append(r.Message)).Should().NotContain(
             v => v.Contains("5551234567", StringComparison.Ordinal), "no rendered line of the request carries the number in its path");
     }

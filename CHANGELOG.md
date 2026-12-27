@@ -129,8 +129,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   external number and the Debug message of a WhatsApp template send now carry the number's last four digits as
   `NumberLast4`, and only when it has five digits or more: with four digits or fewer the field is empty. A transfer to a
   queue or an agent still logs its id in `Target`. The `License gate` message now names the route pattern in `Route`, such
-  as `/admin/dnc-lists/{id:long}/check/{phone}`, instead of the request path in `Path`. A log query or alert that reads
-  `To`, `Path` or, for an external transfer, `Target` in these messages must read the new field. (#840)
+  as `/api/v{version:apiVersion}/admin/dnc-lists/{id:long}/check/{phone}`, instead of the request path in `Path`. A log
+  query or alert that reads `To`, `Path` or, for an external transfer, `Target` in these messages must read the new
+  field. (#840)
 - **The mail service with the reply mailbox on refuses to start without Postgres; Realtime refuses a blank cluster
   connection string.** With `Imap:Enabled` true and no `ConnectionStrings:Postgres` (or an empty or whitespace-only
   one), the mail service used to fail building the store the reply poller keeps each mailbox's read position in, and

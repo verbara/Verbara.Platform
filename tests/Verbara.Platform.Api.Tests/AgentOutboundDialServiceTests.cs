@@ -355,21 +355,6 @@ public sealed class AgentOutboundDialServiceTests
                 || v.EndsWith($"={digits}", StringComparison.Ordinal)));
     }
 
-    [Theory]
-    [InlineData("", "")]
-    [InlineData("911", "")]
-    [InlineData("+911", "")]
-    [InlineData("1234", "")]
-    [InlineData("+1234", "")]
-    [InlineData("12-34", "")]
-    [InlineData("12345", "2345")]
-    [InlineData("+12345", "2345")]
-    [InlineData("+15551234567", "4567")]
-    [InlineData("+1 555 123-45-67", "4567")]
-    [InlineData("5551234567#", "4567")]
-    public void LastFourOf_ShouldKeepFourDigitsOnlyFromFiveUp_WhenGivenANumber(string number, string expected) =>
-        AgentOutboundDialService.LastFourOf(number).Should().Be(expected);
-
     private sealed class FakeOriginateExecutor : OriginateExecutorBase
     {
         public OriginateAction? LastAction;
