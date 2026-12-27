@@ -1,4 +1,5 @@
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Api.Tests.Logging;
 using Verbara.Platform.Api.Tests.OutboundTrunk;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Conversations.Services;
@@ -14,6 +15,7 @@ using Verbara.Sdk.Pro.Dialer.Execution;
 using Verbara.Sdk.Pro.MultiTenant;
 using Trunk = Verbara.Sdk.Pro.Dialer.Models.Trunk;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -67,14 +69,15 @@ public sealed class AgentOutboundDialServiceTests
         bool isLeader = true,
         FakeRouteStore? routes = null,
         DncCheckerBase? dnc = null,
-        string? defaultTrunk = DefaultTrunk)
+        string? defaultTrunk = DefaultTrunk,
+        ILogger<AgentOutboundDialService>? logger = null)
     {
         var leader = Substitute.For<IClusterLeader>();
         leader.IsLeader.Returns(isLeader);
         leader.Resource.Returns(VoiceLeaderResources.AmiOwner);
         return new AgentOutboundDialService(
             _conversations, _capacity, _contacts, new InMemoryContactStore(), _agents, _tenants, _executor, Resolver(routes, _trunks, defaultTrunk), dnc, leader,
-            _clock, NullLogger<AgentOutboundDialService>.Instance);
+            _clock, logger ?? NullLogger<AgentOutboundDialService>.Instance);
     }
 
     private static IEnumerable<string> Vars(OriginateAction action) =>
@@ -298,6 +301,51 @@ public sealed class AgentOutboundDialServiceTests
         var outcome = await sut.DialAsync(TenantId, _agentId, "+15551234567", null, CancellationToken.None);
 
         outcome.Accepted.Should().BeTrue("DNC errors fail open so a transient store outage never blocks dialing");
+    }
+
+    [Fact]
+    public async Task DialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialIsAccepted()
+    {
+        using var logs = new LogRecordCapture();
+        using var loggers = new LoggerFactory([logs]);
+        var sut = CreateService(logger: loggers.CreateLogger<AgentOutboundDialService>());
+
+        var outcome = await sut.DialAsync(TenantId, _agentId, "+15551234567", null, CancellationToken.None);
+
+        outcome.Accepted.Should().BeTrue();
+        logs.Records.Should().ContainSingle(r => r.Message.EndsWith("dialing 4567", StringComparison.Ordinal))
+            .Which.StateValues.Should().Contain("NumberLast4=4567");
+        logs.RecordsContaining("5551234567").Should().BeEmpty("no record of the dial carries the full number");
+    }
+
+    [Fact]
+    public async Task DialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDncCheckFails()
+    {
+        using var logs = new LogRecordCapture();
+        using var loggers = new LoggerFactory([logs]);
+        var sut = CreateService(dnc: new FakeDncChecker { Throw = true }, logger: loggers.CreateLogger<AgentOutboundDialService>());
+
+        await sut.DialAsync(TenantId, _agentId, "+15551234567", null, CancellationToken.None);
+
+        logs.Records.Should().ContainSingle(r => r.Message.Contains("DNC check for 4567 failed", StringComparison.Ordinal))
+            .Which.StateValues.Should().Contain("NumberLast4=4567");
+        logs.RecordsContaining("5551234567").Should().BeEmpty("no record of the dial carries the full number");
+    }
+
+    [Fact]
+    public async Task DialAsync_ShouldLogNoDigits_WhenTheNumberIsShorterThanFour()
+    {
+        using var logs = new LogRecordCapture();
+        using var loggers = new LoggerFactory([logs]);
+        var sut = CreateService(dnc: new FakeDncChecker { Throw = true }, logger: loggers.CreateLogger<AgentOutboundDialService>());
+
+        await sut.DialAsync(TenantId, _agentId, "911", null, CancellationToken.None);
+
+        logs.Records.Where(r => r.StateValues.Contains("NumberLast4=")).Should()
+            .HaveCount(2, "the DNC warning and the dial record both leave a short number out");
+        logs.Records.Should().NotContain(r => r.Message.Contains("dialing 911", StringComparison.Ordinal)
+            || r.Message.Contains("for 911", StringComparison.Ordinal)
+            || r.StateValues.Any(v => v.EndsWith("=911", StringComparison.Ordinal)));
     }
 
     private sealed class FakeOriginateExecutor : OriginateExecutorBase

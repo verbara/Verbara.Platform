@@ -135,6 +135,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not set: it falls back to `ConnectionStrings:Postgres`, or refuses to start with one line naming
   `ConnectionStrings:Cluster` when neither is set. (#804)
 
+- **Agent click-to-dial logs only the last four digits of the dialed number.** Two `[VOICE-DIAL]` messages, the record of
+  an accepted dial and the warning when the do-not-call check fails, wrote the customer's full number. They now carry it
+  as `NumberLast4`, and a number shorter than four digits is left out altogether. A log query or alert that reads the
+  `Number` field of these two messages must read `NumberLast4`. (#N)
+
 ### Known limitations
 
 - **A call in flight during a deploy, a failover or an Asterisk reconnect gets a partial record** (`isPartial: true`
