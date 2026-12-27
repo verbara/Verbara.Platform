@@ -295,9 +295,9 @@ internal sealed class FakeRescueCallLiveness : IRescueCallLiveness
         }
     }
 
-    public bool IsCallUp(string linkedId)
+    public Task<bool> IsCallUpAsync(string? linkedId, string channelId, CancellationToken ct)
     {
         lock (_up)
-            return _up.Contains(linkedId);
+            return Task.FromResult(linkedId is not null && _up.Contains(linkedId));
     }
 }

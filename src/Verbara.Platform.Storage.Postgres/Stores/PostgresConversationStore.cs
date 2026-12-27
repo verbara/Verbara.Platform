@@ -326,8 +326,8 @@ internal sealed class PostgresConversationStore : IConversationStore
     private static readonly int[] s_notBeingServedStateValues =
         [.. s_terminalStateValues, (int)ConversationState.Resolved];
 
-    public async Task<EntityId?> FindOpenOutsideRescueChainAsync(
-        TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct)
+    public async Task<RescueReturnLookup?> FindOpenOutsideRescueChainAsync(
+        TenantId tenantId, EntityId contactId, EntityId originalId, DateTimeOffset droppedAt, CancellationToken ct)
     {
         // Any channel; the original and the rescue rows of its chain (metadata rescuedFrom = the original) are not the
         // customer being back. Served by idx_conversations_contact (tenant_id, contact_id, state).
@@ -347,7 +347,7 @@ internal sealed class PostgresConversationStore : IConversationStore
                 p.Add(new NpgsqlParameter("NotServedStates", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = s_notBeingServedStateValues });
             },
             ct);
-        return found is null ? null : EntityId.From(found);
+        return found is null ? null : new RescueReturnLookup(EntityId.From(found), RescueReturnKind.Returned);
     }
 
     public async Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct)

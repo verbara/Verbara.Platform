@@ -1,3 +1,5 @@
+using Verbara.Platform.Core;
+
 namespace Verbara.Platform.Conversations;
 
 /// <summary>
@@ -181,6 +183,27 @@ public sealed record RescueStepChange
             throw new ArgumentException("A rescue step that sets the state needs the instant it happens.", nameof(At));
     }
 }
+
+/// <summary>
+/// What <see cref="IConversationStore.FindOpenOutsideRescueChainAsync"/> found for the contact of a dropped original
+/// (rescue-callback-follow-ups, design D1, D2).
+/// </summary>
+public enum RescueReturnKind
+{
+    /// <summary>The customer is back in another conversation: the rescue is cancelled.</summary>
+    Returned = 0,
+
+    /// <summary>A newer ordinary wrap-up of the customer is not decided yet: the rescue waits.</summary>
+    Pending = 1,
+
+    /// <summary>A newer drop of the customer is rescue-owned: the older rescue is cancelled in its favour.</summary>
+    Superseded = 2,
+}
+
+/// <summary>The conversation that decides a rescue before its next call, and how it decides it.</summary>
+/// <param name="ConversationId">The other conversation of the contact.</param>
+/// <param name="Kind">What that conversation means for the rescue.</param>
+public sealed record RescueReturnLookup(EntityId ConversationId, RescueReturnKind Kind);
 
 /// <summary>
 /// The rescue conversation a rescue call is placed for (rescue-callback-follows-the-dial-outcome, design D11's removal

@@ -42,8 +42,12 @@ public interface IConversationStore
     /// conversation on its own (see <see cref="DeleteClosedBeforeAsync"/>), and every earlier rescue that reached the
     /// customer left its original Resolved, so counting it would cancel every later rescue of the same customer. Served by
     /// <c>idx_conversations_contact (tenant_id, contact_id, state)</c>.
+    /// <paramref name="droppedAt"/> is the drop instant of the original (rescue-callback-follow-ups, design D1). No store
+    /// reads it yet, and every conversation found is <see cref="RescueReturnKind.Returned"/>: task 1.4 of that change
+    /// adds the drop-instant rule and the other two kinds.
     /// </remarks>
-    Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct);
+    Task<RescueReturnLookup?> FindOpenOutsideRescueChainAsync(
+        TenantId tenantId, EntityId contactId, EntityId originalId, DateTimeOffset droppedAt, CancellationToken ct);
 
     /// <summary>
     /// Returns the voice conversation correlated to an Asterisk call <paramref name="voiceLinkedId"/>,

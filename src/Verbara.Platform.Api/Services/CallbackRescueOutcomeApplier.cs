@@ -144,7 +144,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     {
         ArgumentNullException.ThrowIfNull(entry);
         var row = await _conversations.GetByIdAsync(entry.Tenant, entry.RescueId, ct).ConfigureAwait(false);
-        if (row is not null && (IsTakenByAnAgent(row) || IsLinkedToALiveCall(row)))
+        if (row is not null && (IsTakenByAnAgent(row) || await IsLinkedToALiveCallAsync(row, entry.ChannelId, ct).ConfigureAwait(false)))
             return await ApplyAnsweredAsync(entry.Tenant, entry.OriginalId, entry.ActionId, entry.Attempt, ct).ConfigureAwait(false);
 
         var won = await ApplyFailureAsync(
@@ -321,8 +321,9 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         row.State is ConversationState.Active or ConversationState.WrapUp or ConversationState.Resolved or ConversationState.Closed
         || row.Owner is { Kind: ConversationOwnerKind.Agent };
 
-    private bool IsLinkedToALiveCall(Conversation row) =>
-        !string.IsNullOrEmpty(row.VoiceLinkedId) && _calls.IsCallUp(row.VoiceLinkedId);
+    private async Task<bool> IsLinkedToALiveCallAsync(Conversation row, string channelId, CancellationToken ct) =>
+        !string.IsNullOrEmpty(row.VoiceLinkedId)
+        && await _calls.IsCallUpAsync(row.VoiceLinkedId, channelId, ct).ConfigureAwait(false);
 
     private static string FormerAgent(Conversation? original) =>
         original?.Owner?.OwnerId is { } ownerId ? ownerId.Value : "";

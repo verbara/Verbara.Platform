@@ -131,8 +131,8 @@ internal sealed class InMemoryConversationStore : IConversationStore
             c.Channel == channel &&
             !ConversationStateMachine.IsTerminal(c.State)));
 
-    public Task<EntityId?> FindOpenOutsideRescueChainAsync(
-        TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct)
+    public Task<RescueReturnLookup?> FindOpenOutsideRescueChainAsync(
+        TenantId tenantId, EntityId contactId, EntityId originalId, DateTimeOffset droppedAt, CancellationToken ct)
     {
         // rescue-callback-follows-the-dial-outcome (design D7): mirrors the Postgres query (any channel; not terminal and
         // not Resolved; neither the original nor a rescue row of its chain; the newest first).
@@ -146,7 +146,7 @@ internal sealed class InMemoryConversationStore : IConversationStore
                     && string.Equals(from, originalId.Value, StringComparison.Ordinal)))
             .OrderByDescending(c => c.CreatedAt)
             .ThenByDescending(c => c.ConversationId.Value, StringComparer.Ordinal)
-            .Select(c => (EntityId?)c.ConversationId)
+            .Select(c => new RescueReturnLookup(c.ConversationId, RescueReturnKind.Returned))
             .FirstOrDefault();
         return Task.FromResult(found);
     }

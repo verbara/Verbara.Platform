@@ -61,8 +61,8 @@ public abstract class RescueCancelLookupStoreContract
         return (contact, original);
     }
 
-    private static Task<EntityId?> FindAsync(IConversationStore store, EntityId contact, Conversation original, TenantId? tenant = null) =>
-        store.FindOpenOutsideRescueChainAsync(tenant ?? Tenant, contact, original.ConversationId, CancellationToken.None);
+    private static Task<RescueReturnLookup?> FindAsync(IConversationStore store, EntityId contact, Conversation original, TenantId? tenant = null) =>
+        store.FindOpenOutsideRescueChainAsync(tenant ?? Tenant, contact, original.ConversationId, Dropped, CancellationToken.None);
 
     [Fact]
     public async Task FindOpenOutsideRescueChainAsync_ShouldReturnNull_WhenOnlyTheOriginalAndItsRescueRowsAreOpen()
@@ -89,7 +89,7 @@ public abstract class RescueCancelLookupStoreContract
         var (contact, original) = await SeedChainAsync(store);
         var other = await SeedAsync(store, NewConversation(contact, state, channel, createdAt: Dropped + TimeSpan.FromSeconds(10)));
 
-        (await FindAsync(store, contact, original)).Should().Be(other.ConversationId);
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(other.ConversationId, RescueReturnKind.Returned));
     }
 
     [Theory]
@@ -117,7 +117,7 @@ public abstract class RescueCancelLookupStoreContract
         var otherChainRow = await SeedAsync(store, NewConversation(
             contact, ConversationState.Queued, createdAt: Dropped + TimeSpan.FromSeconds(10), rescuedFrom: "another-original"));
 
-        (await FindAsync(store, contact, original)).Should().Be(otherChainRow.ConversationId);
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(otherChainRow.ConversationId, RescueReturnKind.Returned));
     }
 
     [Fact]
@@ -139,6 +139,6 @@ public abstract class RescueCancelLookupStoreContract
         await SeedAsync(store, NewConversation(contact, ConversationState.WaitingForCustomer, ChannelType.WhatsApp, createdAt: Dropped - TimeSpan.FromDays(1)));
         var newest = await SeedAsync(store, NewConversation(contact, ConversationState.Queued, createdAt: Dropped + TimeSpan.FromSeconds(10)));
 
-        (await FindAsync(store, contact, original)).Should().Be(newest.ConversationId);
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newest.ConversationId, RescueReturnKind.Returned));
     }
 }

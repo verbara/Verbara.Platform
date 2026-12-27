@@ -267,11 +267,11 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         // Cancel-on-return (design D7): before every call, the first one included, a customer who already has another
         // open conversation (any channel) besides this original and its rescue rows is being served there, so the rescue
         // places no call and resolves the original.
-        var back = await _conversations.FindOpenOutsideRescueChainAsync(tenantId, conv.ContactId, conversationId, ct)
+        var back = await _conversations.FindOpenOutsideRescueChainAsync(tenantId, conv.ContactId, conversationId, evalSince, ct)
             .ConfigureAwait(false);
-        if (back is { } otherConversationId)
+        if (back is not null)
         {
-            await _applier.CancelAsync(tenantId, conversationId, noAttemptInFlight, attempts, otherConversationId, ct)
+            await _applier.CancelAsync(tenantId, conversationId, noAttemptInFlight, attempts, back.ConversationId, ct)
                 .ConfigureAwait(false);
             return;
         }
