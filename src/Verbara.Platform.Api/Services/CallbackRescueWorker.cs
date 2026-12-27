@@ -285,13 +285,14 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
             return;                                   // not ready yet
 
         // The take step (design D10): once, on the first sweep after the grace that finds the drop worthy. An unworthy
-        // drop (an ordinary wrap-up) is cleared and never taken; a refund, a schedule and the re-arm keep the mark.
+        // drop (an ordinary wrap-up) is cleared and never taken; a refund, a schedule and the re-arm keep the mark. The clear
+        // expects an untaken row: another replica may have found the agent gone and taken the drop since this one read it.
         var takenNow = !IsTrue(conv, CallbackRescueKeys.CallbackRescueTaken);
         if (takenNow)
         {
             if (!await IsWorthyAsync(conv, ct).ConfigureAwait(false))
             {
-                await ClearPendingAsync(conv, ct).ConfigureAwait(false);   // clean end + agent present → no callback
+                await ClearPendingAsync(conv, ct, notTaken: true).ConfigureAwait(false);   // clean end + agent present → no callback
                 return;
             }
 
