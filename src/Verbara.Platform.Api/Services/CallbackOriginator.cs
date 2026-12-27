@@ -203,6 +203,9 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         conversation.SetMetadata(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
         conversation.SetMetadata(CallbackRescueRow.RescuedFromKey, rescuedFrom.Value);
         conversation.SetMetadata(CallbackRescueKeys.CallbackAttempts, attempt.ToString(CultureInfo.InvariantCulture));
+        // The number this call dials: its leg announces the tenant's caller id, so nothing else on the call names the
+        // customer when it drops (rescue-callback-follow-ups, design D12).
+        conversation.SetMetadata(CallbackRescueKeys.RescueDialedNumber, dialNumber);
         await _conversations.SaveAsync(conversation, ct).ConfigureAwait(false);
 
         var action = new OriginateAction

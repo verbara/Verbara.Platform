@@ -26,14 +26,11 @@ namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
 /// </summary>
 public sealed class RescueCallbackNumberTests
 {
-    private const string ByNumber = "task 2.8 dials the number the rescue row carries";
-    private const string ByHolder = "task 2.8 never dials a holder of a rescue call";
     private const string AsteriskUniqueId = "1766700000.12";
 
     // ─── Callback number of a dropped rescue call (design D12) ────────────────────────────────────────────────────
 
-    [RedFirstFact(ByNumber)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RescueDrop_ShouldCallTheCustomerBackAsAttemptOne_WhenTheRescueLegCarriesTheTenantOutboundCallerId()
     {
         using var world = new RescueCallWorld();
@@ -44,8 +41,7 @@ public sealed class RescueCallbackNumberTests
         await world.AssertSecondDialReachesTheCustomerAsAttemptOneAsync();
     }
 
-    [RedFirstFact(ByNumber)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RescueDrop_ShouldCallTheCustomerBackAsAttemptOne_WhenTheRescueLegAnnouncedUnknown()
     {
         using var world = new RescueCallWorld();
@@ -56,8 +52,7 @@ public sealed class RescueCallbackNumberTests
         await world.AssertSecondDialReachesTheCustomerAsAttemptOneAsync();
     }
 
-    [RedFirstFact(ByNumber)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RescueDrop_ShouldCallTheCustomerBackAsAttemptOne_WhenTheCallStartedReadMissed()
     {
         using var world = new RescueCallWorld();
@@ -72,10 +67,9 @@ public sealed class RescueCallbackNumberTests
         await world.AssertSecondDialReachesTheCustomerAsAttemptOneAsync();
     }
 
-    // At the unfixed HEAD these two place no call: the stamped attempt has already reached the cap, so they are red on the
-    // reason only. The missing Originate is what they guard once task 2.3 resets that count.
-    [RedFirstFact(ByNumber)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    // The row's stamped attempt has reached the cap, but its drop counts from 0 (design D5): without the number rule both
+    // would call the leg's caller id as attempt 1.
+    [Fact]
     public async Task RescueDrop_ShouldEscalateNoNumberAndPlaceNoCall_WhenTheRescueRowPredatesTheDialedNumberKey()
     {
         using var world = new RescueCallWorld();
@@ -89,8 +83,7 @@ public sealed class RescueCallbackNumberTests
         await world.AssertEscalatedNoNumberWithNoCallAsync(row);
     }
 
-    [RedFirstFact(ByNumber)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RescueDrop_ShouldEscalateNoNumberAndPlaceNoCall_WhenTheEarlierBridgeAlreadyStampedTheCallerId()
     {
         using var world = new RescueCallWorld();
@@ -106,8 +99,7 @@ public sealed class RescueCallbackNumberTests
         await world.AssertEscalatedNoNumberWithNoCallAsync(row);
     }
 
-    [RedFirstFact(ByHolder)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RescueDrop_ShouldStampNoCallbackNumber_WhenAHolderOfARescueCallDrops()
     {
         using var world = new RescueCallWorld();
@@ -126,8 +118,7 @@ public sealed class RescueCallbackNumberTests
 
     // ─── A holder of a rescue call the earlier image left (design D12) ────────────────────────────────────────────
 
-    [RedFirstFact(ByHolder)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RescueDrop_ShouldEscalateNoNumberAndPlaceNoCall_WhenTheEarlierImageAlreadyStampedAHolder()
     {
         using var world = new RescueCallWorld();
@@ -138,8 +129,7 @@ public sealed class RescueCallbackNumberTests
         await world.AssertEscalatedNoNumberWithNoCallAsync(holder);
     }
 
-    [RedFirstFact(ByHolder)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RescueDrop_ShouldEscalateNoNumberAndNotCancel_WhenAStampedHoldersContactHasANewerOpenConversation()
     {
         using var world = new RescueCallWorld();
@@ -156,8 +146,7 @@ public sealed class RescueCallbackNumberTests
         await world.AssertEscalatedNoNumberWithNoCallAsync(holder);
     }
 
-    [RedFirstFact(ByHolder)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RescueDrop_ShouldEscalateNoNumberAgain_WhenASupervisorReArmsAStampedHolder()
     {
         using var world = new RescueCallWorld();
@@ -181,8 +170,7 @@ public sealed class RescueCallbackNumberTests
         (await world.Rig.GetAsync(holder))!.Metadata.Should().Contain(CallbackRescueKeys.CallbackAttempts, "0");
     }
 
-    [RedFirstFact(ByHolder)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task EnterCsatStepAsync_ShouldStampNoCallbackNumber_WhenAHolderOfARescueCallHasNoSession()
     {
         using var world = new RescueCallWorld();
@@ -193,8 +181,7 @@ public sealed class RescueCallbackNumberTests
             "the holder's contact was resolved from the caller id the rescue leg announced");
     }
 
-    [RedFirstFact(ByNumber)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task RescueDrop_ShouldDialTheRowsOwnNumber_WhenAnEarlierReplicaStampedTheCallerId()
     {
         using var world = new RescueCallWorld();
@@ -266,7 +253,7 @@ public sealed class RescueCallbackNumberTests
 
     // ─── A count of the same drop (design D5) ─────────────────────────────────────────────────────────────────────
 
-    // Green at the unfixed HEAD, which never resets a count. Red on a take that resets every row (task 2.3 records it).
+    // Red on a take that resets the count of every row.
     [Fact]
     public async Task RescueDrop_ShouldKeepTheAttemptCount_WhenAnEarlierImageAlreadyCountedFailedCallsOfThisDrop()
     {

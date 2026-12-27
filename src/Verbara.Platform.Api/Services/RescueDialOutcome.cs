@@ -55,6 +55,26 @@ internal sealed record RescueDialEntry
     public static string IdFor(EntityId rescueId) => IdPrefix + rescueId.Value;
 
     /// <summary>
+    /// The rescue row a call's linked id names, or <see langword="null"/> when it names none. A rescue call's linked id is its
+    /// pre-assigned channel id (<see cref="IdFor"/>): the prefix and exactly the 32 hex digits <see cref="EntityId.New"/>
+    /// writes. The prefix alone is not enough: an Asterisk uniqueid starts with the PBX's <c>systemname</c>, which the
+    /// operator chooses, so every call of a PBX named <c>rescue-1</c> has it (rescue-callback-follow-ups, design D12).
+    /// </summary>
+    public static EntityId? RescueIdOf(string? linkedId)
+    {
+        const int idLength = 32;
+        if (linkedId is null
+            || linkedId.Length != IdPrefix.Length + idLength
+            || !linkedId.StartsWith(IdPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var id = linkedId[IdPrefix.Length..];
+        return Guid.TryParseExact(id, "N", out _) ? EntityId.From(id) : null;
+    }
+
+    /// <summary>
     /// The entry of the attempt in flight recorded on an original's metadata (design D2), or <see langword="null"/> when
     /// the record is absent or incomplete. Used by the sweep to rebuild a routing entry after a restart or a lease move.
     /// </summary>

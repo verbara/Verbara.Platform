@@ -36,4 +36,18 @@ public sealed class DialNumberTests
         DialNumber.Normalize(raw).Should().Be(expected);
         DialNumber.Normalize(raw).Should().Be(Verbara.Platform.Core.VoiceNumber.Canonical(raw));
     }
+
+    /// <summary>
+    /// rescue-callback-follow-ups task 2.8 (design D12): a dropped rescue call is called back on the normalized number its row
+    /// stored, which the resolve step normalizes again.
+    /// </summary>
+    [Theory]
+    [InlineData("+57 (1) 555-0123", "+5715550123")]
+    [InlineData("+57 (1) 600-0000", "+5716000000")]
+    [InlineData("(601) 555 0123", "6015550123")]
+    public void Normalize_ShouldReturnTheNumberUnchanged_WhenItIsAlreadyNormalized(string raw, string normalized)
+    {
+        DialNumber.Normalize(raw).Should().Be(normalized);
+        DialNumber.Normalize(normalized).Should().Be(normalized);
+    }
 }

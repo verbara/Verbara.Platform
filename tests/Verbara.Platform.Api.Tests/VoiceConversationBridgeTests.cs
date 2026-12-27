@@ -1271,6 +1271,113 @@ public sealed class VoiceConversationBridgeTests : IDisposable
         await _conversations.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
     }
 
+    // ─── A rescue call names its rescue row in its linked id (rescue-callback-follow-ups task 2.8, design D12) ──
+
+    [Fact]
+    public async Task OnCallQueued_ShouldLinkTheRescueRowTheLinkedIdNames_WhenTheCallStartedReadMissed()
+    {
+        StubContact();
+        var conv = RescueConversation(EntityId.New().Value, "1");
+        var linkedId = "rescue-" + conv.ConversationId.Value;
+        _conversations.GetByIdAsync(new TenantId(Tenant), conv.ConversationId, Arg.Any<CancellationToken>()).Returns(conv);
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), linkedId, Arg.Any<CancellationToken>()).ReturnsNull();
+        _sessions.GetById("s-1").Returns(MakeSession(linkedId, Tenant));
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallQueuedEvent("s-1", "primary", _clock.UtcNow, "acme-Support", 10));
+
+        await _conversations.Received(1).SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+        await _conversations.Received(1).SaveAsync(
+            Arg.Is<Conversation>(c => c != null && c.ConversationId == conv.ConversationId && c.VoiceLinkedId == linkedId),
+            Arg.Any<CancellationToken>());
+        await _contacts.DidNotReceive().ResolveAsync(Arg.Any<TenantId>(), Arg.Any<ChannelAddress>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task OnCallQueued_ShouldCreateNoConversation_WhenTheRescueRowTheLinkedIdNamesIsGone()
+    {
+        StubContact();
+        var linkedId = "rescue-" + EntityId.New().Value;
+        _conversations.GetByIdAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>()).ReturnsNull();
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), linkedId, Arg.Any<CancellationToken>()).ReturnsNull();
+        _sessions.GetById("s-1").Returns(MakeSession(linkedId, Tenant));
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallQueuedEvent("s-1", "primary", _clock.UtcNow, "acme-Support", 10));
+
+        await _conversations.DidNotReceive().SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("1766700000.12")]
+    [InlineData("rescue-1-1766700000.12")]   // a PBX whose systemname is "rescue-1"
+    public async Task OnCallQueued_ShouldCreateTheInboundConversation_WhenTheLinkedIdNamesNoRescueRow(string linkedId)
+    {
+        StubContact();
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), linkedId, Arg.Any<CancellationToken>()).ReturnsNull();
+        _sessions.GetById("s-1").Returns(MakeSession(linkedId, Tenant));
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallQueuedEvent("s-1", "primary", _clock.UtcNow, "acme-Support", 1));
+
+        await _conversations.Received(1).SaveAsync(
+            Arg.Is<Conversation>(c => c != null && c.VoiceLinkedId == linkedId && c.State == ConversationState.Queued),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("rescue-0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef")]
+    [InlineData("0123456789abcdef0123456789abcdef", null)]            // a dialer call: a bare GUID
+    [InlineData("rescue-0123456789abcdef0123456789abcde", null)]      // 31 digits
+    [InlineData("rescue-0123456789abcdef0123456789abcdef0", null)]    // 33 digits
+    [InlineData("rescue-0123456789abcdef0123456789abcdeg", null)]
+    [InlineData("rescue- 123456789abcdef0123456789abcdef", null)]     // the Guid parser trims blanks
+    [InlineData("xrescue-0123456789abcdef0123456789abcde", null)]
+    [InlineData("rescue-", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void RescueIdOf_ShouldReadOnlyAnIdTheRescueAssigns_WhenGivenALinkedId(string? linkedId, string? rescueId) =>
+        (RescueDialEntry.RescueIdOf(linkedId)?.Value).Should().Be(rescueId);
+
+    private const string RescueLinkedId = "rescue-0123456789abcdef0123456789abcdef";
+    private const string DialedByTheRescue = "+5715550123";
+    private const string OutboundNumber = "+5716000000";
+
+    // The leg announces the tenant's outbound number (or nothing), and the contact's address is that number too.
+    [Theory]
+    [InlineData("rescue row", RescueLinkedId, true, true, OutboundNumber, DialedByTheRescue)]
+    [InlineData("rescue row an earlier image saved", RescueLinkedId, true, false, OutboundNumber, null)]
+    [InlineData("the same, no caller id", RescueLinkedId, true, false, null, null)]
+    [InlineData("holder of a rescue call", RescueLinkedId, false, false, OutboundNumber, null)]
+    [InlineData("the same, no caller id", RescueLinkedId, false, false, null, null)]
+    [InlineData("holder that carries the key", RescueLinkedId, false, true, OutboundNumber, null)]
+    [InlineData("other call that carries the key", "1766700000.12", false, true, OutboundNumber, OutboundNumber)]
+    [InlineData("systemname with the prefix, no caller id", "rescue-1-1766700000.12", false, false, null, OutboundNumber)]
+    public async Task OnCallEnded_ShouldStampOnlyANumberKnownToBeTheCustomers_WhenTheCallIsARescueCall(
+        string call, string linkedId, bool rescueRow, bool carriesDialedNumber, string? callerIdNum, string? expected)
+    {
+        var session = MakeSession(linkedId, Tenant, AgentInterface);
+        if (callerIdNum is not null)
+            AddCallerWithCallerId(session, "PJSIP/t-1-00000001", callerIdNum);
+        _sessions.GetById("s-1").Returns(session);
+        var conversation = VoiceConversation(linkedId, ConversationState.Active);
+        conversation.Owner = new ConversationOwner(ConversationOwnerKind.Agent, EntityId.From(AgentGuid));
+        if (rescueRow)
+            conversation.SetMetadata("direction", "callback-rescue");
+        if (carriesDialedNumber)
+            conversation.SetMetadata("rescueDialedNumber", DialedByTheRescue);
+        _conversations.FindByVoiceLinkedIdAsync(Arg.Any<TenantId>(), linkedId, Arg.Any<CancellationToken>()).Returns(conversation);
+        StubContactWithVoiceAddress(conversation.ContactId, OutboundNumber);
+        _agents.GetByIdAsync(Arg.Any<TenantId>(), Arg.Is<EntityId>(id => id.Value == AgentGuid), Arg.Any<CancellationToken>())
+            .Returns(AgentInState(AgentState.Busy));
+        var bridge = CreateBridge();
+
+        await bridge.HandleEventAsync(new CallEndedEvent("s-1", "primary", _clock.UtcNow, null, TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(39)));
+
+        conversation.Metadata.Should().Contain("pendingCallbackEval", "true");
+        conversation.Metadata.GetValueOrDefault("callbackNumber").Should().Be(expected, call);
+    }
+
     [Fact]
     public async Task OnCallConnected_ShouldActivateRescueConversationPreservingMetadata_WhenAnswered()
     {

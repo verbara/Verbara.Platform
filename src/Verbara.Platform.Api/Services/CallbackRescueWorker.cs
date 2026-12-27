@@ -561,16 +561,30 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
     }
 
     /// <summary>
-    /// The number a rescue of <paramref name="conv"/> may call, or <see langword="null"/> when none is stamped or it is the
-    /// address of a shared contact. Read by the cancel check and by the resolve step, so both decide on the same number
-    /// (rescue-callback-follow-ups, design D3).
+    /// The number a rescue of <paramref name="conv"/> may call, or <see langword="null"/> when none is known to be the
+    /// customer's or it is the address of a shared contact. Read by the cancel check and by the resolve step, so both decide
+    /// on the same number (rescue-callback-follow-ups, design D3).
     /// </summary>
-    private static string? UsableCallbackNumberOf(Conversation conv) =>
-        Read(conv, "callbackNumber") is { } number
-        && !string.IsNullOrWhiteSpace(number)
-        && !SharedContactAddresses.IsShared(new ChannelAddress(ChannelType.Voice, number))
+    private static string? UsableCallbackNumberOf(Conversation conv)
+    {
+        var number = StampedNumberOf(conv);
+        return !string.IsNullOrWhiteSpace(number) && !SharedContactAddresses.IsShared(new ChannelAddress(ChannelType.Voice, number))
             ? number
             : null;
+    }
+
+    /// <summary>
+    /// The number the row gives for the customer (design D12). On the two rows of a rescue call <c>callbackNumber</c> is not
+    /// it, whatever it holds: an earlier image stamped it from the caller id the leg announced. A rescue row is called back on
+    /// the number its own call dialed (none, when an earlier image saved the row); another conversation that holds a rescue
+    /// call's linked id has none.
+    /// </summary>
+    private static string? StampedNumberOf(Conversation conv)
+    {
+        if (CallbackRescueRow.IsRescueRow(conv))
+            return Read(conv, CallbackRescueKeys.RescueDialedNumber);
+        return RescueDialEntry.RescueIdOf(conv.VoiceLinkedId) is null ? Read(conv, "callbackNumber") : null;
+    }
 
     private static string? Read(Conversation conv, string key) =>
         conv.Metadata.TryGetValue(key, out var value) ? value : null;

@@ -255,8 +255,9 @@ public sealed class CallbackOriginatorTests
     {
         var sut = CreateService();
 
-        await DialAsync(sut, attempt: 2);
+        await DialAsync(sut, "+1 (555) 123-4567", attempt: 2);
 
+        _executor.LastAction!.Channel.Should().Be($"PJSIP/t-7/sip:+15551234567@{DefaultHost}");
         await _conversations.Received(1).SaveAsync(
             Arg.Is<Conversation>(c => c != null &&
                 c.ConversationId == _rescueId
@@ -268,7 +269,8 @@ public sealed class CallbackOriginatorTests
                 && c.ContactId == _originalContactId
                 && c.Metadata["direction"] == "callback-rescue"
                 && c.Metadata["rescuedFrom"] == _rescuedFrom.Value
-                && c.Metadata["callbackAttempts"] == "2"),
+                && c.Metadata["callbackAttempts"] == "2"
+                && c.Metadata["rescueDialedNumber"] == "+15551234567"),
             Arg.Any<CancellationToken>());
     }
 

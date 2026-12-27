@@ -63,6 +63,13 @@ public static class CallbackRescueKeys
     /// </summary>
     public const string DroppedAt = "callbackDroppedAt";
 
+    /// <summary>
+    /// On a rescue row, the normalized number its rescue call dialed (written by the originator before the Originate): the only
+    /// number a drop of that call is called back on. The caller id its leg announces is the tenant's own, not the customer's
+    /// (rescue-callback-follow-ups, design D12).
+    /// </summary>
+    public const string RescueDialedNumber = "rescueDialedNumber";
+
     /// <summary><c>"true"</c> once an answered rescue call reached the origin queue (design D3's answered row).</summary>
     public const string Enqueued = "callbackEnqueued";
 

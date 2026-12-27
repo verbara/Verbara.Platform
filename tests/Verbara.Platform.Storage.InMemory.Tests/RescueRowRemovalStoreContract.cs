@@ -308,6 +308,26 @@ public abstract class RescueRowRemovalStoreContract
     }
 
     [Fact]
+    public async Task SaveAsync_ShouldKeepTheDialedNumberOfARescueRow_WhenTheRowIsLinkedAndSavedAgain()
+    {
+        // rescue-callback-follow-ups task 2.8 (design D12): the number a drop of the rescue call is called back on.
+        var (store, _) = await NewStoresAsync();
+        var row = NewRescueRow();
+        row.SetMetadata(CallbackRescueKeys.RescueDialedNumber, "+5715550123");
+        await SeedAsync(store, row);
+        (await store.TryLinkRescueRowAsync(Tenant, row.ConversationId, $"rescue-{row.ConversationId.Value}", CancellationToken.None))
+            .Should().BeTrue();
+
+        var loaded = (await store.GetByIdAsync(Tenant, row.ConversationId, CancellationToken.None))!;
+        loaded.Metadata.Should().Contain("rescueDialedNumber", "+5715550123");
+        loaded.SetMetadata(CallbackRescueKeys.PendingCallbackEval, "true");
+        await store.SaveAsync(loaded, CancellationToken.None);
+
+        (await store.GetByIdAsync(Tenant, row.ConversationId, CancellationToken.None))!.Metadata.Should()
+            .Contain("rescueDialedNumber", "+5715550123").And.Contain(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
+    }
+
+    [Fact]
     public async Task TryLinkRescueRowAsync_ShouldKeepTheExistingLink_WhenTheRowIsAlreadyLinked()
     {
         var (store, _) = await NewStoresAsync();
