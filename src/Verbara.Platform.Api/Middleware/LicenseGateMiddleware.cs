@@ -45,7 +45,8 @@ internal sealed partial class LicenseGateMiddleware
             return;
         }
 
-        LogFeatureBlocked(_logger, feature, context.Request.Path);
+        var route = RouteOf(endpoint);
+        LogFeatureBlocked(_logger, feature, route);
 
         var auditEnforce = context.RequestServices.GetService<IAuditService>();
         if (auditEnforce is not null)
@@ -129,8 +130,15 @@ internal sealed partial class LicenseGateMiddleware
     private bool IsLicensed(LicenseFeature feature) =>
         LicenceGateRule.IsLicensed(_licenseStatus, _licenseGuard, feature, NeverGuardedFeatures);
 
+    /// <summary>
+    /// The route the log names: its pattern, not the request path, because a path can carry a value of the request, such
+    /// as the phone number of a do-not-call check.
+    /// </summary>
+    private static string? RouteOf(Endpoint? endpoint) =>
+        (endpoint as RouteEndpoint)?.RoutePattern.RawText ?? endpoint?.DisplayName;
+
     [LoggerMessage(Level = LogLevel.Error,
-        Message = "License gate: feature '{Feature}' not licensed — blocking {Path}")]
+        Message = "License gate: feature '{Feature}' not licensed — blocking {Route}")]
     private static partial void LogFeatureBlocked(
-        ILogger logger, LicenseFeature feature, PathString path);
+        ILogger logger, LicenseFeature feature, string? route);
 }

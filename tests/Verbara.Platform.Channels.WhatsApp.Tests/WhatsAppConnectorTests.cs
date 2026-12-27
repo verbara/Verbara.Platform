@@ -1,9 +1,11 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Verbara.Platform.Channels.Core;
 using Verbara.Platform.Channels.WhatsApp;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -16,7 +18,8 @@ public class WhatsAppConnectorTests
     private const string AccessToken = "EAAtest";
 
     private static (WhatsAppConnector connector, FakeHttpMessageHandler handler) CreateConnector(
-        HttpResponseMessage? response = null)
+        HttpResponseMessage? response = null,
+        ILogger<WhatsAppConnector>? logger = null)
     {
         var fakeHandler = new FakeHttpMessageHandler(
             response ?? new HttpResponseMessage(HttpStatusCode.OK)
@@ -54,7 +57,7 @@ public class WhatsAppConnectorTests
                 ApiVersion = "v21.0",
                 BaseUrl = "https://graph.facebook.com",
             }),
-            NullLogger<WhatsAppConnector>.Instance);
+            logger ?? NullLogger<WhatsAppConnector>.Instance);
 
         return (connector, fakeHandler);
     }
@@ -127,6 +130,25 @@ public class WhatsAppConnectorTests
 
         var sentBody = await handler.LastRequestBody!.ReadAsStringAsync();
         sentBody.Should().Contain("\"language\":{\"code\":\"en_US\"}");
+    }
+
+    [Theory]
+    [InlineData("15551234567", "4567")]
+    [InlineData("+15551234567", "4567")]
+    [InlineData("1234", "")]
+    public async Task SendAsync_ShouldLogOnlyTheLastFourDigits_WhenATemplateIsSent(string to, string logged)
+    {
+        var logger = new RecordingLogger<WhatsAppConnector>();
+        var (connector, handler) = CreateConnector(logger: logger);
+
+        await connector.SendAsync(TextMessage(to, "Hi", templateId: "promo_template"), CancellationToken.None);
+
+        logger.Messages.Should().ContainSingle(m => m.StartsWith("Sending WhatsApp template", StringComparison.Ordinal))
+            .Which.Should().Be($"Sending WhatsApp template 'promo_template' to {logged}");
+        logger.StateValues.Should().Contain($"NumberLast4={logged}");
+        logger.Messages.Concat(logger.StateValues).Should().NotContain(v => v.Contains(to, StringComparison.Ordinal));
+        using var sent = JsonDocument.Parse(await handler.LastRequestBody!.ReadAsStringAsync());
+        sent.RootElement.GetProperty("to").GetString().Should().Be(to, "the number sent does not change");
     }
 
     // ── API error response ────────────────────────────────────────────────────

@@ -16,8 +16,8 @@ internal static partial class Log
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to deserialize WhatsApp webhook payload")]
     internal static partial void DeserializeWebhookFailed(ILogger logger, Exception exception);
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Sending WhatsApp template '{Template}' to {To}")]
-    internal static partial void SendingTemplate(ILogger logger, string template, string to);
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Sending WhatsApp template '{Template}' to {NumberLast4}")]
+    internal static partial void SendingTemplate(ILogger logger, string template, string numberLast4);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "WhatsApp send refused for tenant {TenantId}: channel not configured (missing {Missing})")]
     internal static partial void ChannelNotConfigured(ILogger logger, string tenantId, string missing);
