@@ -1,3 +1,4 @@
+using System.Globalization;
 using FluentAssertions;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
@@ -21,7 +22,7 @@ public abstract class RescueCancelLookupStoreContract
 
     private static Conversation NewConversation(
         EntityId contactId, ConversationState state, ChannelType channel = ChannelType.Voice, TenantId? tenant = null,
-        DateTimeOffset? createdAt = null, string? rescuedFrom = null)
+        DateTimeOffset? createdAt = null, string? rescuedFrom = null, Action<Conversation>? configure = null)
     {
         var at = createdAt ?? Dropped;
         var conversation = new Conversation
@@ -40,7 +41,32 @@ public abstract class RescueCancelLookupStoreContract
             conversation.SetMetadata(CallbackRescueRow.RescuedFromKey, rescuedFrom);
         }
 
+        configure?.Invoke(conversation);
         return conversation;
+    }
+
+    /// <summary>A voice wrap-up inside its grace, as the bridge stamps it when the agent's leg ended normally.</summary>
+    private static void OrdinaryDrop(Conversation conversation) => StampDrop(conversation, abnormal: false);
+
+    /// <summary>A voice wrap-up inside its grace, as the bridge stamps it when the agent's leg ended abnormally.</summary>
+    private static void AbnormalDrop(Conversation conversation) => StampDrop(conversation, abnormal: true);
+
+    private static void StampDrop(Conversation conversation, bool abnormal)
+    {
+        conversation.SetMetadata(CallbackRescueKeys.PendingCallbackEval, "true");
+        conversation.SetMetadata("agentLegAbnormal", abnormal ? "true" : "false");
+        conversation.SetMetadata(
+            CallbackRescueKeys.EvalSince,
+            (conversation.CreatedAt + TimeSpan.FromMinutes(1)).ToString("O", CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>An original the rescue took and escalated to the supervisor (the pending mark is gone).</summary>
+    private static void StuckOriginal(Conversation conversation)
+    {
+        AbnormalDrop(conversation);
+        conversation.RemoveMetadata(CallbackRescueKeys.PendingCallbackEval);
+        conversation.SetMetadata(CallbackRescueKeys.CallbackRescueTaken, "true");
+        conversation.SetMetadata(CallbackRescueKeys.CallbackStuck, "true");
     }
 
     private static async Task<Conversation> SeedAsync(IConversationStore store, Conversation conversation)
@@ -77,7 +103,6 @@ public abstract class RescueCancelLookupStoreContract
     [InlineData(ConversationState.Queued, ChannelType.Voice)]
     [InlineData(ConversationState.Offered, ChannelType.Voice)]
     [InlineData(ConversationState.Active, ChannelType.Voice)]
-    [InlineData(ConversationState.WrapUp, ChannelType.Voice)]
     [InlineData(ConversationState.Active, ChannelType.WhatsApp)]
     [InlineData(ConversationState.WaitingForCustomer, ChannelType.WebChat)]
     [InlineData(ConversationState.Snoozed, ChannelType.Email)]
@@ -110,12 +135,12 @@ public abstract class RescueCancelLookupStoreContract
     }
 
     [Fact]
-    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnTheRow_WhenItIsTheRescueRowOfAnotherOriginal()
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnTheRow_WhenItIsTheRescueRowOfAnotherOriginalThatAnAgentTook()
     {
         var store = await NewStoreAsync();
         var (contact, original) = await SeedChainAsync(store);
         var otherChainRow = await SeedAsync(store, NewConversation(
-            contact, ConversationState.Queued, createdAt: Dropped + TimeSpan.FromSeconds(10), rescuedFrom: "another-original"));
+            contact, ConversationState.Active, createdAt: Dropped + TimeSpan.FromSeconds(10), rescuedFrom: "another-original"));
 
         (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(otherChainRow.ConversationId, RescueReturnKind.Returned));
     }
@@ -140,5 +165,169 @@ public abstract class RescueCancelLookupStoreContract
         var newest = await SeedAsync(store, NewConversation(contact, ConversationState.Queued, createdAt: Dropped + TimeSpan.FromSeconds(10)));
 
         (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newest.ConversationId, RescueReturnKind.Returned));
+    }
+
+    // rescue-callback-follow-ups task 1.2 (design D1, D2): the drop instant and the rescue's own markers decide what
+    // another conversation of the contact means. The original of SeedChainAsync dropped at <Dropped>.
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnNull_WhenTheOnlyOtherIsAStuckOriginalOfTheContact()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        await SeedAsync(store, NewConversation(
+            contact, ConversationState.WrapUp, createdAt: Dropped - TimeSpan.FromHours(1), configure: StuckOriginal));
+
+        (await FindAsync(store, contact, original)).Should().BeNull(
+            "an older escalated rescue waits for a supervisor; nobody serves the customer in it");
+    }
+
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnNull_WhenTheOnlyOtherIsAWrapUpCreatedBeforeTheDrop()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        await SeedAsync(store, NewConversation(
+            contact, ConversationState.WrapUp, createdAt: Dropped - TimeSpan.FromHours(1)));
+
+        (await FindAsync(store, contact, original)).Should().BeNull("the wrap-up of a call before the drop is not a return");
+    }
+
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnNull_WhenTheOnlyOtherWasOpenedBeforeTheDrop()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        await SeedAsync(store, NewConversation(
+            contact, ConversationState.Active, ChannelType.WhatsApp, createdAt: Dropped - TimeSpan.FromHours(1)));
+
+        (await FindAsync(store, contact, original)).Should().BeNull("a chat thread open since before the drop is not a return");
+    }
+
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnNull_WhenTheOnlyOtherIsAQueuedRescueRowOfAnotherDrop()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        await SeedAsync(store, NewConversation(
+            contact, ConversationState.Queued, createdAt: Dropped + TimeSpan.FromSeconds(30), rescuedFrom: "another-original"));
+
+        (await FindAsync(store, contact, original)).Should().BeNull("no agent took that rescue call, so nobody serves the customer in it");
+    }
+
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnSuperseded_WhenANewerAbnormalDropOfTheContactIsPending()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        var newer = await SeedAsync(store, NewConversation(
+            contact, ConversationState.WrapUp, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: AbnormalDrop));
+
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Superseded));
+    }
+
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnPending_WhenTheOnlyOtherIsAnOrdinaryWrapUpCreatedAfterTheDropStillInItsGrace()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        var newer = await SeedAsync(store, NewConversation(
+            contact, ConversationState.WrapUp, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: OrdinaryDrop));
+
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Pending));
+    }
+
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnSuperseded_WhenTheOnlyOtherIsAnOrdinaryWrapUpCreatedAfterTheDropThatTheRescueTook()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        var newer = await SeedAsync(store, NewConversation(
+            contact, ConversationState.WrapUp, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: static c =>
+            {
+                OrdinaryDrop(c);
+                c.SetMetadata(CallbackRescueKeys.CallbackRescueTaken, "true");
+            }));
+
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Superseded),
+            "the take keeps the pending mark, and a taken row is rescue-owned");
+    }
+
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnSuperseded_WhenTheOnlyOtherIsAStuckOriginalCreatedAfterTheDrop()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        var newer = await SeedAsync(store, NewConversation(
+            contact, ConversationState.WrapUp, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: StuckOriginal));
+
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Superseded));
+    }
+
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnSuperseded_WhenANewerTakenOriginalIsResolvedAndItsRescueRowIsQueued()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        var newer = await SeedAsync(store, NewConversation(
+            contact, ConversationState.Resolved, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: static c =>
+            {
+                c.SetMetadata(CallbackRescueKeys.CallbackRescueTaken, "true");
+                c.SetMetadata(CallbackRescueKeys.Enqueued, "true");
+                c.SetMetadata("agentLegAbnormal", "true");
+            }));
+        await SeedAsync(store, NewConversation(
+            contact, ConversationState.Queued, createdAt: Dropped + TimeSpan.FromMinutes(2), rescuedFrom: newer.ConversationId.Value));
+
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Superseded),
+            "the newer rescue was answered and its customer waits in the queue");
+    }
+
+    [RedFirstFact("task 1.4 writes the drop-instant and rescue-owned rules")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnSuperseded_WhenANewerStuckOriginalIsClosed()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        var newer = await SeedAsync(store, NewConversation(
+            contact, ConversationState.Closed, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: StuckOriginal));
+
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Superseded),
+            "a supervisor closed the newer drop");
+    }
+
+    [Fact]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnNull_WhenANewerAbnormalDropWasResolvedBeforeTheTake()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        await SeedAsync(store, NewConversation(
+            contact, ConversationState.Resolved, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: AbnormalDrop));
+
+        (await FindAsync(store, contact, original)).Should().BeNull("nobody rescued that drop");
+    }
+
+    [Fact]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnReturned_WhenAWrapUpCreatedAfterTheDropIsOrdinaryAndDecided()
+    {
+        var store = await NewStoreAsync();
+        var (contact, original) = await SeedChainAsync(store);
+        var returned = await SeedAsync(store, NewConversation(
+            contact, ConversationState.WrapUp, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: static c =>
+            {
+                c.SetMetadata("agentLegAbnormal", "false");
+                c.SetMetadata(CallbackRescueKeys.EvalSince, (Dropped + TimeSpan.FromMinutes(1)).ToString("O", CultureInfo.InvariantCulture));
+            }));
+
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(returned.ConversationId, RescueReturnKind.Returned),
+            "the customer called back and was served; its rescue mark is cleared");
     }
 }

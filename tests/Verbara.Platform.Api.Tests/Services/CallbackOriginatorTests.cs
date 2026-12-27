@@ -1,16 +1,19 @@
 using System.Globalization;
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Api.Tests.Logging;
 using Verbara.Platform.Api.Tests.OutboundTrunk;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Conversations.Services;
 using Verbara.Platform.Core;
 using Verbara.Platform.Queues;
+using Verbara.Platform.Storage.TestSupport;
 using Verbara.Sdk;
 using Verbara.Sdk.Ami.Actions;
 using Verbara.Sdk.Pro.Dialer.Execution;
 using Verbara.Sdk.Pro.Licensing;
 using Verbara.Sdk.Pro.MultiTenant;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Xunit;
@@ -72,9 +75,11 @@ public sealed class CallbackOriginatorTests
     private CallbackOriginator CreateService(
         FakeRouteStore? routes = null,
         string? defaultTrunk = DefaultTrunk,
-        OriginateExecutorBase? executor = null) =>
+        OriginateExecutorBase? executor = null,
+        LogRecordCapture? logs = null) =>
         new(_conversations, _queues, _tenants, _contacts, executor ?? _executor, Resolver(routes, _trunks, defaultTrunk),
-            _registry, _clock, NullLogger<CallbackOriginator>.Instance);
+            _registry, _clock,
+            logs is null ? NullLogger<CallbackOriginator>.Instance : new LoggerFactory([logs]).CreateLogger<CallbackOriginator>());
 
     private string DialId => "rescue-" + _rescueId.Value;
 
@@ -542,6 +547,93 @@ public sealed class CallbackOriginatorTests
         RescueDialSkipReasons.StateOf(OriginateSkipReason.CircuitBreakerOpen).Should().Be(RescueDialSendState.Unsent);
         RescueDialSkipReasons.StateOf(OriginateSkipReason.FailedAfterWrite).Should().Be(RescueDialSendState.Uncertain);
         RescueDialSkipReasons.StateOf((OriginateSkipReason)int.MaxValue).Should().Be(RescueDialSendState.Uncertain);
+    }
+
+    // ── Logs (rescue-callback-follow-ups task 1.2, design D7): the last four digits, never the number ─────────────────
+
+    private static void AssertOnlyTheLastFourDigitsLogged(LogRecordCapture logs, int eventId)
+    {
+        var record = logs.Records.Should().ContainSingle(r => r.EventId.Id == eventId).Subject;
+        record.Message.Should().NotContain("15551234567", "a rescue log carries no customer number in clear");
+        record.Message.Should().Contain("4567");
+        record.StateValues.Should().Contain("NumberLast4=4567").And.NotContain(v => v.StartsWith("Number=", StringComparison.Ordinal));
+        logs.RecordsContaining("5551234567").Should().BeEmpty("no other record of the dial carries it either");
+    }
+
+    [RedFirstFact("task 1.5 redacts the number")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialIsUnsent()
+    {
+        using var logs = new LogRecordCapture();
+        _executor.Result = new OriginateResult(false, null, "circuit open") { SkipReason = OriginateSkipReason.CircuitBreakerOpen };
+        var sut = CreateService(logs: logs);
+
+        await DialAsync(sut);
+
+        AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9158);
+    }
+
+    [RedFirstFact("task 1.5 redacts the number")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialIsUncertain()
+    {
+        using var logs = new LogRecordCapture();
+        _executor.Result = new OriginateResult(false, null, "socket reset") { SkipReason = OriginateSkipReason.FailedAfterWrite };
+        var sut = CreateService(logs: logs);
+
+        await DialAsync(sut);
+
+        AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9159);
+    }
+
+    [RedFirstFact("task 1.5 redacts the number")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialIsRejected()
+    {
+        using var logs = new LogRecordCapture();
+        _executor.Result = new OriginateResult(false, null, "trunk-down");
+        var sut = CreateService(logs: logs);
+
+        await DialAsync(sut);
+
+        AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9154);
+    }
+
+    [RedFirstFact("task 1.5 redacts the number")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialThrew()
+    {
+        using var logs = new LogRecordCapture();
+        _executor.Throw = new TimeoutException("ami timeout");
+        var sut = CreateService(logs: logs);
+
+        await DialAsync(sut);
+
+        AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9153);
+    }
+
+    [RedFirstFact("task 1.5 redacts the number")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task SendRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenTheDialIsAccepted()
+    {
+        using var logs = new LogRecordCapture();
+        var sut = CreateService(logs: logs);
+
+        await DialAsync(sut);
+
+        AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9155);
+    }
+
+    [RedFirstFact("task 1.5 redacts the number")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task ResolveRescueDialAsync_ShouldLogOnlyTheLastFourDigits_WhenNoTrunkIsConfigured()
+    {
+        using var logs = new LogRecordCapture();
+        var sut = CreateService(defaultTrunk: null, logs: logs);
+
+        await sut.ResolveRescueDialAsync(TenantId, _rescuedFrom, "+15551234567", _queueId, CancellationToken.None);
+
+        AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9152);
     }
 
     private sealed class FakeOriginateExecutor(ILicenseGuard? guard = null) : OriginateExecutorBase(guard)

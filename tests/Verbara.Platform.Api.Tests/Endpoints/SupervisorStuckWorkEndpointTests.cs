@@ -1,10 +1,14 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Verbara.Platform.Api.Services;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
+using Verbara.Platform.Identity;
 using Verbara.Platform.Queues;
+using Verbara.Platform.Storage.InMemory;
+using Verbara.Platform.Storage.TestSupport;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -224,6 +228,53 @@ public sealed class SupervisorStuckWorkEndpointTests : IClassFixture<Authenticat
             new { });
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [RedFirstFact("task 2.5 refuses the re-arm while the rescue is off")]
+    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    public async Task RetryCallback_ShouldReturnConflict_WhenTheTenantRescueIsOff()
+    {
+        var owner = await SeedAgentAsync(AgentState.Offline, "RescueOff Owner");
+        var conv = await SeedVoiceConversationAsync(
+            owner.AgentId,
+            ConversationState.WrapUp,
+            metadata: new Dictionary<string, string>
+            {
+                ["callbackStuck"] = "true",
+                ["callbackAttempts"] = "3",
+            });
+        SetVoiceCallbackGrace(0);
+        try
+        {
+            var response = await _client.PostAsJsonAsync(
+                $"/api/v1/supervisor/conversations/{conv.ConversationId.Value}/retry-callback",
+                new { });
+
+            response.StatusCode.Should().Be(HttpStatusCode.Conflict, "the worker would discard a rescue re-armed on a disabled tenant");
+            (await response.Content.ReadAsStringAsync()).Should().Contain("Voice rescue is switched off for this tenant.");
+            var stored = await GetConversationAsync(conv.ConversationId);
+            stored.Metadata.Should().Contain("callbackStuck", "true").And.Contain("callbackAttempts", "3")
+                .And.NotContainKey("pendingCallbackEval");
+            var audits = await _factory.Services.GetRequiredService<IAuditStore>().SearchAsync(
+                s_tenantId,
+                new AuditQuery(Action: "conversation.callback.retry_requested", Page: 1, PageSize: 100),
+                CancellationToken.None);
+            audits.Items.Should().NotContain(e => e.TargetId == conv.ConversationId.Value, "a refused re-arm audits nothing");
+        }
+        finally
+        {
+            SetVoiceCallbackGrace(25);   // the column default: the host is shared by the class
+        }
+    }
+
+    /// <summary>Sets the tenant's voice-rescue grace as an operator's SQL does, once the 60 s config cache has expired.</summary>
+    private void SetVoiceCallbackGrace(int seconds)
+    {
+        var inner = _factory.Services.GetRequiredKeyedService<ITenantAuthConfigStore>(AuthHotpathCacheKeys.TenantAuthConfigStoreInner);
+        inner.Should().BeOfType<InMemoryTenantAuthConfigStore>().Subject
+            .SeedVoiceCallbackGraceSeconds(AuthenticatedPlatformApiFactory.TestTenantId, seconds);
+        _factory.Services.GetRequiredService<CachedTenantAuthConfigStore>()
+            .InvalidateTenantAuth(AuthenticatedPlatformApiFactory.TestTenantId);
     }
 
     // ── POST /supervisor/conversations/{id}/reassign ──────────────────────────
