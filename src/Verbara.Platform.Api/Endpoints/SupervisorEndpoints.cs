@@ -612,6 +612,7 @@ internal static partial class SupervisorEndpoints
         [FromServices] IConversationStore conversationStore,
         [FromServices] IAuditService audit,
         [FromServices] IClock clock,
+        [FromServices] ILoggerFactory loggers,
         CancellationToken ct)
     {
         var tenantId = GetTenantId(context);
@@ -633,7 +634,8 @@ internal static partial class SupervisorEndpoints
         // transition from stuck to pending, keyed by what was read above, never a whole-row save of the loaded copy. A
         // re-arm that lost (another supervisor re-armed it, or a human closed it, since the read) changes nothing and
         // records nothing.
-        if (!await CallbackRescueReArm.TryReArmAsync(conversationStore, conv, clock.UtcNow, ct))
+        if (!await CallbackRescueReArm.TryReArmAsync(
+                conversationStore, conv, clock.UtcNow, loggers.CreateLogger(typeof(SupervisorEndpoints).FullName!), ct))
             return Results.Conflict(new ErrorResponse("Conversation is no longer a stuck voice rescue."));
 
         // Best-effort audit (mirrors ReassignConversation's shape; a failed audit write must not

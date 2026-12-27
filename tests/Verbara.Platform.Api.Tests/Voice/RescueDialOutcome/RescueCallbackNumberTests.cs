@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using FluentAssertions.Execution;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.Sse;
@@ -169,7 +170,7 @@ public sealed class RescueCallbackNumberTests
         }, pending: false);
 
         var reArmed = await CallbackRescueReArm.TryReArmAsync(
-            world.Rig.Store, (await world.Rig.GetAsync(holder))!, world.Rig.Time.GetUtcNow(), CancellationToken.None);
+            world.Rig.Store, (await world.Rig.GetAsync(holder))!, world.Rig.Time.GetUtcNow(), NullLogger.Instance, CancellationToken.None);
         reArmed.Should().BeTrue();
         await world.RunGraceAsync();
 

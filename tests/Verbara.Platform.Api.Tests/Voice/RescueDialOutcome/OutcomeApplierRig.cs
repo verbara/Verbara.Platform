@@ -181,7 +181,7 @@ internal sealed class OutcomeApplierRig : IDisposable
     {
         var loaded = await OriginalAsync(entry);
         return loaded is not null
-            && await CallbackRescueReArm.TryReArmAsync(Store, loaded, Time.GetUtcNow(), CancellationToken.None);
+            && await CallbackRescueReArm.TryReArmAsync(Store, loaded, Time.GetUtcNow(), NullLogger.Instance, CancellationToken.None);
     }
 
     public void Dispose()

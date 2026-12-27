@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.Conversations;
 using Verbara.Platform.Api.Tests.Sse;
@@ -107,6 +108,7 @@ public sealed class RescueSupervisorWritersPostgresTests : IClassFixture<RescueP
         stored.Metadata.Should().Contain(CallbackRescueKeys.PendingCallbackEval, "true")
             .And.Contain(CallbackRescueKeys.CallbackAttempts, "0", "a re-armed rescue gets a fresh cap")
             .And.Contain(CallbackRescueKeys.CallbackRescueTaken, "true", "a re-armed original stays rescue-owned (design D10)")
+            .And.Contain(CallbackRescueKeys.DroppedAt, "2026-12-21T04:00:00.0000000+00:00", "the drop is not the re-arm")
             .And.Contain("callbackNumber", "+15550100", "the re-arm patches only the rescue keys")
             .And.NotContainKey(CallbackRescueKeys.CallbackStuck)
             .And.NotContainKey(CallbackRescueKeys.NextAttemptAt)
@@ -128,7 +130,7 @@ public sealed class RescueSupervisorWritersPostgresTests : IClassFixture<RescueP
         host.AfterTheFirstRead(original.ConversationId, async () =>
         {
             var loaded = (await other.GetByIdAsync(ConversationOwnershipApiFactory.Tenant, original.ConversationId, CancellationToken.None))!;
-            otherWon = await CallbackRescueReArm.TryReArmAsync(other, loaded, otherReArmAt, CancellationToken.None);
+            otherWon = await CallbackRescueReArm.TryReArmAsync(other, loaded, otherReArmAt, NullLogger.Instance, CancellationToken.None);
         });
         using var client = host.ClientFor(host.NewUser(UserRole.Supervisor, "supervisor"));
 

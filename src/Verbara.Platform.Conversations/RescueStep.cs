@@ -24,7 +24,11 @@ public static class CallbackRescueKeys
     /// <summary><c>"true"</c> once the worker found the drop worth a rescue (design D10's take step).</summary>
     public const string CallbackRescueTaken = "callbackRescueTaken";
 
-    /// <summary>The number of rescue calls counted so far, invariant-culture digits; absent before the first call (read as 0).</summary>
+    /// <summary>
+    /// The number of rescue calls counted so far for this drop, invariant-culture digits; absent before the first call (read as
+    /// 0). A rescue row is saved with the attempt number of its own call, which belongs to the earlier drop: the take step of
+    /// the row's own drop resets it to 0 (rescue-callback-follow-ups, design D5).
+    /// </summary>
     public const string CallbackAttempts = "callbackAttempts";
 
     /// <summary>The id of the rescue conversation of the attempt in flight (design D2).</summary>
@@ -52,7 +56,8 @@ public static class CallbackRescueKeys
     public const string EvalSince = "callbackEvalSince";
 
     /// <summary>
-    /// The instant of the drop the rescue is for, round-trip format; unlike <see cref="EvalSince"/>, a re-arm keeps it. A
+    /// The instant of the drop the rescue is for, round-trip format, written by the take step (or, for an original an earlier
+    /// image took or escalated, by its re-arm); unlike <see cref="EvalSince"/>, a re-arm keeps it. A
     /// conversation of the contact created before it is not the customer being back (rescue-callback-follow-ups, design D1).
     /// When absent, <see cref="EvalSince"/> stands in.
     /// </summary>
@@ -236,6 +241,14 @@ public static class CallbackRescueRow
     /// rows of one rescue chain are the ones whose value is that original's id.
     /// </summary>
     public const string RescuedFromKey = "rescuedFrom";
+
+    /// <summary>Whether <paramref name="conversation"/> is a rescue row, whatever its state.</summary>
+    public static bool IsRescueRow(Conversation conversation)
+    {
+        ArgumentNullException.ThrowIfNull(conversation);
+        return conversation.Metadata.TryGetValue(DirectionKey, out var direction)
+            && string.Equals(direction, Direction, StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// The only states a rescue row may be removed in: never offered to an agent (<c>Queued</c>), or left without one

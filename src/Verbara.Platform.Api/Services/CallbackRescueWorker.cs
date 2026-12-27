@@ -41,7 +41,8 @@ namespace Verbara.Platform.Api.Services;
 /// (its entry is re-registered from the durable record, and at its deadline the attempt is decided by the outcome this pod
 /// observed and could not write yet, else by
 /// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync(RescueDialEntry, RescueDialOutcome?, CancellationToken)"/>); the grace; the take step (the first sweep after the
-/// grace that finds the drop worthy sets <c>callbackRescueTaken</c>; an unworthy drop is cleared and never taken); the
+/// grace that finds the drop worthy sets <c>callbackRescueTaken</c>, records the drop instant and starts a rescue row's count
+/// at 0, rescue-callback-follow-ups design D1, D5; an unworthy drop is cleared and never taken); the
 /// tenant cap (1 + <c>voice_callback_max_retries</c>, never more than <see cref="CallbackRescueOutcomeApplier.MaxCallbackAttempts"/>);
 /// the due time (<c>callbackNextAttemptAt</c>, else the end of the grace); cancel-on-return (a
 /// conversation the contact started after the drop, or a newer drop of theirs, resolves the original with
@@ -72,6 +73,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
 
     /// <summary>The grace of a tenant with no auth-config row (the column default).</summary>
     private const int DefaultGraceSeconds = 25;
+
+    private static readonly IReadOnlyList<string> s_dueKeys = [CallbackRescueKeys.NextAttemptAt];
 
     private static readonly IReadOnlyList<string> s_clearKeys = [CallbackRescueKeys.PendingCallbackEval, CallbackRescueKeys.NextAttemptAt];
 
@@ -270,7 +273,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
 
         // The take step (design D10): once, on the first sweep after the grace that finds the drop worthy. An unworthy
         // drop (an ordinary wrap-up) is cleared and never taken; a refund, a schedule and the re-arm keep the mark.
-        if (!IsTrue(conv, CallbackRescueKeys.CallbackRescueTaken))
+        var takenNow = !IsTrue(conv, CallbackRescueKeys.CallbackRescueTaken);
+        if (takenNow)
         {
             if (!await IsWorthyAsync(conv, ct).ConfigureAwait(false))
             {
@@ -282,7 +286,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
                 return;                               // another processor changed the original first
         }
 
-        var attempts = ReadAttempts(conv);
+        // What a won take left differs from what was loaded: a rescue row counts from 0 and no earlier due time stands.
+        var attempts = takenNow && CallbackRescueRow.IsRescueRow(conv) ? 0 : ReadAttempts(conv);
         var noAttemptInFlight = RescueStepExpectation.PendingWithNoAttemptInFlight(attempts);
         if (attempts >= policy.Cap)
         {
@@ -294,7 +299,7 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         }
 
         // The due time of the next call (design D5): the retry delay after a failure, else the end of the grace.
-        var due = TryReadInstant(conv, CallbackRescueKeys.NextAttemptAt, out var nextAttemptAt) ? nextAttemptAt : graceEnd;
+        var due = !takenNow && TryReadInstant(conv, CallbackRescueKeys.NextAttemptAt, out var nextAttemptAt) ? nextAttemptAt : graceEnd;
         if (now < due)
             return;
 
@@ -513,17 +518,28 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         return agent?.State == AgentState.Offline;
     }
 
-    private Task<bool> TakeAsync(Conversation conv, CancellationToken ct) =>
-        _conversations.TryApplyRescueStepAsync(conv.TenantId, conv.ConversationId, new RescueStepExpectation
+    /// <summary>
+    /// The take step (design D10; rescue-callback-follow-ups design D1, D5): the original becomes rescue-owned, its drop
+    /// instant is kept apart from <c>callbackEvalSince</c>, which a re-arm re-stamps, and no earlier due time stands. A rescue
+    /// row carries the attempt number of the drop it was dialed for, so its own drop counts from 0; on any other row a stored
+    /// count is of calls an earlier image already placed for this same drop, so it stays.
+    /// </summary>
+    private Task<bool> TakeAsync(Conversation conv, CancellationToken ct)
+    {
+        var set = new Dictionary<string, string>(StringComparer.Ordinal) { [CallbackRescueKeys.CallbackRescueTaken] = "true" };
+        if (CallbackRescueRow.IsRescueRow(conv))
+            set[CallbackRescueKeys.CallbackAttempts] = "0";
+        if (string.IsNullOrWhiteSpace(Read(conv, CallbackRescueKeys.DroppedAt)))
+            set[CallbackRescueKeys.DroppedAt] = Read(conv, CallbackRescueKeys.EvalSince)!;   // parsed by the grace check above
+
+        return _conversations.TryApplyRescueStepAsync(conv.TenantId, conv.ConversationId, new RescueStepExpectation
         {
             Ownership = RescueOwnership.Pending,
             NotTaken = true,
             DialActionId = string.Empty,
             DialStates = [string.Empty],
-        }, new RescueStepChange
-        {
-            Set = new Dictionary<string, string>(StringComparer.Ordinal) { [CallbackRescueKeys.CallbackRescueTaken] = "true" },
-        }, ct);
+        }, new RescueStepChange { Set = set, Remove = s_dueKeys }, ct);
+    }
 
     /// <summary>Clears the marker of an original the rescue does not act on (disabled tenant, unworthy drop, corrupt grace).</summary>
     private Task<bool> ClearPendingAsync(Conversation conv, CancellationToken ct) =>
@@ -564,7 +580,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
     private static int ReadAttempts(Conversation conv) =>
         int.TryParse(Read(conv, CallbackRescueKeys.CallbackAttempts), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
-    private static bool TryReadInstant(Conversation conv, string key, out DateTimeOffset value)
+    /// <summary>Reads an instant the rescue keeps on an original; false when the key is absent or holds no instant.</summary>
+    internal static bool TryReadInstant(Conversation conv, string key, out DateTimeOffset value)
     {
         value = default;
         if (!DateTimeOffset.TryParse(Read(conv, key), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
