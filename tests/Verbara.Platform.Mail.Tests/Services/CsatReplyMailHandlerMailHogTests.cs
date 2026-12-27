@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using MailKit;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using MimeKit;

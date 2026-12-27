@@ -1,5 +1,6 @@
 using Verbara.Platform.Core.Email;
 using Verbara.Sdk.Resilience;
+using MailKit;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.DependencyInjection;

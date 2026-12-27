@@ -50,6 +50,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - A call that arrives while its cluster node is being removed no longer stays held until a restart.
   - Call Analytics and the Postgres cluster transport run on the data source they are given.
   - A retention batch size below 1 now fails at start. Platform keeps the default of 10 000. (#818)
+- **`MailKit` `4.18.2` → `5.2.0`** in the Mail service, which now brings `MimeKit.Core` `5.2.0`; the separate `MimeKit`
+  pin is gone. Two things differ for an operator. An inbound survey reply with a single header longer than 32 KiB is
+  refused by the parser: the poller logs it, tries it again up to its limit and passes it, and the mailbox goes on. And
+  the service no longer loads S/MIME or OpenPGP code, which it never used; a signed reply is still read.
 
 ### Fixed
 
