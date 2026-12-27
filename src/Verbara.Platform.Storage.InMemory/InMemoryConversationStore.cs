@@ -159,13 +159,9 @@ internal sealed class InMemoryConversationStore : IConversationStore
             return RescueReturnKind.Superseded;
         if (ConversationStateMachine.IsTerminal(c.State) || c.State == ConversationState.Resolved)
             return null;
+        // Undecided however its agent's leg ended: a person can still close it before the rescue takes it.
         if (HasMetadata(c, CallbackRescueKeys.PendingCallbackEval, "true"))
-        {
-            if (HasMetadata(c, CallbackRescueKeys.AgentLegAbnormal, "true"))
-                return RescueReturnKind.Superseded;
-            if (HasMetadata(c, CallbackRescueKeys.AgentLegAbnormal, "false"))
-                return RescueReturnKind.Pending;
-        }
+            return RescueReturnKind.Pending;
 
         // Another drop's rescue row counts only once an agent took it.
         if (HasMetadata(c, CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction)

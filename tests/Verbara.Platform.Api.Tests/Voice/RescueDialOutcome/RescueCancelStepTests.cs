@@ -18,7 +18,7 @@ public sealed class RescueCancelStepTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task SweepOnceAsync_ShouldCancelOnlyTheOlderRescue_WhenOneSweepEvaluatesTwoDropsOfOneContact(bool olderFirst)
+    public async Task SweepOnceAsync_ShouldCancelOnlyTheOlderRescue_WhenTwoSweepsEvaluateTwoDropsOfOneContact(bool olderFirst)
     {
         var store = new ProbeConversationStore(new InMemoryConversationStore(), detached: true);
         using var rig = new RescueReplayRig(store);
@@ -29,14 +29,36 @@ public sealed class RescueCancelStepTests
         store.EvaluateFirst = olderFirst ? older : newer;
         rig.Time.Advance(Grace);
 
+        // Older first, this sweep still reads the newer drop as untaken and defers; the next one cancels.
         await rig.Worker.SweepOnceAsync(CancellationToken.None);
-        await rig.SettleAsync();
+        await rig.RunAsync(RescueReplayRig.SweepInterval);
 
         rig.Dials.Should().ContainSingle("the newer drop places its call");
         (await rig.RescueRowsAsync()).Should().ContainSingle().Which.Metadata.Should().Contain(CallbackRescueRow.RescuedFromKey, newer.Value);
         rig.AuditsOf("conversation.callback.cancelled").Should().ContainSingle().Which.Should()
             .Contain("reason", "superseded").And.Contain("other_conversation", newer.Value);
         (await rig.GetAsync(older))!.State.Should().Be(ConversationState.Resolved);
+    }
+
+    // Verify P3-5: a newer abnormal drop is not decided until the rescue takes it.
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldPlaceTheOlderCall_WhenAPersonClosesTheNewerAbnormalDropInItsGrace()
+    {
+        using var rig = new RescueReplayRig(new ProbeConversationStore(new InMemoryConversationStore(), detached: true));
+        var contact = EntityId.New();
+        var now = rig.Time.GetUtcNow();
+        var older = await rig.SeedDroppedOriginalAsync(contact, droppedAt: now - TimeSpan.FromMinutes(2));
+        var newer = await rig.SeedDroppedOriginalAsync(contact, createdAt: now - TimeSpan.FromMinutes(1));
+        await rig.Worker.SweepOnceAsync(CancellationToken.None);
+        rig.Dials.Should().BeEmpty("the newer drop is not decided yet");
+        (await rig.Store.TryConditionalCloseWrapUpAsync(rig.Tenant, newer, rig.Time.GetUtcNow(), CancellationToken.None)).Should().BeTrue();
+
+        await rig.RunAsync(RescueReplayRig.SweepInterval);
+
+        rig.AuditsOf("conversation.callback.cancelled").Should().BeEmpty("nobody rescued the newer drop, so it ends nothing");
+        rig.Dials.Should().ContainSingle();
+        (await rig.RescueRowsAsync()).Should().ContainSingle().Which.Metadata.Should().Contain(CallbackRescueRow.RescuedFromKey, older.Value);
     }
 
     [Fact]

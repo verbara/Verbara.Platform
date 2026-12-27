@@ -61,6 +61,13 @@ public abstract class RescueCancelLookupStoreContract
             (conversation.CreatedAt + TimeSpan.FromMinutes(1)).ToString("O", CultureInfo.InvariantCulture));
     }
 
+    /// <summary>An abnormal drop the rescue took; the take keeps the pending mark.</summary>
+    private static void TakenDrop(Conversation conversation)
+    {
+        AbnormalDrop(conversation);
+        conversation.SetMetadata(CallbackRescueKeys.CallbackRescueTaken, "true");
+    }
+
     /// <summary>An original the rescue took and escalated to the supervisor (the pending mark is gone).</summary>
     private static void StuckOriginal(Conversation conversation)
     {
@@ -171,7 +178,7 @@ public abstract class RescueCancelLookupStoreContract
         {
             RescueReturnKind.Returned => (ConversationState.Active, (Action<Conversation>?)null),
             RescueReturnKind.Pending => (ConversationState.WrapUp, OrdinaryDrop),
-            _ => (ConversationState.WrapUp, AbnormalDrop),
+            _ => (ConversationState.WrapUp, TakenDrop),
         };
         await SeedAsync(store, NewConversation(
             contact, state, createdAt: Dropped + TimeSpan.FromSeconds(10), configure: configure, id: "conv-z-older"));
@@ -228,15 +235,24 @@ public abstract class RescueCancelLookupStoreContract
         (await FindAsync(store, contact, original)).Should().BeNull("no agent took that rescue call, so nobody serves the customer in it");
     }
 
-    [Fact]
-    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnSuperseded_WhenANewerAbnormalDropOfTheContactIsPending()
+    // Verify P3-5: a person can close a newer drop before the rescue takes it, so until the take it decides nothing for good.
+    // The bridge always writes agentLegAbnormal; a pending row without it is undecided too.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FindOpenOutsideRescueChainAsync_ShouldReturnPending_WhenANewerAbnormalDropOfTheContactIsPending(bool legKeyPresent)
     {
         var store = await NewStoreAsync();
         var (contact, original) = await SeedChainAsync(store);
         var newer = await SeedAsync(store, NewConversation(
-            contact, ConversationState.WrapUp, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: AbnormalDrop));
+            contact, ConversationState.WrapUp, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: c =>
+            {
+                AbnormalDrop(c);
+                if (!legKeyPresent)
+                    c.RemoveMetadata(CallbackRescueKeys.AgentLegAbnormal);
+            }));
 
-        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Superseded));
+        (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(newer.ConversationId, RescueReturnKind.Pending));
     }
 
     [Fact]
@@ -423,7 +439,7 @@ public abstract class RescueCancelLookupStoreContract
         var (contact, original) = await SeedChainAsync(store);
 
         var superseding = await SeedAsync(store, NewConversation(
-            contact, ConversationState.WrapUp, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: AbnormalDrop));
+            contact, ConversationState.WrapUp, createdAt: Dropped + TimeSpan.FromSeconds(30), configure: TakenDrop));
         (await FindAsync(store, contact, original)).Should().Be(new RescueReturnLookup(superseding.ConversationId, RescueReturnKind.Superseded));
 
         var pending = await SeedAsync(store, NewConversation(

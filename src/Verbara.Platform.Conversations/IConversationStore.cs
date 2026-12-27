@@ -40,10 +40,9 @@ public interface IConversationStore
     /// <list type="bullet">
     /// <item><see cref="RescueReturnKind.Returned"/>: open, neither of the two kinds below, and, when it is a rescue row of
     /// another drop, taken by an agent (neither <c>Queued</c> nor <c>Offered</c>).</item>
-    /// <item><see cref="RescueReturnKind.Pending"/>: open, an ordinary wrap-up still in its grace
-    /// (<c>pendingCallbackEval</c> with <c>agentLegAbnormal = "false"</c>) that the rescue neither took nor escalated.</item>
-    /// <item><see cref="RescueReturnKind.Superseded"/>: rescue-owned, that is, taken or stuck <b>in any state</b>, or open
-    /// and still in its grace after an abnormal drop.</item>
+    /// <item><see cref="RescueReturnKind.Pending"/>: open, a wrap-up still in its grace (<c>pendingCallbackEval</c>, whatever
+    /// <c>agentLegAbnormal</c> says) that the rescue neither took nor escalated.</item>
+    /// <item><see cref="RescueReturnKind.Superseded"/>: taken or stuck by the rescue, <b>in any state</b>.</item>
     /// </list>
     /// Any <c>Returned</c> conversation wins over any <c>Pending</c> one, and that over any <c>Superseded</c> one; within a
     /// kind the newest wins.

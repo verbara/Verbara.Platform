@@ -334,8 +334,9 @@ internal sealed class PostgresConversationStore : IConversationStore
     /// The statement of <see cref="FindOpenOutsideRescueChainAsync"/> (rescue-callback-follow-ups, design D1, D2), exposed so
     /// its plan can be read. Any channel; the original and the rescue rows of its chain are left out. The CASE names each
     /// row's <see cref="RescueReturnKind"/>, whose values are the precedence, and NULL for a row that decides nothing: taken or
-    /// stuck is rescue-owned in any state, and every later branch needs an open row. An absent key reads as ''. Served by
-    /// idx_conversations_contact (tenant_id, contact_id, state).
+    /// stuck is rescue-owned in any state, and every later branch needs an open row, a wrap-up still in its grace being undecided
+    /// however its agent's leg ended. An absent key reads as ''. Served by idx_conversations_contact (tenant_id, contact_id,
+    /// state).
     /// </summary>
     internal static readonly string FindOpenOutsideRescueChainSql = string.Create(CultureInfo.InvariantCulture,
         $"""
@@ -344,10 +345,7 @@ internal sealed class PostgresConversationStore : IConversationStore
             WHEN COALESCE(metadata->>'{CallbackRescueKeys.CallbackRescueTaken}', '') = 'true'
               OR COALESCE(metadata->>'{CallbackRescueKeys.CallbackStuck}', '') = 'true' THEN {(int)RescueReturnKind.Superseded}
             WHEN state = ANY(@NotServedStates) THEN NULL
-            WHEN COALESCE(metadata->>'{CallbackRescueKeys.PendingCallbackEval}', '') = 'true'
-              AND COALESCE(metadata->>'{CallbackRescueKeys.AgentLegAbnormal}', '') = 'true' THEN {(int)RescueReturnKind.Superseded}
-            WHEN COALESCE(metadata->>'{CallbackRescueKeys.PendingCallbackEval}', '') = 'true'
-              AND COALESCE(metadata->>'{CallbackRescueKeys.AgentLegAbnormal}', '') = 'false' THEN {(int)RescueReturnKind.Pending}
+            WHEN COALESCE(metadata->>'{CallbackRescueKeys.PendingCallbackEval}', '') = 'true' THEN {(int)RescueReturnKind.Pending}
             WHEN COALESCE(metadata->>'{CallbackRescueRow.DirectionKey}', '') = '{CallbackRescueRow.Direction}'
               AND state = ANY(@AwaitingAgentStates) THEN NULL
             ELSE {(int)RescueReturnKind.Returned} END AS kind

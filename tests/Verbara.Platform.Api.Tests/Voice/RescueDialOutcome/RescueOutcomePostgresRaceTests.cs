@@ -248,7 +248,8 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
     public async Task SweepOnceAsync_ShouldPlaceOnlyTheNewerRescue_WhenTwoSweepsEvaluateTwoDropsOfOneContactConcurrently()
     {
         // rescue-callback-follow-ups task 2.1 (design D2): each sweep starts with a different original, so the older one's
-        // check and the newer one's overlap. The order is one-directional: only the older rescue is cancelled.
+        // check and the newer one's overlap. The order is one-directional: only the older rescue is cancelled, in the race when
+        // its check reads the newer drop taken, else by the next sweep (verify P3-5: an untaken newer drop only defers).
         for (var round = 0; round < 5; round++)
         {
             var database = await _db.CreateDatabaseAsync();
@@ -271,6 +272,7 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
                 async () => { await second.Worker.SweepOnceAsync(CancellationToken.None); return true; });
             await first.SettleAsync();
             await second.SettleAsync();
+            await first.RunAsync(RescueReplayRig.SweepInterval);
 
             (first.Dials.Count + second.Dials.Count).Should().Be(1, $"only the newer drop's rescue call is placed (round {round})");
             string[] cancelled =

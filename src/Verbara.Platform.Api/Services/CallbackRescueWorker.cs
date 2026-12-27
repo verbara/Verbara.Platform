@@ -524,7 +524,7 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
     private async Task<bool> IsWorthyAsync(Conversation conv, CancellationToken ct)
     {
         // Worthiness: abnormal agent-leg cause OR the owning agent is confirmed gone (liveness backstop).
-        if (IsTrue(conv, "agentLegAbnormal"))
+        if (IsTrue(conv, CallbackRescueKeys.AgentLegAbnormal))
             return true;
         if (conv.Owner is not { Kind: ConversationOwnerKind.Agent, OwnerId: { } agentId })
             return false;

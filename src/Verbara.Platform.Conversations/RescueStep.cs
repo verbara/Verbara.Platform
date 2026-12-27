@@ -219,10 +219,10 @@ public enum RescueReturnKind
     /// <summary>The customer is back in another conversation: the rescue is cancelled.</summary>
     Returned = 0,
 
-    /// <summary>A newer ordinary wrap-up of the customer is not decided yet: the rescue waits.</summary>
+    /// <summary>A newer wrap-up of the customer, ordinary or after an abnormal drop, is not decided yet: the rescue waits.</summary>
     Pending = 1,
 
-    /// <summary>A newer drop of the customer is rescue-owned: the older rescue is cancelled in its favour.</summary>
+    /// <summary>The rescue took or escalated a newer drop of the customer: the older rescue is cancelled in its favour.</summary>
     Superseded = 2,
 }
 

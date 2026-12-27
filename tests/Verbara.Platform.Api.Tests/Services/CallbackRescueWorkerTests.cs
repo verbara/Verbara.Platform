@@ -976,11 +976,13 @@ public sealed class CallbackRescueWorkerTests
         ctx.AuditsOf("conversation.callback.escalated").Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task EvaluateAsync_ShouldPlaceTheCall_WhenADeferralLongerThanTheRescueWindowEndsWithNoReturn()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EvaluateAsync_ShouldPlaceTheCall_WhenADeferralLongerThanTheRescueWindowEndsWithNoReturn(bool newerDroppedAbnormally)
     {
         // A 15 min grace: the older drop falls due at 15:00 and its RescueWindow would end at 25:00. The customer's newer
-        // call ended normally at 14:50, so it stays undecided until 29:50, and its agent resolves it at 27:00.
+        // call ended at 14:50, so it stays undecided until 29:50, and its agent resolves it at 27:00.
         using var ctx = new TestContext();
         ctx.AuthConfig.SeedVoiceCallbackGraceSeconds(Tenant, 900);
         var droppedAt = ctx.Now;
@@ -990,7 +992,7 @@ public sealed class CallbackRescueWorkerTests
         var newer = await ctx.SeedOfSameContactAsync(original, ConversationState.WrapUp, droppedAt + TimeSpan.FromSeconds(30), c =>
         {
             c.SetMetadata("pendingCallbackEval", "true");
-            c.SetMetadata("agentLegAbnormal", "false");
+            c.SetMetadata("agentLegAbnormal", newerDroppedAbnormally ? "true" : "false");
             c.SetMetadata("callbackEvalSince", endedAt.ToString("O", CultureInfo.InvariantCulture));
         });
 
@@ -1135,12 +1137,29 @@ public sealed class CallbackRescueWorkerTests
 
         await ctx.RunAsync(TimeSpan.FromSeconds(10));
         ctx.Originator.Sends.Should().ContainSingle("the older drop's second call is not placed");
-        await ctx.AssertCancelledAsync(original, newer, attempts: 1, reason: "superseded");
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty("the rescue has not taken the newer drop yet");
+        (await ctx.GetAsync(original)).Metadata.Should().Contain("pendingCallbackEval", "true");
 
-        await ctx.RunAsync(TimeSpan.FromSeconds(15));
+        await ctx.RunAsync(TimeSpan.FromSeconds(20));         // the newer drop is taken at 15 s; the next sweep cancels
+        await ctx.AssertCancelledAsync(original, newer, attempts: 1, reason: "superseded");
         ctx.Originator.Sends.Should().HaveCount(2);
         ctx.Originator.Sends[1].Plan.OriginalId.Should().Be(newer);
         ctx.Originator.Sends[1].Attempt.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldDeferTheOlderRescue_WhenANewerAbnormalDropIsInItsGrace()
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        var newer = await ctx.SeedDroppedAsync(
+            evalSince: ctx.Now - TimeSpan.FromSeconds(5), contactOf: original, createdAt: ctx.Now - TimeSpan.FromSeconds(20));
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(15), () => ctx.AssertDeferredAsync(original));
+        await ctx.RunAsync(TimeSpan.FromSeconds(10));
+
+        await ctx.AssertCancelledAsync(original, newer, attempts: 0, reason: "superseded");
+        ctx.Originator.Sends.Should().ContainSingle("the customer gets one rescue").Which.Plan.OriginalId.Should().Be(newer);
     }
 
     [Fact]
