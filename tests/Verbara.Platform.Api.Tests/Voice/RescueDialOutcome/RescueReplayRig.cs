@@ -295,7 +295,10 @@ internal sealed class RescueReplayRig : IDisposable
     }
 }
 
-/// <summary>A settable <see cref="IRescueCallLiveness"/>: the linked ids whose call is still up.</summary>
+/// <summary>
+/// A settable <see cref="IRescueCallLiveness"/>: the linked ids whose call is still up. An unlinked row is asked by its
+/// dialed leg's channel id.
+/// </summary>
 internal sealed class FakeRescueCallLiveness : IRescueCallLiveness
 {
     private readonly HashSet<string> _up = new(StringComparer.Ordinal);
@@ -314,6 +317,6 @@ internal sealed class FakeRescueCallLiveness : IRescueCallLiveness
     public Task<bool> IsCallUpAsync(string? linkedId, string channelId, CancellationToken ct)
     {
         lock (_up)
-            return Task.FromResult(linkedId is not null && _up.Contains(linkedId));
+            return Task.FromResult(_up.Contains(string.IsNullOrEmpty(linkedId) ? channelId : linkedId));
     }
 }

@@ -23,9 +23,6 @@ namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
 /// </summary>
 public sealed class RescueOutcomeSurvivalTests
 {
-    private const string ByLink = "task 2.4 links the row of a call that is up before the deadline resolves its original";
-    private const string ByLiveness = "task 2.4 asks Asterisk at the deadline";
-
     // ─── Outcome path (design D4) ─────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -271,8 +268,7 @@ public sealed class RescueOutcomeSurvivalTests
         call.Rig.Observer.IsTracking(call.Entry.ActionId).Should().BeFalse("an applied outcome is forgotten");
     }
 
-    [RedFirstFact(ByLink)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task Deadline_ShouldNotResolveTheOriginal_WhenTheLinkOfAnUpUnlinkedRowThrowsOnce()
     {
         using var call = await DialedRescue.CreateAsync();
@@ -281,14 +277,14 @@ public sealed class RescueOutcomeSurvivalTests
 
         await call.RunToFirstSweepAfterTheDeadlineAsync();
         await call.AssertStillInFlightAsync("the first sweep finds the leg up and cannot link its row");
+        call.Rig.Observer.IsTracking(call.Entry.ActionId).Should().BeTrue("an outcome that still arrives can decide the attempt");
 
         await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
 
         await call.AssertAnsweredOnceAsync("the next sweep links the row and then resolves the original");
     }
 
-    [RedFirstFact(ByLink)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task Deadline_ShouldEscalateNoOutcomeAndKeepTheRow_WhenTheLinkFailsPastTheStaleBound()
     {
         using var call = await DialedRescue.CreateAsync();
@@ -308,8 +304,7 @@ public sealed class RescueOutcomeSurvivalTests
         await call.AssertRowKeptUnlinkedAsync();
     }
 
-    [RedFirstFact(ByLink)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task Deadline_ShouldEscalateNoOutcomeAndRemoveTheRow_WhenTheLinkFailsAndTheLegEndedBeforeTheStaleBound()
     {
         using var call = await DialedRescue.CreateAsync();
@@ -328,8 +323,7 @@ public sealed class RescueOutcomeSurvivalTests
         (await call.RowAsync()).Should().BeNull("the call is over, so no agent can take its row");
     }
 
-    [RedFirstFact(ByLink)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task Deadline_ShouldEscalateNoOutcomeAndKeepTheRow_WhenAnObservedAnswerKeepsFailingToLinkPastTheStaleBound()
     {
         using var call = await DialedRescue.CreateAsync();
@@ -447,8 +441,7 @@ public sealed class RescueOutcomeSurvivalTests
 
     // ─── Liveness (design D6) ─────────────────────────────────────────────────────────────────────────────────────
 
-    [RedFirstFact(ByLiveness)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task Deadline_ShouldResolveAnswered_WhenAsteriskReportsTheDialedLegUpAndThisPodHasNoSession()
     {
         using var call = await DialedRescue.CreateAsync();
@@ -461,8 +454,7 @@ public sealed class RescueOutcomeSurvivalTests
         call.AssertAskedAsteriskAboutTheDialedLeg();
     }
 
-    [RedFirstFact(ByLiveness)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task Deadline_ShouldLinkTheRowAndResolveAnswered_WhenTheRowIsUnlinkedAndAsteriskReportsTheLegUp()
     {
         using var call = await DialedRescue.CreateAsync();
@@ -474,8 +466,7 @@ public sealed class RescueOutcomeSurvivalTests
         call.AssertAskedAsteriskAboutTheDialedLeg();
     }
 
-    [RedFirstFact(ByLiveness)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task Deadline_ShouldEscalateNoOutcome_WhenAsteriskReportsNoSuchChannelAndThisPodHoldsANotEndedSession()
     {
         using var call = await DialedRescue.CreateAsync();
@@ -493,8 +484,7 @@ public sealed class RescueOutcomeSurvivalTests
     // The phase-0 run (cell 0.2) named the case: Success with an empty Value says nothing about the leg, so the query failed
     // and the pod-local session decides. The pair pins both sides: a session is read, and the empty answer is not "up".
 
-    [RedFirstFact(ByLiveness)]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task Deadline_ShouldReadThePodLocalSession_WhenAsteriskAnswersSuccessWithAnEmptyState()
     {
         using var call = await DialedRescue.CreateAsync();
@@ -507,7 +497,7 @@ public sealed class RescueOutcomeSurvivalTests
         call.AssertAskedAsteriskAboutTheDialedLeg();
     }
 
-    [Fact] // green before and after: no query is made at the unfixed HEAD; it goes red on a fix that reads Success as "up"
+    [Fact]
     public async Task Deadline_ShouldEscalateNoOutcome_WhenAsteriskAnswersSuccessWithAnEmptyStateAndThisPodHasNoSession()
     {
         using var call = await DialedRescue.CreateAsync();
@@ -518,6 +508,91 @@ public sealed class RescueOutcomeSurvivalTests
 
         await call.AssertEscalatedOnceAsync();
         call.Rig.AuditsOf("conversation.callback.enqueued").Should().BeEmpty("an empty state is not a leg that is up");
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldEscalateNoOutcomeAndRemoveTheRow_WhenAsteriskReportsNoSuchChannelAndTheRowIsUnlinked()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.HoldLiveSession();                               // stale, found by the channel id: Asterisk's answer wins
+        call.LegEnded();
+
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+
+        (await call.AssertEscalatedOnceAsync()).Should().NotContainKey("rescue_conversation");
+        (await call.RowAsync()).Should().BeNull("no call is behind the row");
+        call.AssertAskedAsteriskAboutTheDialedLeg();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Deadline_ShouldTakeTheEndedLegBranch_WhenTheQueryFailsPastTheStaleBoundAndThisPodHasNoSession(bool answerObserved)
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Up");
+        call.Store.BeforeRescueLink = static () => throw Blip();
+        if (answerObserved)
+            await call.ReplayAnswerAsync();
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        await call.AssertStillInFlightAsync("no link write succeeded");
+        call.Rig.Connection.OnGetVar = static _ => throw new TimeoutException("no answer");
+
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+
+        var audit = await call.AssertEscalatedOnceAsync();
+        audit.Should().NotContainKey("rescue_conversation", "no row is kept");
+        if (answerObserved)
+            audit.Should().Contain("observed_outcome", "answered");
+        else
+            audit.Should().NotContainKey("observed_outcome");
+        (await call.RowAsync()).Should().BeNull();
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldLinkAndResolveAnswered_WhenTheLinkSucceedsOnlyPastTheStaleBound()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Up");
+        call.Store.BeforeRescueLink = static () => throw Blip();
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        call.Store.BeforeRescueLink = null;
+
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+
+        await call.AssertAnsweredOnceAsync("only a link that still fails past the bound escalates");
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldNotResolveTheOriginal_WhenTheRowOfALegThatIsUpVanishesBeforeItsLink()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Up");
+        call.Store.BeforeRescueLink = () => call.Store.TryRemoveRescueRowAsync(
+            call.Rig.Tenant, call.Entry.RescueId, [ConversationState.Queued], requireUnlinked: true, CancellationToken.None)
+            .GetAwaiter().GetResult();
+
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+
+        (await call.AssertEscalatedOnceAsync()).Should().NotContainKey("rescue_conversation", "there is no row to check");
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldAskAsteriskNothing_WhenAnAgentTookTheRow()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        await call.LinkRowAsync();
+        var row = (await call.RowAsync())!;
+        row.TransitionTo(ConversationState.Offered, call.Rig.Time.GetUtcNow());
+        row.TransitionTo(ConversationState.Active, call.Rig.Time.GetUtcNow());
+        row.Owner = ConversationOwner.ForAgent(EntityId.New());
+        await call.Store.SaveAsync(row, CancellationToken.None);
+
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+
+        (await call.OriginalAsync()).State.Should().Be(ConversationState.Resolved);
+        call.Rig.Connection.GetVars.Should().BeEmpty("an agent served the customer, whatever the leg's state is now");
     }
 
     internal static NpgsqlException Blip() => new("the store is unreachable", new TimeoutException("a transient store blip"));

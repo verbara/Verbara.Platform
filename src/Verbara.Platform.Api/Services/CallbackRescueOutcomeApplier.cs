@@ -27,8 +27,9 @@ namespace Verbara.Platform.Api.Services;
 ///   <item>the customer already back in another open conversation (design D7) → marker cleared, <c>callbackCancelled</c>,
 ///   original resolved, <c>conversation.callback.cancelled</c> naming that conversation, reason <c>returned</c>; the same
 ///   for a newer drop of the customer, reason <c>superseded</c> (rescue-callback-follow-ups, design D1, D2);</item>
-///   <item>no outcome by the deadline → answered when an agent took the row or it is linked to a call still up, else
-///   <c>conversation.callback.failed</c> (<c>no_outcome</c>) and escalated <c>no_outcome</c>.</item>
+///   <item>no outcome by the deadline → answered when an agent took the row or Asterisk reports the dialed leg up (the row
+///   linked first, as above; rescue-callback-follow-ups, design D6), else <c>conversation.callback.failed</c>
+///   (<c>no_outcome</c>) and escalated <c>no_outcome</c>.</item>
 /// </list>
 /// </summary>
 internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeSink, IDisposable
@@ -127,7 +128,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
 
         var won = await ApplyFailureAsync(
             entry.Tenant, entry.OriginalId, entry.ActionId, entry.Attempt, outcome.ClassName, outcome.IsRetryable,
-            outcome.IsRetryable ? "max_attempts" : "undialable", outcome.Reason, outcome.Cause, observedOutcome: null, ct)
+            outcome.IsRetryable ? "max_attempts" : "undialable", outcome.Reason, outcome.Cause, observedOutcome: null, keptRow: null, ct)
             .ConfigureAwait(false);
         await RemoveRowAsync(entry.Tenant, entry.RescueId, s_observedFailureRowStates, requireUnlinked: false).ConfigureAwait(false);
         return won ? RescueOutcomeStep.Won : RescueOutcomeStep.Lost;
@@ -155,12 +156,21 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
             return RescueOutcomeStep.NotReturned;
         if (link == RowLink.Gone)
             return RescueOutcomeStep.Lost;
+        return await ApplyTrackedAnswerAsync(entry, holder, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The answered transition of a call a conversation tracks: the rescue row, or <paramref name="holder"/>, and then a won
+    /// transition removes the rescue row, an orphan.
+    /// </summary>
+    private async Task<RescueOutcomeStep> ApplyTrackedAnswerAsync(RescueDialEntry entry, EntityId? holder, CancellationToken ct)
+    {
         if (!await ApplyAnsweredAsync(entry.Tenant, entry.OriginalId, entry.ActionId, entry.Attempt, ct).ConfigureAwait(false))
             return RescueOutcomeStep.Lost;
 
-        if (link == RowLink.HeldElsewhere)
+        if (holder is { } other)
         {
-            LogCallHeldElsewhere(entry.RescueId.Value, holder!.Value.Value);
+            LogCallHeldElsewhere(entry.RescueId.Value, other.Value);
             await RemoveRowAsync(entry.Tenant, entry.RescueId, s_deadlineRowStates, requireUnlinked: true).ConfigureAwait(false);
         }
 
@@ -168,32 +178,51 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     }
 
     /// <summary>
-    /// The deadline of the attempt <paramref name="entry"/> passed with no outcome applied (design D2): the attempt is
-    /// answered when its rescue row was taken by an agent or is linked to a call still up; otherwise it is a
-    /// <c>no_outcome</c> failure, escalated, and only when this transition won is a still <c>Queued</c>, unlinked row
-    /// removed. Returns whether the transition on the original won.
+    /// The deadline of the attempt <paramref name="entry"/> passed with no outcome applied (design D2; rescue-callback-follow-ups,
+    /// design D6): the attempt is answered when its rescue row was taken by an agent, or when the dialed leg is up and its call
+    /// is tracked by a conversation (<see cref="EnsureRowLinkedAsync"/>). While that link fails the attempt is left undecided
+    /// (<see cref="RescueOutcomeStep.NotReturned"/>) for a later sweep, until the stale bound; past it the original is
+    /// escalated and the row kept, named in the audit as <c>rescue_conversation</c>. Otherwise it is a <c>no_outcome</c>
+    /// failure, escalated, and only when this transition won is a still <c>Queued</c>, unlinked row removed.
     /// </summary>
-    public Task<bool> ApplyDeadlineAsync(RescueDialEntry entry, CancellationToken ct) => ApplyDeadlineAsync(entry, expired: null, ct);
+    public Task<RescueOutcomeStep> ApplyDeadlineAsync(RescueDialEntry entry, CancellationToken ct) => ApplyDeadlineAsync(entry, expired: null, ct);
 
     /// <summary>
     /// The same decision when this pod still holds <paramref name="expired"/>, an outcome it observed and could not apply
     /// within the stale bound: an answered one is named in the escalation as <c>observed_outcome</c>
     /// (rescue-callback-follow-ups, design D6), so the supervisor knows the customer answered.
     /// </summary>
-    public async Task<bool> ApplyDeadlineAsync(RescueDialEntry entry, RescueDialOutcome? expired, CancellationToken ct)
+    public async Task<RescueOutcomeStep> ApplyDeadlineAsync(RescueDialEntry entry, RescueDialOutcome? expired, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(entry);
         var row = await _conversations.GetByIdAsync(entry.Tenant, entry.RescueId, ct).ConfigureAwait(false);
-        if (row is not null && (IsTakenByAnAgent(row) || await IsLinkedToALiveCallAsync(row, entry.ChannelId, ct).ConfigureAwait(false)))
-            return await ApplyAnsweredAsync(entry.Tenant, entry.OriginalId, entry.ActionId, entry.Attempt, ct).ConfigureAwait(false);
+        if (row is not null && IsTakenByAnAgent(row))
+            return await ApplyTrackedAnswerAsync(entry, holder: null, ct).ConfigureAwait(false);
+
+        var keepRow = false;
+        if (row is not null && await _calls.IsCallUpAsync(row.VoiceLinkedId, entry.ChannelId, ct).ConfigureAwait(false))
+        {
+            var (link, holder) = string.IsNullOrEmpty(row.VoiceLinkedId)
+                ? await EnsureRowLinkedAsync(entry, ct).ConfigureAwait(false)
+                : (RowLink.Linked, null);
+            if (link is RowLink.Linked or RowLink.HeldElsewhere)
+                return await ApplyTrackedAnswerAsync(entry, holder, ct).ConfigureAwait(false);
+            if (link == RowLink.NotLinked)
+            {
+                if (!RescueDialOutcomeObserver.IsPastStaleBound(entry, _time.GetUtcNow()))
+                    return RescueOutcomeStep.NotReturned;
+                keepRow = true;   // the customer may still wait in the queue: an agent can take the row, so it is never removed
+            }
+        }
 
         var won = await ApplyFailureAsync(
             entry.Tenant, entry.OriginalId, entry.ActionId, entry.Attempt, NoOutcomeClass, retryable: false,
             escalationReason: NoOutcomeClass, reason: null, cause: null,
-            observedOutcome: expired is { Class: RescueDialOutcomeClass.Answered } ? expired.ClassName : null, ct).ConfigureAwait(false);
-        if (won && row is { State: ConversationState.Queued } && string.IsNullOrEmpty(row.VoiceLinkedId))
+            observedOutcome: !keepRow && expired is { Class: RescueDialOutcomeClass.Answered } ? expired.ClassName : null,
+            keptRow: keepRow ? entry.RescueId : null, ct).ConfigureAwait(false);
+        if (won && !keepRow && row is { State: ConversationState.Queued } && string.IsNullOrEmpty(row.VoiceLinkedId))
             await RemoveRowAsync(entry.Tenant, entry.RescueId, s_deadlineRowStates, requireUnlinked: true).ConfigureAwait(false);
-        return won;
+        return won ? RescueOutcomeStep.Won : RescueOutcomeStep.Lost;
     }
 
     /// <summary>
@@ -209,7 +238,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         if (!won)
             return false;
 
-        await AuditEscalatedAsync(tenant, originalId, original, attempts, reason, observedOutcome: null, ct).ConfigureAwait(false);
+        await AuditEscalatedAsync(tenant, originalId, original, attempts, reason, observedOutcome: null, keptRow: null, ct).ConfigureAwait(false);
         LogEscalated(originalId.Value, tenant.Value, attempts, reason);
         return true;
     }
@@ -324,7 +353,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
 
     private async Task<bool> ApplyFailureAsync(
         TenantId tenant, EntityId originalId, string actionId, int attempt, string outcomeClass, bool retryable,
-        string escalationReason, int? reason, int? cause, string? observedOutcome, CancellationToken ct)
+        string escalationReason, int? reason, int? cause, string? observedOutcome, EntityId? keptRow, CancellationToken ct)
     {
         var cap = await CapForTenantAsync(tenant, ct).ConfigureAwait(false);
         var schedule = retryable && attempt < cap;
@@ -359,7 +388,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
 
         if (!schedule)
         {
-            await AuditEscalatedAsync(tenant, originalId, original, attempt, escalationReason, observedOutcome, ct).ConfigureAwait(false);
+            await AuditEscalatedAsync(tenant, originalId, original, attempt, escalationReason, observedOutcome, keptRow, ct).ConfigureAwait(false);
             LogEscalated(originalId.Value, tenant.Value, attempt, escalationReason);
         }
 
@@ -372,10 +401,6 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     private static bool IsTakenByAnAgent(Conversation row) =>
         row.State is ConversationState.Active or ConversationState.WrapUp or ConversationState.Resolved or ConversationState.Closed
         || row.Owner is { Kind: ConversationOwnerKind.Agent };
-
-    private async Task<bool> IsLinkedToALiveCallAsync(Conversation row, string channelId, CancellationToken ct) =>
-        !string.IsNullOrEmpty(row.VoiceLinkedId)
-        && await _calls.IsCallUpAsync(row.VoiceLinkedId, channelId, ct).ConfigureAwait(false);
 
     private static string FormerAgent(Conversation? original) =>
         original?.Owner?.OwnerId is { } ownerId ? ownerId.Value : "";
@@ -489,7 +514,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
 
     private Task AuditEscalatedAsync(
         TenantId tenant, EntityId originalId, Conversation? original, int attempts, string reason, string? observedOutcome,
-        CancellationToken ct)
+        EntityId? keptRow, CancellationToken ct)
     {
         var escalated = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -500,6 +525,8 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         };
         if (observedOutcome is not null)
             escalated["observed_outcome"] = observedOutcome;
+        if (keptRow is { } rescueId)
+            escalated["rescue_conversation"] = rescueId.Value;
         return WriteAuditAsync(tenant, originalId, "conversation.callback.escalated", "warning", escalated, ct);
     }
 

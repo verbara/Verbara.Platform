@@ -325,8 +325,10 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
             Remove(pending);
     }
 
-    private static bool IsPastStaleBound(PendingDial pending, DateTimeOffset now) =>
-        now - pending.Entry.Deadline > StaleAfterDeadline;
+    private static bool IsPastStaleBound(PendingDial pending, DateTimeOffset now) => IsPastStaleBound(pending.Entry, now);
+
+    /// <summary>Whether the attempt's deadline passed by more than <see cref="StaleAfterDeadline"/>.</summary>
+    internal static bool IsPastStaleBound(RescueDialEntry entry, DateTimeOffset now) => now - entry.Deadline > StaleAfterDeadline;
 
     /// <summary>The first delivery of an outcome just decided.</summary>
     private void DeliverDecided(PendingDial decided)

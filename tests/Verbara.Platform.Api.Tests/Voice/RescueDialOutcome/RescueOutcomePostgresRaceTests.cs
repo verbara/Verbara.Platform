@@ -101,7 +101,7 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
 
             var (outcomeWon, deadlineWon) = await RaceAsync(
                 () => WonAsync(observer, observer.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17)),
-                () => sweep.Applier.ApplyDeadlineAsync(entry, CancellationToken.None));
+                () => DeadlineWonAsync(sweep, entry));
 
             (outcomeWon ^ deadlineWon).Should().BeTrue($"exactly one processor decides the attempt (round {round})");
             (Failed(observer, sweep) - failedBefore).Should().Be(1, $"exactly one failed audit for the attempt (round {round})");
@@ -157,7 +157,7 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
             var failedBefore = Failed(observer, sweep);
 
             var (deadlineWon, answeredWon) = await RaceAsync(
-                () => sweep.Applier.ApplyDeadlineAsync(entry, CancellationToken.None),
+                () => DeadlineWonAsync(sweep, entry),
                 async () =>
                 {
                     var won = await WonAsync(observer, observer.Outcome(entry, RescueDialOutcomeClass.Answered));
@@ -198,7 +198,7 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
         {
             // The deadline escalated the attempt (its linked row is kept), then the re-arm and the late outcome race.
             var entry = await supervisor.SeedAttemptAsync(rowLinkedId: $"leg-{Guid.NewGuid():N}");
-            (await supervisor.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().BeTrue();
+            (await DeadlineWonAsync(supervisor, entry)).Should().BeTrue();
             var auditsBefore = observer.AuditActions().Count;
 
             var (reArmed, outcomeWon) = await RaceAsync(
@@ -292,6 +292,10 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
     /// <summary>Applies an observed outcome through <paramref name="rig"/>'s applier; returns whether its transition won.</summary>
     private static async Task<bool> WonAsync(OutcomeApplierRig rig, Verbara.Platform.Api.Services.RescueDialOutcome outcome) =>
         await rig.Applier.ApplyOutcomeAsync(outcome, CancellationToken.None) == RescueOutcomeStep.Won;
+
+    /// <summary>Applies the deadline rule through <paramref name="rig"/>'s applier; returns whether its transition won.</summary>
+    private static async Task<bool> DeadlineWonAsync(OutcomeApplierRig rig, RescueDialEntry entry) =>
+        await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None) == RescueOutcomeStep.Won;
 
     /// <summary>Starts both on the thread pool behind one gate and returns both results.</summary>
     internal static async Task<(bool First, bool Second)> RaceAsync(Func<Task<bool>> first, Func<Task<bool>> second)

@@ -150,13 +150,13 @@ internal interface IRescueDialRegistry
     IReadOnlyList<RescueDialEntry> ListUnappliedFailures();
 }
 
-/// <summary>Whether a rescue call is still up (design D2's deadline rule 1).</summary>
+/// <summary>Whether a rescue call is still up, asked at an attempt's deadline (rescue-callback-follow-ups, design D6).</summary>
 internal interface IRescueCallLiveness
 {
     /// <summary>
     /// True when the call is up. <paramref name="linkedId"/> is the rescue row's linked id, <see langword="null"/> or empty
-    /// when the row is unlinked; <paramref name="channelId"/> is the dialed leg's pre-assigned channel id
-    /// (rescue-callback-follow-ups, design D6).
+    /// when the row is unlinked; <paramref name="channelId"/> is the dialed leg's pre-assigned channel id, which Asterisk is
+    /// asked about. A cancelled <paramref name="ct"/> throws: it is not an answer.
     /// </summary>
     Task<bool> IsCallUpAsync(string? linkedId, string channelId, CancellationToken ct);
 }

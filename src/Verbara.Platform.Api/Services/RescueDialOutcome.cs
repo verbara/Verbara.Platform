@@ -152,10 +152,10 @@ internal sealed record RescueDialOutcome(
     public bool IsRetryable => Class is RescueDialOutcomeClass.Busy or RescueDialOutcomeClass.NoAnswer or RescueDialOutcomeClass.Congestion;
 }
 
-/// <summary>What one delivery of an observed outcome did (rescue-callback-follow-ups, design D4).</summary>
+/// <summary>What applying an observed outcome, or the deadline, did (rescue-callback-follow-ups, design D4, D6).</summary>
 internal enum RescueOutcomeStep
 {
-    /// <summary>The transition on the original was not attempted (its call could not be linked): the outcome is still to be applied.</summary>
+    /// <summary>The transition on the original was not attempted (its call could not be linked): the attempt is still to be decided.</summary>
     NotReturned = 0,
 
     /// <summary>Another processor settled the attempt first; this delivery changed nothing on the original.</summary>

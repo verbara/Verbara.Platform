@@ -1,0 +1,17 @@
+{
+  "_comment": "rescue-callback-follow-ups task 2.4 (M-wire): what Asterisk answered to GetVar CHANNEL(state) with Channel = the dialed leg's pre-assigned channel id, 15 s after the leg came up and 1 s after its hangup (cell rescue-liveness-probe, take 1). 'frame' is verbatim as the lab's AMI client split it, so the blank line that ends an AMI message is not in it; the test writes the frame and that terminator to a real AmiConnection. Substituted at replay, and only this: the value of ActionID becomes the one the query under test carried (Asterisk echoes the ActionID it receives). The other nine takes carry the same bytes apart from ActionID.",
+  "source": "verbara-lab platform/voice-second-connection/results/2026-12-27-d765a5d1 (skeptic CONFIRMADO), rescue-facts.jsonl sha256 8faac3cfa97d69b6d6f1e47087077dce51f9928b2a0b07a4f9af5608d52553dc, line 1, queries[].frames; Asterisk 22.9.0 (provenance/run.log)",
+  "channel": "rescue-live-1",
+  "frames": [
+    {
+      "moment": "up",
+      "actionId": "q-up-dialed-getvar-1",
+      "frame": "Response: Success\r\nActionID: q-up-dialed-getvar-1\r\nVariable: CHANNEL(state)\r\nValue: Up"
+    },
+    {
+      "moment": "gone",
+      "actionId": "q-gone-dialed-getvar-1",
+      "frame": "Response: Error\r\nActionID: q-gone-dialed-getvar-1\r\nMessage: No such channel"
+    }
+  ]
+}

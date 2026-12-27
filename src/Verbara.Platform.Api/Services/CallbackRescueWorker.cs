@@ -501,8 +501,9 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
             return;
         }
 
-        await _applier.ApplyDeadlineAsync(entry, decided?.Outcome, ct).ConfigureAwait(false);
-        _registry.Forget(entry.ActionId);
+        // Not decided yet (the leg is up and its row could not be linked): the entry stays, and the next sweep asks again.
+        if (await _applier.ApplyDeadlineAsync(entry, decided?.Outcome, ct).ConfigureAwait(false) != RescueOutcomeStep.NotReturned)
+            _registry.Forget(entry.ActionId);
     }
 
     private async Task<bool> IsWorthyAsync(Conversation conv, CancellationToken ct)
