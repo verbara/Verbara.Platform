@@ -51,12 +51,19 @@ public static class CallbackRescueKeys
     /// <summary>When the rescue evaluation started (the drop, or the supervisor re-arm), round-trip format; the grace counts from it.</summary>
     public const string EvalSince = "callbackEvalSince";
 
+    /// <summary>
+    /// The instant of the drop the rescue is for, round-trip format; unlike <see cref="EvalSince"/>, a re-arm keeps it. A
+    /// conversation of the contact created before it is not the customer being back (rescue-callback-follow-ups, design D1).
+    /// When absent, <see cref="EvalSince"/> stands in.
+    /// </summary>
+    public const string DroppedAt = "callbackDroppedAt";
+
     /// <summary><c>"true"</c> once an answered rescue call reached the origin queue (design D3's answered row).</summary>
     public const string Enqueued = "callbackEnqueued";
 
     /// <summary>
     /// <c>"true"</c> once the rescue was cancelled because the customer was already back in another open conversation
-    /// (design D7).
+    /// (design D7), or because a newer drop of the customer superseded it (rescue-callback-follow-ups, design D2).
     /// </summary>
     public const string Cancelled = "callbackCancelled";
 

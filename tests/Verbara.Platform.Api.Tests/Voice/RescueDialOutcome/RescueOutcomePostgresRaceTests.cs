@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.AgentAssist;
+using Verbara.Platform.Api.Tests.Sse;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
 using Verbara.Platform.Storage.Postgres;
@@ -240,6 +241,47 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
             stored.Metadata.Should().Contain(CallbackRescueKeys.CallbackAttempts, "1")
                 .And.Contain(CallbackRescueKeys.CallbackRescueTaken, "true");
             (await oldLeader.RescueRowsAsync()).Should().ContainSingle($"one rescue row for the one call (round {round})");
+        }
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldPlaceOnlyTheNewerRescue_WhenTwoSweepsEvaluateTwoDropsOfOneContactConcurrently()
+    {
+        // rescue-callback-follow-ups task 2.1 (design D2): each sweep starts with a different original, so the older one's
+        // check and the newer one's overlap. The order is one-directional: only the older rescue is cancelled.
+        for (var round = 0; round < 5; round++)
+        {
+            var database = await _db.CreateDatabaseAsync();
+            var queue = EntityId.New();
+            var olderFirst = new ProbeConversationStore(_db.StoreFor(database), detached: false);
+            var newerFirst = new ProbeConversationStore(_db.StoreFor(database), detached: false);
+            using var first = new RescueReplayRig(olderFirst, queueId: queue);
+            using var second = new RescueReplayRig(newerFirst, queueId: queue);
+            var contact = EntityId.New();
+            var now = first.Time.GetUtcNow();
+            var older = await first.SeedDroppedOriginalAsync(contact, droppedAt: now - TimeSpan.FromMinutes(2));
+            var newer = await first.SeedDroppedOriginalAsync(contact, droppedAt: now, createdAt: now - TimeSpan.FromMinutes(1));
+            olderFirst.EvaluateFirst = older;
+            newerFirst.EvaluateFirst = newer;
+            first.Time.Advance(Grace);
+            second.Time.Advance(Grace);
+
+            await RaceAsync(
+                async () => { await first.Worker.SweepOnceAsync(CancellationToken.None); return true; },
+                async () => { await second.Worker.SweepOnceAsync(CancellationToken.None); return true; });
+            await first.SettleAsync();
+            await second.SettleAsync();
+
+            (first.Dials.Count + second.Dials.Count).Should().Be(1, $"only the newer drop's rescue call is placed (round {round})");
+            string[] cancelled =
+            [
+                .. first.AuditsOf("conversation.callback.cancelled").Concat(second.AuditsOf("conversation.callback.cancelled"))
+                    .Select(a => $"{a["reason"]} by {a["other_conversation"]}"),
+            ];
+            cancelled.Should().Equal([$"superseded by {newer.Value}"], $"only the older rescue is cancelled (round {round})");
+            (await first.GetAsync(older))!.State.Should().Be(ConversationState.Resolved);
+            (await first.GetAsync(newer))!.Metadata.Should().Contain(CallbackRescueKeys.PendingCallbackEval, "true")
+                .And.Contain(CallbackRescueKeys.CallbackAttempts, "1").And.ContainKey(CallbackRescueKeys.DialState);
         }
     }
 

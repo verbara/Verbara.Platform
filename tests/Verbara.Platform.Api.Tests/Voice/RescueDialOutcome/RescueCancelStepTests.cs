@@ -1,0 +1,80 @@
+using Verbara.Platform.Api.Tests.Sse;
+using Verbara.Platform.Conversations;
+using Verbara.Platform.Core;
+using Verbara.Platform.Storage.InMemory;
+
+namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
+
+/// <summary>
+/// rescue-callback-follow-ups task 2.1 (design D1, D2): what the worker's cancel step does when the order of a sweep or
+/// another processor is against it. The production rescue path over one detached InMemory store
+/// (<see cref="RescueReplayRig"/>); the two concurrent sweeps are in <see cref="RescueOutcomePostgresRaceTests"/>.
+/// </summary>
+public sealed class RescueCancelStepTests
+{
+    private static readonly TimeSpan Grace = TimeSpan.FromSeconds(25);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SweepOnceAsync_ShouldCancelOnlyTheOlderRescue_WhenOneSweepEvaluatesTwoDropsOfOneContact(bool olderFirst)
+    {
+        var store = new ProbeConversationStore(new InMemoryConversationStore(), detached: true);
+        using var rig = new RescueReplayRig(store);
+        var contact = EntityId.New();
+        var now = rig.Time.GetUtcNow();
+        var older = await rig.SeedDroppedOriginalAsync(contact, droppedAt: now - TimeSpan.FromMinutes(2));
+        var newer = await rig.SeedDroppedOriginalAsync(contact, droppedAt: now, createdAt: now - TimeSpan.FromMinutes(1));
+        store.EvaluateFirst = olderFirst ? older : newer;
+        rig.Time.Advance(Grace);
+
+        await rig.Worker.SweepOnceAsync(CancellationToken.None);
+        await rig.SettleAsync();
+
+        rig.Dials.Should().ContainSingle("the newer drop places its call");
+        (await rig.RescueRowsAsync()).Should().ContainSingle().Which.Metadata.Should().Contain(CallbackRescueRow.RescuedFromKey, newer.Value);
+        rig.AuditsOf("conversation.callback.cancelled").Should().ContainSingle().Which.Should()
+            .Contain("reason", "superseded").And.Contain("other_conversation", newer.Value);
+        (await rig.GetAsync(older))!.State.Should().Be(ConversationState.Resolved);
+    }
+
+    [Fact]
+    public async Task SweepOnceAsync_ShouldPlaceNoCallAndKeepTheOtherWrite_WhenTheDeferralLosesItsTransition()
+    {
+        var store = new ProbeConversationStore(new InMemoryConversationStore(), detached: true);
+        using var rig = new RescueReplayRig(store);
+        var contact = EntityId.New();
+        var now = rig.Time.GetUtcNow();
+        var original = await rig.SeedDroppedOriginalAsync(
+            contact, mutate: static c => c.SetMetadata(CallbackRescueKeys.CallbackRescueTaken, "true"));
+        rig.Time.Advance(Grace);
+        await rig.SeedDroppedOriginalAsync(
+            contact, createdAt: now + TimeSpan.FromSeconds(10), mutate: static c => c.SetMetadata(CallbackRescueKeys.AgentLegAbnormal, "false"));
+
+        // Another replica records its own attempt between this sweep's read and its deferral write.
+        var raced = 0;
+        store.BeforeRescueStep = () =>
+        {
+            if (Interlocked.Increment(ref raced) != 1)
+                return;
+            store.TryApplyRescueStepAsync(rig.Tenant, original, RescueStepExpectation.PendingWithNoAttemptInFlight(0), new RescueStepChange
+            {
+                Set = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [CallbackRescueKeys.CallbackAttempts] = "1",
+                    [CallbackRescueKeys.DialActionId] = "rescue-of-the-other-replica",
+                    [CallbackRescueKeys.DialState] = CallbackRescueDialState.Sending,
+                },
+            }, CancellationToken.None).GetAwaiter().GetResult().Should().BeTrue();
+        };
+
+        await rig.Worker.SweepOnceAsync(CancellationToken.None);
+        await rig.SettleAsync();
+
+        raced.Should().Be(2, "the sweep's only write is the deferral");
+        rig.Dials.Should().BeEmpty();
+        rig.AuditsOf("conversation.callback.cancelled").Should().BeEmpty();
+        (await rig.GetAsync(original))!.Metadata.Should().Contain(CallbackRescueKeys.DialState, "sending")
+            .And.Contain(CallbackRescueKeys.CallbackAttempts, "1").And.NotContainKey(CallbackRescueKeys.NextAttemptAt);
+    }
+}

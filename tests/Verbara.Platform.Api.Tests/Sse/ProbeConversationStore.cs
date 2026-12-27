@@ -125,8 +125,17 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<IReadOnlyList<Conversation>> ListFailoverWorkByOwnerAsync(TenantId tenantId, EntityId agentId, CancellationToken ct) =>
         OutAll(inner.ListFailoverWorkByOwnerAsync(tenantId, agentId, ct));
 
-    public Task<IReadOnlyList<Conversation>> ListPendingCallbackEvalAsync(CancellationToken ct) =>
-        OutAll(inner.ListPendingCallbackEvalAsync(ct));
+    public async Task<IReadOnlyList<Conversation>> ListPendingCallbackEvalAsync(CancellationToken ct)
+    {
+        var rows = await OutAll(inner.ListPendingCallbackEvalAsync(ct));
+        return EvaluateFirst is { } first ? [.. rows.OrderBy(c => c.ConversationId == first ? 0 : 1)] : rows;
+    }
+
+    /// <summary>
+    /// When set, <see cref="ListPendingCallbackEvalAsync"/> lists this conversation first. No store orders that list, so a
+    /// rescue sweep may evaluate two originals in either order (rescue-callback-follow-ups task 2.1).
+    /// </summary>
+    public EntityId? EvaluateFirst { get; set; }
 
     public Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct) =>
         OutAll(inner.ListCallbackStuckAsync(tenantId, ct));

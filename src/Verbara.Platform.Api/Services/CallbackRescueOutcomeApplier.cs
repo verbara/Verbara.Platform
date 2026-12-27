@@ -23,7 +23,8 @@ namespace Verbara.Platform.Api.Services;
 ///   <see cref="VoiceRescueOptions.RetryDelays"/> while the tenant's cap allows one, else escalated <c>max_attempts</c>;</item>
 ///   <item>undialable → <c>conversation.callback.failed</c>, escalated <c>undialable</c>;</item>
 ///   <item>the customer already back in another open conversation (design D7) → marker cleared, <c>callbackCancelled</c>,
-///   original resolved, <c>conversation.callback.cancelled</c> naming that conversation;</item>
+///   original resolved, <c>conversation.callback.cancelled</c> naming that conversation, reason <c>returned</c>; the same
+///   for a newer drop of the customer, reason <c>superseded</c> (rescue-callback-follow-ups, design D1, D2);</item>
 ///   <item>no outcome by the deadline → answered when an agent took the row or it is linked to a call still up, else
 ///   <c>conversation.callback.failed</c> (<c>no_outcome</c>) and escalated <c>no_outcome</c>.</item>
 /// </list>
@@ -35,6 +36,12 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
 
     /// <summary>The audit class of an attempt decided by its deadline (design D3).</summary>
     public const string NoOutcomeClass = "no_outcome";
+
+    /// <summary>The audit reason of a rescue cancelled because the customer is back (rescue-callback-follow-ups, design D1).</summary>
+    public const string ReturnedReason = "returned";
+
+    /// <summary>The audit reason of a rescue cancelled in favour of a newer drop of the customer (rescue-callback-follow-ups, design D2).</summary>
+    public const string SupersededReason = "superseded";
 
     /// <summary>The retries of a tenant with no auth-config row: the column default (design D5).</summary>
     public const int DefaultMaxRetries = 2;
@@ -174,14 +181,15 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     }
 
     /// <summary>
-    /// Cancels the rescue because the customer is already back in <paramref name="otherConversationId"/> (design D7): the
+    /// Cancels the rescue in favour of <paramref name="otherConversationId"/>, where the customer is already back
+    /// (<see cref="ReturnedReason"/>, design D7) or which is a newer drop of theirs (<see cref="SupersededReason"/>): the
     /// marker and the next due time cleared, <c>callbackCancelled</c>, the original resolved, from the state
     /// <paramref name="expected"/> names (no attempt in flight). Only when this transition won does it publish the state
-    /// change and audit <c>conversation.callback.cancelled</c> naming the other conversation.
+    /// change and audit <c>conversation.callback.cancelled</c> naming the other conversation and <paramref name="reason"/>.
     /// </summary>
     public async Task<bool> CancelAsync(
         TenantId tenant, EntityId originalId, RescueStepExpectation expected, int attempts, EntityId otherConversationId,
-        CancellationToken ct)
+        string reason, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(expected);
         var target = ResolvedTarget;
@@ -203,8 +211,9 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
             ["former_agent"] = FormerAgent(original),
             ["attempts"] = attempts.ToString(CultureInfo.InvariantCulture),
             ["other_conversation"] = otherConversationId.Value,
+            ["reason"] = reason,
         }, ct).ConfigureAwait(false);
-        LogCancelled(originalId.Value, tenant.Value, otherConversationId.Value, attempts);
+        LogCancelled(originalId.Value, tenant.Value, otherConversationId.Value, attempts, reason);
         return true;
     }
 
@@ -444,8 +453,8 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     private partial void LogEnqueued(string conversationId, string tenantId, int attempt);
 
     [LoggerMessage(EventId = 9194, Level = LogLevel.Information,
-        Message = "[VOICE-RESCUE] Conversation {ConversationId} (tenant {TenantId}): rescue cancelled after {Attempts} calls, the customer is back in conversation {OtherConversationId}")]
-    private partial void LogCancelled(string conversationId, string tenantId, string otherConversationId, int attempts);
+        Message = "[VOICE-RESCUE] Conversation {ConversationId} (tenant {TenantId}): rescue cancelled after {Attempts} calls in favour of conversation {OtherConversationId} ({Reason})")]
+    private partial void LogCancelled(string conversationId, string tenantId, string otherConversationId, int attempts, string reason);
 
     [LoggerMessage(EventId = 9190, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] Conversation {ConversationId} (tenant {TenantId}): rescue call {Attempt} failed ({OutcomeClass})")]

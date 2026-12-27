@@ -168,20 +168,22 @@ internal sealed class RescueReplayRig : IDisposable
     /// <summary>
     /// The original as the bridge parks it when the agent's leg dies mid-call (<c>VoiceConversationBridge</c>, the save
     /// that moves it to WrapUp): owned by the agent, <c>pendingCallbackEval</c>, an abnormal agent leg, the customer's
-    /// number and origin queue, and <c>UpdatedAt</c> = the drop, which the wrap-up timeout reads.
+    /// number and origin queue, and <c>UpdatedAt</c> = the drop, which the wrap-up timeout reads. The drop is now, of a call
+    /// of a new contact that started 2 min earlier, unless the arguments say otherwise.
     /// </summary>
-    public async Task<EntityId> SeedDroppedOriginalAsync()
+    public async Task<EntityId> SeedDroppedOriginalAsync(
+        EntityId? contactId = null, DateTimeOffset? droppedAt = null, DateTimeOffset? createdAt = null, Action<Conversation>? mutate = null)
     {
-        var now = Time.GetUtcNow();
+        var now = droppedAt ?? Time.GetUtcNow();
         var original = new Conversation
         {
             ConversationId = EntityId.New(),
             TenantId = Tenant,
-            ContactId = EntityId.New(),
+            ContactId = contactId ?? EntityId.New(),
             Channel = ChannelType.Voice,
             State = ConversationState.WrapUp,
             Owner = ConversationOwner.ForAgent(EntityId.New()),
-            CreatedAt = now - TimeSpan.FromMinutes(2),
+            CreatedAt = createdAt ?? now - TimeSpan.FromMinutes(2),
             UpdatedAt = now,
         };
         original.SetMetadata("pendingCallbackEval", "true");
@@ -189,6 +191,7 @@ internal sealed class RescueReplayRig : IDisposable
         original.SetMetadata("callbackEvalSince", now.ToString("O", CultureInfo.InvariantCulture));
         original.SetMetadata("callbackNumber", CustomerNumber);
         original.SetMetadata("originQueueId", _queueId.Value);
+        mutate?.Invoke(original);
         await Store.SaveAsync(original, CancellationToken.None);
         return original.ConversationId;
     }

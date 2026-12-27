@@ -42,8 +42,10 @@ namespace Verbara.Platform.Api.Services;
 /// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync"/>); the grace; the take step (the first sweep after the
 /// grace that finds the drop worthy sets <c>callbackRescueTaken</c>; an unworthy drop is cleared and never taken); the
 /// tenant cap (1 + <c>voice_callback_max_retries</c>, never more than <see cref="CallbackRescueOutcomeApplier.MaxCallbackAttempts"/>);
-/// the due time (<c>callbackNextAttemptAt</c>, else the end of the grace); cancel-on-return (another open conversation of
-/// the contact besides the original and its rescue rows resolves the original with <c>callbackCancelled</c>, design D7);
+/// the due time (<c>callbackNextAttemptAt</c>, else the end of the grace); cancel-on-return (a
+/// conversation the contact started after the drop, or a newer drop of theirs, resolves the original with
+/// <c>callbackCancelled</c>; a newer wrap-up still in its grace defers the call; skipped with no usable number, whose
+/// contact many callers share; design D7 and rescue-callback-follow-ups design D1-D3);
 /// the <c>voice_unavailable</c> window (the due
 /// time + <see cref="VoiceRescueOptions.RescueWindow"/> passed with nothing sent); the connection pre-check (nothing is
 /// persisted while the primary AMI connection is down); the resolve step (a not-dialable rescue escalates with no attempt
@@ -264,16 +266,40 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         if (now < due)
             return;
 
-        // Cancel-on-return (design D7): before every call, the first one included, a customer who already has another
-        // open conversation (any channel) besides this original and its rescue rows is being served there, so the rescue
-        // places no call and resolves the original.
-        var back = await _conversations.FindOpenOutsideRescueChainAsync(tenantId, conv.ContactId, conversationId, evalSince, ct)
-            .ConfigureAwait(false);
-        if (back is not null)
+        // Cancel-on-return (design D7; rescue-callback-follow-ups design D1-D3): before every call, the first one included,
+        // a customer back in a conversation started after the drop, or whose newer drop has its own rescue, gets no call
+        // from this one. Without a usable number no call will be placed and the contact may be shared by every
+        // withheld-number caller, so another conversation of it says nothing about this customer.
+        var number = UsableCallbackNumberOf(conv);
+        if (number is not null)
         {
-            await _applier.CancelAsync(tenantId, conversationId, noAttemptInFlight, attempts, back.ConversationId, ct)
+            var droppedAt = TryReadInstant(conv, CallbackRescueKeys.DroppedAt, out var dropInstant) ? dropInstant : evalSince;
+            var other = await _conversations.FindOpenOutsideRescueChainAsync(tenantId, conv.ContactId, conversationId, droppedAt, ct)
                 .ConfigureAwait(false);
-            return;
+            if (other is { Kind: RescueReturnKind.Pending })
+            {
+                // Not decided yet: the next sweeps ask again. The due time restarts here, so the wait never counts toward
+                // the voice_unavailable window. A lost write means another processor changed the original first.
+                await _conversations.TryApplyRescueStepAsync(tenantId, conversationId, noAttemptInFlight, new RescueStepChange
+                {
+                    Set = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [CallbackRescueKeys.NextAttemptAt] = now.ToString("O", CultureInfo.InvariantCulture),
+                    },
+                }, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (other is not null)
+            {
+                await _applier.CancelAsync(
+                    tenantId, conversationId, noAttemptInFlight, attempts, other.ConversationId,
+                    other.Kind == RescueReturnKind.Superseded
+                        ? CallbackRescueOutcomeApplier.SupersededReason
+                        : CallbackRescueOutcomeApplier.ReturnedReason,
+                    ct).ConfigureAwait(false);
+                return;
+            }
         }
 
         // Local failures are bounded per due call (design D8): a call that has not reached the send within the window
@@ -293,9 +319,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         }
 
         // The resolve step (design D1, D2): every "cannot be dialed" answer is known before an attempt is persisted.
-        var number = Read(conv, "callbackNumber");
         var originQueueId = Read(conv, "originQueueId");
-        var resolution = string.IsNullOrWhiteSpace(number) || string.IsNullOrWhiteSpace(originQueueId)
+        var resolution = number is null || string.IsNullOrWhiteSpace(originQueueId)
             ? RescueDialResolution.Refused(RescueDialNotDialable.NoNumberOrQueue)
             : await _originator.ResolveRescueDialAsync(tenantId, conversationId, number, EntityId.From(originQueueId), ct)
                 .ConfigureAwait(false);
@@ -476,6 +501,18 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         policies[tenantId.Value] = policy;
         return policy;
     }
+
+    /// <summary>
+    /// The number a rescue of <paramref name="conv"/> may call, or <see langword="null"/> when none is stamped or it is the
+    /// address of a shared contact. Read by the cancel check and by the resolve step, so both decide on the same number
+    /// (rescue-callback-follow-ups, design D3).
+    /// </summary>
+    private static string? UsableCallbackNumberOf(Conversation conv) =>
+        Read(conv, "callbackNumber") is { } number
+        && !string.IsNullOrWhiteSpace(number)
+        && !SharedContactAddresses.IsShared(new ChannelAddress(ChannelType.Voice, number))
+            ? number
+            : null;
 
     private static string? Read(Conversation conv, string key) =>
         conv.Metadata.TryGetValue(key, out var value) ? value : null;

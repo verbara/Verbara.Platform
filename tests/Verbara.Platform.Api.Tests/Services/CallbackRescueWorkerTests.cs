@@ -812,8 +812,8 @@ public sealed class CallbackRescueWorkerTests
         var returned = await ctx.SeedReturnAsync(original, ChannelType.Voice);
         var expected = RescueStepExpectation.PendingWithNoAttemptInFlight(0);
 
-        var first = await ctx.Applier.CancelAsync(ctx.TenantId, original, expected, 0, returned, CancellationToken.None);
-        var second = await ctx.Applier.CancelAsync(ctx.TenantId, original, expected, 0, returned, CancellationToken.None);
+        var first = await ctx.Applier.CancelAsync(ctx.TenantId, original, expected, 0, returned, "returned", CancellationToken.None);
+        var second = await ctx.Applier.CancelAsync(ctx.TenantId, original, expected, 0, returned, "returned", CancellationToken.None);
 
         first.Should().BeTrue();
         second.Should().BeFalse("the second processor's transition finds the original already resolved");
@@ -829,7 +829,7 @@ public sealed class CallbackRescueWorkerTests
         (await ctx.Store.TryConditionalCloseWrapUpAsync(ctx.TenantId, original, ctx.Now, CancellationToken.None)).Should().BeTrue();
 
         var won = await ctx.Applier.CancelAsync(
-            ctx.TenantId, original, RescueStepExpectation.PendingWithNoAttemptInFlight(0), 0, returned, CancellationToken.None);
+            ctx.TenantId, original, RescueStepExpectation.PendingWithNoAttemptInFlight(0), 0, returned, "returned", CancellationToken.None);
 
         won.Should().BeFalse();
         (await ctx.GetAsync(original)).State.Should().Be(ConversationState.Closed);
@@ -857,8 +857,7 @@ public sealed class CallbackRescueWorkerTests
         ctx.Originator.Sends.Should().ContainSingle().Which.Plan.OriginalId.Should().Be(original);
     }
 
-    [RedFirstFact("task 2.1 skips the check without a usable number")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task EvaluateAsync_ShouldEscalateNoNumberOrQueue_WhenAnotherAnonymousCallerIsInACall()
     {
         // Every withheld-number caller resolves to the tenant's one anonymous contact, and the bridge stamps no number for it.
@@ -920,8 +919,7 @@ public sealed class CallbackRescueWorkerTests
         await ctx.AssertStuckAsync(original, "rescue_disabled");
     }
 
-    [RedFirstFact("tasks 1.4 and 2.1 defer without spending the window")]
-    [Trait("RedFirst", RedFirstFactAttribute.Change)]
+    [Fact]
     public async Task EvaluateAsync_ShouldPlaceTheCall_WhenADeferralLongerThanTheRescueWindowEndsWithNoReturn()
     {
         // A 15 min grace: the older drop falls due at 15:00 and its RescueWindow would end at 25:00. The customer's newer
@@ -954,6 +952,243 @@ public sealed class CallbackRescueWorkerTests
         ctx.Originator.Sends.Should().ContainSingle().Which.Plan.OriginalId.Should().Be(original);
     }
 
+    // ─── rescue-callback-follow-ups task 2.1: the return, the deferral, the newer drop and the shared contact ─────
+
+    [Fact]
+    public async Task EvaluateAsync_ShouldPlaceTheCall_WhenTheOnlyOtherIsTheWrapUpOfTheCallBeforeTheDrop()
+    {
+        // Spec "The wrap-up of the call before the drop is not a return".
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SeedOfSameContactAsync(original, ConversationState.WrapUp, ctx.Now - TimeSpan.FromMinutes(5));
+
+        await ctx.SweepAsync();
+
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty();
+        ctx.Originator.Sends.Should().ContainSingle().Which.Plan.OriginalId.Should().Be(original);
+    }
+
+    [Fact]
+    public async Task EvaluateAsync_ShouldPlaceTheCall_WhenTheCustomersChatWasOpenedBeforeTheDrop()
+    {
+        // Spec "A conversation opened before the drop does not cancel".
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SeedOfSameContactAsync(
+            original, ConversationState.Active, ctx.Now - TimeSpan.FromHours(1), channel: ChannelType.WhatsApp);
+
+        await ctx.SweepAsync();
+
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty();
+        ctx.Originator.Sends.Should().ContainSingle().Which.Plan.OriginalId.Should().Be(original);
+    }
+
+    [Fact]
+    public async Task EvaluateAsync_ShouldCancelAsReturned_WhenTheCustomerCameBackAfterTheDropOfAReArmedOriginal()
+    {
+        // callbackDroppedAt, not the re-stamped callbackEvalSince, says which conversations started after the drop.
+        using var ctx = new TestContext();
+        var droppedAt = ctx.Now - TimeSpan.FromMinutes(10);
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, createdAt: droppedAt - TimeSpan.FromMinutes(2), mutate: c =>
+        {
+            c.SetMetadata("callbackRescueTaken", "true");
+            c.SetMetadata("callbackDroppedAt", droppedAt.ToString("O", CultureInfo.InvariantCulture));
+        });
+        var returned = await ctx.SeedOfSameContactAsync(original, ConversationState.Active, droppedAt + TimeSpan.FromSeconds(30));
+
+        await ctx.SweepAsync();
+
+        ctx.Originator.Sends.Should().BeEmpty();
+        await ctx.AssertCancelledAsync(original, returned, attempts: 0);
+    }
+
+    [Fact]
+    public async Task EvaluateAsync_ShouldNotCancel_WhenTheRescueRowOfAnotherDropIsStillQueued()
+    {
+        // Spec "A queued rescue call of another drop is not a return".
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SeedOfSameContactAsync(original, ConversationState.Queued, ctx.Now - TimeSpan.FromSeconds(5), static c =>
+        {
+            c.SetMetadata(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
+            c.SetMetadata(CallbackRescueRow.RescuedFromKey, "another-original");
+        });
+
+        await ctx.SweepAsync();
+
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty("no agent took that call");
+        ctx.Originator.Sends.Should().ContainSingle().Which.Plan.OriginalId.Should().Be(original);
+    }
+
+    [Fact]
+    public async Task EvaluateAsync_ShouldDeferThenCancelAsSuperseded_WhenTheAgentOfANewerWrapUpIsConfirmedGone()
+    {
+        // Spec "A newer wrap-up whose agent vanished is not a return".
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        var newer = await ctx.SeedNewerWrapUpInItsGraceAsync(original);
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(15), () => ctx.AssertDeferredAsync(original));
+        await ctx.SetAgentOfflineAsync(newer);
+        await ctx.RunAsync(TimeSpan.FromSeconds(15));
+
+        await ctx.AssertCancelledAsync(original, newer, attempts: 0, reason: "superseded");
+        ctx.Originator.Sends.Should().ContainSingle("the newer drop has its own rescue").Which.Plan.OriginalId.Should().Be(newer);
+    }
+
+    [Fact]
+    public async Task EvaluateAsync_ShouldDeferThenCancelAsReturned_WhenANewerWrapUpEndsItsGraceWithItsAgentPresent()
+    {
+        // Spec "A newer wrap-up that ends normally is a return once decided".
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        var newer = await ctx.SeedNewerWrapUpInItsGraceAsync(original);
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(15), () => ctx.AssertDeferredAsync(original));
+        await ctx.RunAsync(TimeSpan.FromSeconds(15));
+
+        await ctx.AssertCancelledAsync(original, newer, attempts: 0);
+        ctx.Originator.Sends.Should().BeEmpty("the customer was served");
+    }
+
+    [Fact]
+    public async Task EvaluateAsync_ShouldCancelAsSupersededAtOnce_WhenTheRescueAlreadyTookTheNewerWrapUp()
+    {
+        // Spec "A newer wrap-up the rescue already took supersedes at once".
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        var newer = await ctx.SeedNewerWrapUpInItsGraceAsync(original, static c => c.SetMetadata("callbackRescueTaken", "true"));
+
+        await ctx.SweepAsync();
+
+        await ctx.AssertCancelledAsync(original, newer, attempts: 0, reason: "superseded");
+        ctx.Originator.Sends.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task EvaluateAsync_ShouldPlaceOneRescue_WhenTheCustomerDropsAgainBeforeTheSecondCall()
+    {
+        // Spec "Two drops of one customer place one rescue".
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        await ctx.DeliverAsync(original, RescueDialOutcomeClass.Busy, cause: 17);
+        await ctx.RunAsync(TimeSpan.FromSeconds(50));
+        var newer = await ctx.SeedDroppedAsync(evalSince: ctx.Now, contactOf: original, createdAt: ctx.Now - TimeSpan.FromSeconds(30));
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(10));
+        ctx.Originator.Sends.Should().ContainSingle("the older drop's second call is not placed");
+        await ctx.AssertCancelledAsync(original, newer, attempts: 1, reason: "superseded");
+
+        await ctx.RunAsync(TimeSpan.FromSeconds(15));
+        ctx.Originator.Sends.Should().HaveCount(2);
+        ctx.Originator.Sends[1].Plan.OriginalId.Should().Be(newer);
+        ctx.Originator.Sends[1].Attempt.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task EvaluateAsync_ShouldPlaceTheCall_WhenANewerDropWasResolvedBeforeTheRescueTookIt()
+    {
+        // Spec "A newer drop resolved before the rescue took it does not supersede".
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SeedDroppedAsync(
+            evalSince: ctx.Now - TimeSpan.FromSeconds(5), contactOf: original, createdAt: ctx.Now - TimeSpan.FromSeconds(20),
+            mutate: static c => c.State = ConversationState.Resolved);
+
+        await ctx.SweepAsync();
+
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty();
+        ctx.Originator.Sends.Should().ContainSingle().Which.Plan.OriginalId.Should().Be(original);
+    }
+
+    [Theory]
+    [InlineData("anonymous")]
+    [InlineData("<unknown>")]
+    [InlineData(" ")]
+    public async Task EvaluateAsync_ShouldEscalateNoNumberOrQueue_WhenTheStampedNumberNamesNoCaller(string number)
+    {
+        using var ctx = new TestContext();
+        var original = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace, mutate: c => c.SetMetadata("callbackNumber", number));
+        await ctx.SeedOfSameContactAsync(original, ConversationState.Active, ctx.Now - TimeSpan.FromSeconds(5));
+
+        await ctx.SweepAsync();
+
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty("the contact is shared by many callers");
+        ctx.Originator.Resolves.Should().Be(0);
+        await ctx.AssertStuckAsync(original, "no_number_or_queue");
+    }
+
+    // The staged cases (audit r5, F1): the older drop's first call failed busy and its retry is 5 min away; meanwhile the
+    // customer's newer drop was taken, dialed and answered.
+
+    [Fact]
+    public async Task RescueSweep_ShouldCancelTheOlderRescueAsSuperseded_WhenTheNewerOneWasAnsweredBeforeItsRetryWasDue()
+    {
+        // Spec "The newer rescue was answered before the older one's next call".
+        using var ctx = new TestContext(retryDelays: [TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5)]);
+        var (older, newer, newerRow) = await StageAnsweredNewerDropAsync(ctx);
+
+        await ctx.RunAsync(TimeSpan.FromMinutes(5));
+
+        (await ctx.GetAsync(newerRow)).State.Should().Be(ConversationState.Queued, "no agent took the newer rescue's call yet");
+        await AssertOlderCancelledWithNoCallAsync(ctx, older, newer, "superseded");
+    }
+
+    [Fact]
+    public async Task RescueSweep_ShouldCancelTheOlderRescueAsSuperseded_WhenTheAnsweredCustomerLeftTheQueue()
+    {
+        using var ctx = new TestContext(retryDelays: [TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5)]);
+        var (older, newer, newerRow) = await StageAnsweredNewerDropAsync(ctx);
+        await ctx.UpdateAsync(newerRow, static row => row.State = ConversationState.Abandoned);
+
+        await ctx.RunAsync(TimeSpan.FromMinutes(5));
+
+        await AssertOlderCancelledWithNoCallAsync(ctx, older, newer, "superseded");
+    }
+
+    [Fact]
+    public async Task RescueSweep_ShouldCancelTheOlderRescueAsReturned_WhenAnAgentTookTheNewerRescueCall()
+    {
+        using var ctx = new TestContext(retryDelays: [TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5)]);
+        var (older, _, newerRow) = await StageAnsweredNewerDropAsync(ctx);
+        await ctx.UpdateAsync(newerRow, static row =>
+        {
+            row.Owner = ConversationOwner.ForAgent(EntityId.New());
+            row.State = ConversationState.Active;
+        });
+
+        await ctx.RunAsync(TimeSpan.FromMinutes(5));
+
+        await AssertOlderCancelledWithNoCallAsync(ctx, older, newerRow, "returned");
+    }
+
+    private static async Task<(EntityId Older, EntityId Newer, EntityId NewerRow)> StageAnsweredNewerDropAsync(TestContext ctx)
+    {
+        var older = await ctx.SeedDroppedAsync(evalSince: ctx.Now - Grace);
+        await ctx.SweepAsync();
+        await ctx.DeliverAsync(older, RescueDialOutcomeClass.Busy, cause: 17);
+        await ctx.RunAsync(TimeSpan.FromSeconds(30));
+
+        var newer = await ctx.SeedDroppedAsync(evalSince: ctx.Now, contactOf: older, createdAt: ctx.Now - TimeSpan.FromSeconds(20));
+        await ctx.RunAsync(Grace);
+        ctx.Originator.Sends.Select(s => s.Plan.OriginalId).Should().Equal(older, newer);
+        await ctx.DeliverAsync(newer, RescueDialOutcomeClass.Answered);
+        (await ctx.GetAsync(newer)).State.Should().Be(ConversationState.Resolved);
+        ctx.AuditsOf("conversation.callback.cancelled").Should().BeEmpty("the older drop's retry is not due yet");
+        return (older, newer, ctx.Originator.Sends[1].RescueId);
+    }
+
+    private static async Task AssertOlderCancelledWithNoCallAsync(TestContext ctx, EntityId older, EntityId other, string reason)
+    {
+        ctx.Originator.Sends.Should().HaveCount(2, "one call for each drop so far, and none more for a customer already reached");
+        var cancelled = ctx.AuditsOf("conversation.callback.cancelled").Should().ContainSingle().Subject;
+        cancelled.Should().Contain("reason", reason).And.Contain("other_conversation", other.Value).And.Contain("attempts", "1");
+        var stored = await ctx.GetAsync(older);
+        stored.State.Should().Be(ConversationState.Resolved);
+        stored.Metadata.Should().Contain("callbackCancelled", "true").And.NotContainKey("pendingCallbackEval");
+    }
+
     private sealed class TestContext : IDisposable
     {
         private readonly IClusterLeader _leader;
@@ -961,8 +1196,10 @@ public sealed class CallbackRescueWorkerTests
         private readonly InMemoryAgentStore _agents = new();
         private readonly List<CallbackRescueWorker> _workers = [];
 
-        public TestContext(bool isLeader = true)
+        public TestContext(bool isLeader = true, IReadOnlyList<TimeSpan>? retryDelays = null)
         {
+            if (retryDelays is not null)
+                Rescue.RetryDelays = retryDelays;
             _leader = Substitute.For<IClusterLeader>();
             _leader.IsLeader.Returns(isLeader);
             _liveness = new InMemoryAgentLivenessStore(Time);
@@ -1010,20 +1247,24 @@ public sealed class CallbackRescueWorkerTests
             return worker;
         }
 
-        /// <summary>The original as the bridge parks it after a drop, persisted.</summary>
+        /// <summary>
+        /// The original as the bridge parks it after a drop, persisted: a new contact's, or that of
+        /// <paramref name="contactOf"/>, created 2 min ago unless <paramref name="createdAt"/> says otherwise.
+        /// </summary>
         public async Task<EntityId> SeedDroppedAsync(
-            DateTimeOffset evalSince, bool agentLegAbnormal = true, bool? agentAlive = null, Action<Conversation>? mutate = null)
+            DateTimeOffset evalSince, bool agentLegAbnormal = true, bool? agentAlive = null, Action<Conversation>? mutate = null,
+            EntityId? contactOf = null, DateTimeOffset? createdAt = null)
         {
             var agentId = EntityId.New();
             var conv = new Conversation
             {
                 ConversationId = EntityId.New(),
                 TenantId = TenantId,
-                ContactId = EntityId.New(),
+                ContactId = contactOf is { } same ? (await GetAsync(same)).ContactId : EntityId.New(),
                 Channel = ChannelType.Voice,
                 Owner = ConversationOwner.ForAgent(agentId),
                 State = ConversationState.WrapUp,
-                CreatedAt = Now - TimeSpan.FromMinutes(2),
+                CreatedAt = createdAt ?? Now - TimeSpan.FromMinutes(2),
                 UpdatedAt = evalSince,
             };
             conv.SetMetadata("pendingCallbackEval", "true");
@@ -1055,6 +1296,41 @@ public sealed class CallbackRescueWorkerTests
         public async Task<Conversation> GetAsync(EntityId id) =>
             (await Store.GetByIdAsync(TenantId, id, CancellationToken.None))!;
 
+        /// <summary>
+        /// The customer's next call, started after the drop of <paramref name="original"/> (whose own grace ends now) and
+        /// ended normally 5 s ago with its agent still present, so its own grace ends in 20 s.
+        /// </summary>
+        public Task<EntityId> SeedNewerWrapUpInItsGraceAsync(EntityId original, Action<Conversation>? mutate = null) =>
+            SeedDroppedAsync(
+                evalSince: Now - TimeSpan.FromSeconds(5), agentLegAbnormal: false, agentAlive: true, mutate, contactOf: original,
+                createdAt: Now - TimeSpan.FromSeconds(20));
+
+        /// <summary>The agent that owns <paramref name="conversation"/> goes offline.</summary>
+        public async Task SetAgentOfflineAsync(EntityId conversation)
+        {
+            var agent = await _agents.GetByIdAsync(TenantId, (await GetAsync(conversation)).Owner!.OwnerId!.Value, CancellationToken.None);
+            agent!.State = AgentState.Offline;
+            await _agents.SaveAsync(agent, CancellationToken.None);
+        }
+
+        public async Task UpdateAsync(EntityId id, Action<Conversation> change)
+        {
+            var conversation = await GetAsync(id);
+            change(conversation);
+            await Store.SaveAsync(conversation, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Asserts the sweep that just ran deferred the rescue: still pending, due again now, no call, nothing cancelled.
+        /// </summary>
+        public async Task AssertDeferredAsync(EntityId original)
+        {
+            Originator.Sends.Should().BeEmpty("the newer wrap-up is not decided yet");
+            AuditsOf("conversation.callback.cancelled").Should().BeEmpty("the newer wrap-up is not decided yet");
+            (await GetAsync(original)).Metadata.Should().Contain("pendingCallbackEval", "true")
+                .And.Contain("callbackNextAttemptAt", Now.ToString("O", CultureInfo.InvariantCulture));
+        }
+
         /// <summary>A new conversation of the original's contact (the customer back on <paramref name="channel"/>), persisted.</summary>
         public async Task<EntityId> SeedReturnAsync(
             EntityId original, ChannelType channel, ConversationState state = ConversationState.Queued)
@@ -1074,16 +1350,17 @@ public sealed class CallbackRescueWorkerTests
             return conv.ConversationId;
         }
 
-        /// <summary>Another voice conversation of the original's contact, created at <paramref name="createdAt"/>, persisted.</summary>
+        /// <summary>Another conversation of the original's contact (voice by default), created at <paramref name="createdAt"/>, persisted.</summary>
         public async Task<EntityId> SeedOfSameContactAsync(
-            EntityId original, ConversationState state, DateTimeOffset createdAt, Action<Conversation>? mutate = null)
+            EntityId original, ConversationState state, DateTimeOffset createdAt, Action<Conversation>? mutate = null,
+            ChannelType channel = ChannelType.Voice)
         {
             var conv = new Conversation
             {
                 ConversationId = EntityId.New(),
                 TenantId = TenantId,
                 ContactId = (await GetAsync(original)).ContactId,
-                Channel = ChannelType.Voice,
+                Channel = channel,
                 State = state,
                 CreatedAt = createdAt,
                 UpdatedAt = createdAt,
@@ -1096,17 +1373,18 @@ public sealed class CallbackRescueWorkerTests
         /// <summary>
         /// Asserts the rescue was cancelled once (design D7): the original resolved, <c>callbackCancelled</c>, the marker, the
         /// due time and the in-flight record cleared, one <c>conversation.callback.cancelled</c> naming
-        /// <paramref name="returned"/>, and no escalation or enqueue.
+        /// <paramref name="other"/> with <paramref name="reason"/>, and no escalation or enqueue.
         /// </summary>
-        public async Task AssertCancelledAsync(EntityId original, EntityId returned, int attempts)
+        public async Task AssertCancelledAsync(EntityId original, EntityId other, int attempts, string reason = "returned")
         {
             var stored = await GetAsync(original);
-            stored.State.Should().Be(ConversationState.Resolved, "the customer is being served elsewhere");
+            stored.State.Should().Be(ConversationState.Resolved, "another conversation of the customer took over");
             stored.Metadata.Should().Contain("callbackCancelled", "true");
             stored.Metadata.Should().NotContainKey("pendingCallbackEval").And.NotContainKey("callbackNextAttemptAt")
                 .And.NotContainKey("callbackDialState").And.NotContainKey("callbackStuck");
             var cancelled = AuditsOf("conversation.callback.cancelled").Should().ContainSingle().Subject;
-            cancelled.Should().Contain("other_conversation", returned.Value)
+            cancelled.Should().Contain("other_conversation", other.Value)
+                .And.Contain("reason", reason)
                 .And.Contain("attempts", attempts.ToString(CultureInfo.InvariantCulture));
             AuditsOf("conversation.callback.escalated").Should().BeEmpty();
             AuditsOf("conversation.callback.enqueued").Should().BeEmpty();
