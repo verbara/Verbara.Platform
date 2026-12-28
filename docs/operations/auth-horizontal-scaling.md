@@ -212,8 +212,8 @@ The proxy in front of the Api must let a sign-in wait that long. 250 sign-ins at
 container limit 2 CPUs) all completed, the last after about 16 s. The compose gateway reads `/api/` with
 `proxy_read_timeout 120s`. On Kubernetes, the Helm chart's api and web HTTPRoutes both give `/api/v1/auth` a request timeout of
 `ingress.authRequestTimeout` (`60s` by default; the console calls the API on the web host, whose nginx forwards `/api/`
-with `proxy_read_timeout 3600s`): with no timeout set, the Cilium Gateway leaves Envoy's default route
-timeout of 15 s in force, which would end the tail of such a burst with a 504. Another ingress needs the same
+with `proxy_read_timeout 3600s`). A sign-in that waits past that value gets a 504. With no timeout set, Cilium 1.19.3 does not
+cut a request (measured up to 130 s), but another Cilium version or another gateway may. Another ingress needs the same
 allowance on the sign-in routes.
 
 ## Postgres pool tuning

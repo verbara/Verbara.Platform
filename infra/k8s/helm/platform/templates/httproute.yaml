@@ -26,9 +26,9 @@ spec:
     - {{ .Values.ingress.hostnameApi | quote }}
   rules:
     {{- with .Values.ingress.authRequestTimeout }}
-    # Sign-in, password and MFA routes wait for a password-hashing slot during a burst; this rule lifts the request
-    # timeout above Envoy's 15 s route default, which applies when no timeout is set (see values.yaml). The longest
-    # matching path prefix wins, whatever the rule order.
+    # Sign-in, password and MFA routes wait for a password-hashing slot during a burst; this rule gives them an
+    # explicit request timeout with room for that wait, whatever the gateway's own default is (see values.yaml). The
+    # longest matching path prefix wins, whatever the rule order.
     - matches:
         - path:
             type: PathPrefix
@@ -64,8 +64,8 @@ spec:
   rules:
     {{- with .Values.ingress.authRequestTimeout }}
     # The console calls the API on its own origin (window.location.origin), so sign-ins reach this host and the Web
-    # image's nginx forwards /api/ to platform-api. The same 60 s rule therefore applies here, or Envoy's 15 s route
-    # default would still cut a console sign-in during a burst.
+    # image's nginx forwards /api/ to platform-api. The same rule therefore applies here, so that both hostnames
+    # give a sign-in the same limit.
     - matches:
         - path:
             type: PathPrefix
