@@ -236,6 +236,19 @@ public sealed class CallbackOriginatorTests
         action.ChannelId.Should().Be("rescue-" + _rescueId.Value, "design D1: ActionId = ChannelId = \"rescue-\" + rescueId");
     }
 
+    // The outcome deadline reads only the state Up as an answer (rescue-callback-follow-ups, design D6, premise P11). With
+    // EarlyMedia a 183 with SDP puts the leg in Up, and runs the queue, before anybody answered.
+    [Fact]
+    public async Task SendRescueDialAsync_ShouldNeverSetEarlyMedia_WhenSending()
+    {
+        var sut = CreateService();
+
+        await DialAsync(sut);
+
+        _executor.LastAction.Should().NotBeNull();
+        _executor.LastAction!.EarlyMedia.Should().BeNull("a leg with early media reads Up before the customer answers");
+    }
+
     [Fact]
     public async Task SendRescueDialAsync_ShouldSetQueueNameAndRescueVars_WhenSending()
     {
@@ -629,6 +642,23 @@ public sealed class CallbackOriginatorTests
         await sut.ResolveRescueDialAsync(TenantId, _rescuedFrom, "+15551234567", _queueId, CancellationToken.None);
 
         AssertOnlyTheLastFourDigitsLogged(logs, eventId: 9152);
+    }
+
+    // Spec outbound-trunk-dialing, scenario "A rescue over a non-dialable trunk is not attempted".
+    [Fact]
+    public async Task ResolveRescueDialAsync_ShouldWarnNamingTheTrunk_WhenTheTrunkHasNoDialableHost()
+    {
+        using var logs = new LogRecordCapture();
+        var sut = CreateService(defaultTrunk: "auth-only", logs: logs);
+
+        var resolution = await sut.ResolveRescueDialAsync(TenantId, _rescuedFrom, "+15551234567", _queueId, CancellationToken.None);
+
+        resolution.NotDialable.Should().Be(RescueDialNotDialable.NoTrunk);
+        var record = logs.Records.Should().ContainSingle().Subject;
+        record.Level.Should().Be(LogLevel.Warning);
+        record.EventId.Id.Should().Be(9156);
+        record.Message.Should().Contain("trunk 4 ").And.Contain(_rescuedFrom.Value);
+        await AssertNothingWrittenOrSentAsync();
     }
 
     [Theory]
