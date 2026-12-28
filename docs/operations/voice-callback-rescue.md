@@ -95,7 +95,9 @@ Asterisk about the dialed leg by its channel id, whichever replica placed the ca
   late. Nothing is decided, and each sweep asks again. If it is still so one minute past the deadline, the original is
   escalated `no_outcome`, and the rescue conversation is kept and named in `rescue_conversation`. Read that
   conversation before a re-arm: while its call is still alive, a re-arm can call the customer twice.
-- **Asterisk knows no such channel**: `no_outcome`, even when this replica still holds a session of the call.
+- **Asterisk knows no such channel**: `no_outcome`, even when this replica still holds a session of the call. If the
+  outcome reached this replica while it was asking, that outcome is applied instead. One that arrives later is not: a
+  busy call then goes to the supervisor with `no_outcome` and no further call.
 - **Asterisk cannot say** (no connection, no answer in 2 s, any other error; log 9202): this replica's own session of
   the call decides: queued or connected is answered, earlier than that is not answered yet (as above), and none is
   `no_outcome`.
@@ -224,7 +226,7 @@ naming the key.
 | `VoiceRescue:OutcomeMargin` | `00:00:30` | 1 s to 5 min | Added to the 2 s action timeout and the 30 s ring to give an attempt's deadline. |
 | `VoiceRescue:RescueWindow` | `00:10:00` | 1 min to 2 h | How long past its due time a call that cannot be sent waits before `voice_unavailable`. |
 | `VoiceRescue:HangupCauseWait` | `00:00:02` | 1 s to 10 s | How long a failed dial waits for the dialed leg's hangup cause. |
-| `VoiceRescue:RowSettle` | `00:00:05` | 1 s to 30 s | The delay before a failed call's rescue conversation is removed a second time. |
+| `VoiceRescue:RowSettle` | `00:00:05` | 1 s to 30 s | The delay before a failed call's rescue conversation is removed a second time. If the database takes longer than this to save the end of the call, the conversation can stay in the history as `Abandoned`. |
 | `VoiceRescue:OutcomeApplyRetryDelays:0` to `:2` | `00:00:01`, `00:00:03`, `00:00:10` | 0.5 s to 30 s each, one to three | The wait before each new try to save an outcome whose write failed. Their number is the number of tries. |
 
 **Write every duration as `hh:mm:ss`.** A bare number is read as days: `VoiceRescue__OutcomeMargin=2` means 2 days and
@@ -253,7 +255,8 @@ try. Half a second is written `00:00:00.5`.
 ## Logs
 
 The lines about the dial itself (events 9152 to 9155, 9158 and 9159) carry
-`NumberLast4`, the last four digits of the number, and never the full number; it is empty for a shorter number.
+`NumberLast4`, the last four digits of the number, and never the full number; it is empty for a number of four digits
+or fewer.
 Except for 9152, which comes before a call exists, they also carry the rescue conversation's id, which identifies the
 call.
 
@@ -264,7 +267,7 @@ call.
 | 9198 | warning | the rescue conversation was already linked to another call; that link is kept |
 | 9199 | warning | another conversation tracks the answered call; the rescue conversation is removed |
 | 9201 | warning | a re-armed original carries no readable drop instant, so the re-arm counts as the drop |
-| 9202 | warning | Asterisk could not say whether the call is up; this replica's own session decides |
+| 9202 | warning | Asterisk could not say whether the call was answered; this replica's own session decides |
 
 ## Upgrading from an earlier image
 
