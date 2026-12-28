@@ -804,6 +804,25 @@ public sealed class RescueOutcomeSurvivalTests
     }
 
     [Fact]
+    public async Task Outcome_ShouldChangeNothingAndLeaveTheKeptRowQueued_WhenABusyIsHeardAfterThePastBoundEscalation()
+    {
+        // Accepted (design, Risks; audit round 8, F2): the escalation settled the attempt, so this busy is nobody's outcome.
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Ringing");
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+        (await call.AssertEscalatedOnceAsync()).Should().Contain("rescue_conversation", call.Entry.RescueId.Value);
+
+        call.LegEnded();
+        await call.ReplayBusyAsync();
+        await call.PassRowSettleAsync();
+
+        await call.AssertRowKeptUnlinkedAsync();
+        call.Rig.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "no_outcome");
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Fact]
     public async Task Deadline_ShouldStayUndecidedThenKeepTheRow_WhenTheQueryFailsAndThisPodsSessionNeverReachedTheQueue()
     {
         using var call = await DialedRescue.CreateAsync();

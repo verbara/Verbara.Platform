@@ -49,6 +49,32 @@ public sealed class RescueBridgeCompetingWriterTests
     }
 
     [Fact]
+    public async Task HandleEventAsync_ShouldLeaveTheRowAbandoned_WhenTheCallEndSaveEndsAfterTheSettleRepeat()
+    {
+        // The accepted limit of the one settle repeat (rescue-callback-follow-ups design, Risks; audit round 8, F2): nothing
+        // removes a row that a slower save re-creates. It is never one an agent could be offered, and the rescue goes on.
+        using var call = await FailedCallAsync();
+        await call.Bridge.LinkOutboundCallAsync(call.Session, LegChannel);
+        var states = new List<ConversationState?>();
+        call.Probe.BeforeSave(call.Entry.RescueId, Once(async () =>
+        {
+            await call.ApplyBusyAsync();
+            await call.PassRowSettleAsync();
+            states.Add((await call.RowAsync())?.State);
+        }));
+
+        await call.Bridge.HandleEventAsync(call.Ended());
+        states.Add((await call.RowAsync())?.State);
+        for (var i = 0; i < 3; i++)
+            await call.PassRowSettleAsync();
+
+        states.Should().Equal([null, ConversationState.Abandoned], "both removals ran before the save, which re-created the row");
+        (await call.RowAsync())!.State.Should().Be(ConversationState.Abandoned, "no third removal is made");
+        call.Audits("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "busy");
+        (await call.OriginalAsync())!.Metadata.Should().ContainKey(CallbackRescueKeys.NextAttemptAt, "the second call is scheduled all the same");
+    }
+
+    [Fact]
     public async Task LinkOutboundCallAsync_ShouldLeaveNoRescueRowAndNeverAQueuedUnlinkedOne_WhenTheLinkLoadedTheRowBeforeTheRemoval()
     {
         // Spec audit round 3, F2: the link save re-creates the row Queued AND linked until the call's CallEnded, serialized
@@ -148,6 +174,10 @@ public sealed class RescueBridgeCompetingWriterTests
         public RescueDialEntry Entry { get; } = entry;
 
         public Task<Conversation?> RowAsync() => rig.Store.GetByIdAsync(rig.Tenant, Entry.RescueId, CancellationToken.None);
+
+        public Task<Conversation?> OriginalAsync() => rig.Store.GetByIdAsync(rig.Tenant, Entry.OriginalId, CancellationToken.None);
+
+        public IReadOnlyList<IReadOnlyDictionary<string, string>> Audits(string action) => rig.AuditsOf(action);
 
         /// <summary>The observer's outcome of the failed leg: busy (Reason 0, the leg's cause 17).</summary>
         public Task<RescueOutcomeStep> ApplyBusyAsync() =>
