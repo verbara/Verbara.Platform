@@ -246,9 +246,20 @@ services:
       # 2026-10-03 list none (verbara-meta/PDR-0003). Set it to the digest of
       # the api image you pulled (see .env.reference-smb.example).
       IMAGE_DIGEST: ${IMAGE_DIGEST:-}
-      # Recording storage. Default = local filesystem; override to s3:// to
-      # offload to MinIO / AWS S3 / GCS / Azure Blob.
+      # Call recordings: a directory inside this container (the verbara_recordings
+      # volume). Local files only; the Api cannot read them from S3.
       Recordings__BasePath: ${RECORDINGS_PATH:-/recordings}
+      # Media files (uploads through /api/v1/media): kept in this S3 bucket when
+      # S3_BUCKET is set, else in the verbara_media volume. The defaults point at
+      # the bundled object store (service minio, --profile s3); for another S3
+      # service set S3_ENDPOINT, S3_ACCESS_KEY and S3_SECRET_KEY.
+      # scripts/check-compose-object-store.py keeps every stack this way.
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_REGION: ${S3_REGION:-}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-${MINIO_ROOT_USER:-minioadmin}}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-${MINIO_ROOT_PASSWORD:-}}
       # Microservices on the same bridge.
       Services__Renderer__BaseUrl: http://renderer:5010
       Services__Mail__BaseUrl: http://mail:5020
@@ -610,23 +621,38 @@ services:
           memory: 512M
 
   # ──────────────────────────────────────────────────────────────────────
-  # MinIO — opt-in S3-compatible object store (--profile s3).
-  # Use if you want recordings off the local filesystem for retention /
-  # multi-server consistency. Bound on host so a backup tool can reach it.
+  # Object store — bundled, S3-compatible, opt-in (--profile s3): Silo,
+  # the maintained fork of MinIO, whose image is no longer published. The
+  # service keeps the name `minio` and reads an existing MinIO volume in
+  # place. It holds media files only; call recordings stay on their own
+  # volume. Pinned by tag and digest: nothing bumps it by itself.
+  # Upgrade, backup and rollback: docs/operations/bundled-object-store.md.
   # ──────────────────────────────────────────────────────────────────────
   minio:
-    image: minio/minio:latest
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z@sha256:4689ceceda2aa0fd266c3c25036442a5c3af47abff78598a29c6df567c0942b8
     container_name: verbara-minio
     logging: *default-logging
+    entrypoint: ["/bin/sh", "/usr/local/bin/start-object-store.sh"]
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      # No default: start-object-store.sh refuses an empty password and the public one.
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+      # Created at start when it does not exist.
+      S3_BUCKET: ${S3_BUCKET:-media}
     volumes:
       - verbara_minio_data:/data
+      - ./start-object-store.sh:/usr/local/bin/start-object-store.sh:ro
+    # Host loopback only; MINIO_BIND_ADDRESS opens it to other hosts.
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "${MINIO_BIND_ADDRESS:-127.0.0.1}:${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_BIND_ADDRESS:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 10s
+      timeout: 6s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
     profiles: [s3]
 

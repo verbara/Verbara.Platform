@@ -239,7 +239,7 @@ $ docker exec verbara-asterisk find /var/spool/asterisk/recording -type f -mtime
 
 > 💡 **Habilitar rotación automática** en Verbara: `/admin/tenant-settings → Retention → Call recordings = 90 days`. La plataforma corre el sweeper diariamente.
 
-> 💡 **Mover recordings a S3/MinIO** evita este problema — perfil `s3` en el compose.
+> ⚠️ **El perfil `s3` no evita este problema.** Guarda archivos de media (subidas por `/api/v1/media`), no grabaciones: esas quedan siempre en el disco local. Si necesitás conservarlas más tiempo, copialas a otro almacenamiento con tu herramienta de backup antes de borrarlas.
 
 #### 5.2 Logs de Docker grandes
 
@@ -422,6 +422,19 @@ El script ya existe en `scripts/backup-pg.sh` con rotación a 30 días.
 
    Además, la pregunta CSAT de voz ahora suena con voces Piper: después de `dc build asterisk` (§9.4) recreá Asterisk con `dc up -d --renew-anon-volumes asterisk`; un `up -d` simple sigue reproduciendo las grabaciones viejas.
 
+9. **Si usás el perfil `s3` (almacén de objetos) y pasás a la versión siguiente a v2.45.0.** La imagen de MinIO ya no se publica; el servicio `minio` pasa a correr Silo, su fork mantenido, y lee el mismo volumen `verbara_minio_data`. Antes de actualizar:
+   - **Mirá la versión de MinIO y el formato del volumen**, con el almacén viejo andando: `docker exec verbara-minio minio --version` y `docker run --rm -v docker_verbara_minio_data:/src:ro alpine cat /src/.minio.sys/format.json`. Si el formato es `fs`, no actualices ese volumen: Silo no arranca con él. Si la versión es anterior a 2025-01-20, después no vas a poder volver atrás sólo el almacén: queda el respaldo del volumen, que pierde lo subido después.
+   - **Guardá la imagen vieja**, que no se puede volver a bajar: `docker save minio/minio:latest -o minio-image.tar`.
+   - **Pará los `mc mirror`** y cualquier otro proceso que escriba en el almacén, y **revisá las reglas de expiración** de tus buckets (`mc ilm rule ls`): Silo lista objetos que MinIO ocultaba, y una regla vencida puede borrarlos.
+   - **Pará el almacén y respaldá el volumen** (`dc --profile s3 stop minio`, después el `tar` de `docker_verbara_minio_data`, igual que en §8).
+   - **Poné `MINIO_ROOT_PASSWORD` en el `.env`.** Si ya tenías una propia, dejá la misma. Si usabas la default `minioadmin`, generá una (`openssl rand -hex 32`): el almacén ya no arranca con la default, y los objetos y las claves de acceso existentes siguen funcionando.
+   - **Decidí `S3_BUCKET`.** Antes el compose no se lo pasaba al Api y no tenía efecto. Ahora, si está en tu `.env`, el Api guarda y busca los archivos de media en ese bucket: los que ya estaban en `verbara_media` responden 404 hasta que los copies. Si no lo querés, comentalo.
+   - **Los puertos 9000 y 9001 quedan sólo en `127.0.0.1`.** Para llegar desde otra máquina, `MINIO_BIND_ADDRESS`.
+   - **Agregá `--profile s3` al `pull` y al `up` de §9.4.** Sin el perfil el almacén no arranca y, con `S3_BUCKET` puesto, toda subida y descarga de media falla.
+   - **Para volver atrás sólo el almacén, no uses el compose anterior:** no le pasa `S3_BUCKET` al Api y lo subido después de actualizar responde 404. Seguí "Roll back the store" del documento de abajo; necesita la imagen vieja que guardaste, y que sea MinIO 2025-01-20 o posterior. Con una anterior, lo que se escribió con Silo responde 500 hasta que vuelvas a Silo.
+
+   Los pasos completos, la copia de los archivos y el rollback: `docs/operations/bundled-object-store.md`. Si no usás el perfil `s3`, no hay nada que hacer, salvo comentar `S3_BUCKET` si lo habías puesto en el `.env`.
+
 ### 9.2 Cambios del `.env` (comparalo con el `.env.reference-smb.example` del tag nuevo)
 
 ```bash
@@ -466,6 +479,7 @@ $ dc build asterisk
 
 # Pull + up; recrear el gateway para que tome su configuración nueva.
 # --ignore-buildable: la imagen de Asterisk no se publica (sin el flag el pull falla)
+# Si usás el almacén de objetos (§9.1, paso 9): dc --profile s3 pull … y dc --profile s3 up …
 $ dc pull --ignore-buildable
 $ dc up -d --wait
 $ dc up -d --force-recreate nginx-gateway
@@ -483,6 +497,8 @@ $ dc pull --ignore-buildable                       # Asterisk no se publica: se 
 $ dc build asterisk                                # con el Dockerfile del tag previo
 $ dc up -d --wait
 ```
+
+> **Si usás el perfil `s3`, estos comandos no vuelven atrás el almacén de objetos.** No llevan `--profile s3`, y el compose del tag previo no le pasa `S3_BUCKET` al Api: lo subido después de actualizar responde 404. Si sólo falla el almacén, no hagas este checkout: seguí el §9.1, paso 9 (último punto), que vuelve atrás sólo el servicio `minio` y necesita la imagen vieja que guardaste.
 
 Si la versión nueva ya arrancó y migró la base (siempre, si cruzaste v2.28.0), restaurar del backup:
 ```bash

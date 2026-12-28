@@ -54,10 +54,10 @@ For each deployed environment, monitor:
 
 **Symptom:** `asterisk_sdk_resilience_circuit_opened_total{policy="storage.s3"}` increments during peak hours.
 
-**What it means:** S3/MinIO is returning throttling or timeouts. The AWS SDK's built-in retry is disabled (`RetryMode.None`) by design in Platform — ResiliencePolicy owns retry — so this is a real capacity signal, not double-retry noise.
+**What it means:** The S3 service (AWS S3, or the bundled object store) is returning throttling or timeouts. The AWS SDK's built-in retry is disabled (`MaxErrorRetry = 0`) by design in Platform — ResiliencePolicy owns retry — so this is a real capacity signal, not double-retry noise.
 
 **Checklist:**
-1. Check MinIO cluster CPU / IOPS / network. If self-hosted, scale out the MinIO cluster.
+1. Bundled object store (`docker compose ... --profile s3`, service `minio`): check that it is healthy, its CPU and disk, and that the Api has its password ([bundled-object-store.md](bundled-object-store.md)). It is a single node: under sustained load, move to an external S3 service.
 2. AWS S3: check CloudWatch for `5xxError` + `TotalRequestLatency` on your bucket.
 3. If PUT traffic is the culprit (check media upload metrics), consider enabling S3 Transfer Acceleration or staging uploads through a CDN.
 4. The policy budget is `circuit 5/60s + retry 3/500ms + timeout 30s` — timeout 30s is generous; verify no single Upload is stuck >30s (huge files may need tuned timeout).
