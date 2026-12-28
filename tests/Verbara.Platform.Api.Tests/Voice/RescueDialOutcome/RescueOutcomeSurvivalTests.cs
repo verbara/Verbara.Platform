@@ -748,6 +748,47 @@ public sealed class RescueOutcomeSurvivalTests
         await call.AssertBusyAppliedOnceAndCalledAgainAsync();
     }
 
+    // Task 0.12: the stale bound limits when an application may start, not when it ends. A delivery that started before it can
+    // wait for the store across it, on a read (no connection yet) or on the write itself, and then race the sweep past it.
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Outcome_ShouldBeDecidedOnce_WhenItsWriteStartsBeforeTheStaleBoundAndEndsAfterIt(bool deliveryWins, bool waitsOnARead)
+    {
+        using var call = await DialedRescue.CreateAsync();
+
+        await SweepPastTheBoundWhileADeliveryWaitsAsync(call, "probe-busy.v1.json", deliveryWins, waitsOnARead);
+
+        if (deliveryWins)
+        {
+            await call.Rig.RunAsync(TimeSpan.FromSeconds(70));
+            await call.AssertBusyAppliedOnceAndCalledAgainAsync();
+            return;
+        }
+
+        await call.AssertEscalatedOnceAsync();
+        call.Rig.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "no_outcome");
+        (await call.RowAsync()).Should().BeNull("the observed failure proves nobody is on the call");
+        await call.Rig.RunAsync(TimeSpan.FromSeconds(70));    // past the instant a second call would be due
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Fact]
+    public async Task Outcome_ShouldResolveOnceThoughTheLegEnded_WhenAnAnswersWriteStartsBeforeTheStaleBoundAndWinsAfterIt()
+    {
+        // The accepted cost (design, Risks): nobody asks whether the customer is still on the line.
+        using var call = await DialedRescue.CreateAsync();
+
+        await SweepPastTheBoundWhileADeliveryWaitsAsync(call, "probe-answer.v1.json", deliveryWins: true, waitsOnARead: true);
+
+        await call.AssertAnsweredOnceAsync("the answer this replica heard was written before the sweep decided");
+        call.Rig.AuditsOf("conversation.callback.failed").Should().BeEmpty();
+        call.Rig.Observer.IsTracking(call.Entry.ActionId).Should().BeFalse();
+    }
+
     [Fact]
     public async Task Deadline_ShouldResolveAnswered_WhenTheAnswerIsDecidedDuringTheQueryAndItsWriteFailed()
     {
@@ -1078,6 +1119,62 @@ public sealed class RescueOutcomeSurvivalTests
     }
 
     internal static NpgsqlException Blip() => new("the store is unreachable", new TimeoutException("a transient store blip"));
+
+    /// <summary>
+    /// The outcome of <paramref name="capture"/> is delivered 2 s before the stale bound and waits for the store, on its read of
+    /// the original or on its write. The leg ends, the bound passes, and one sweep runs. When the delivery is to win, the sweep
+    /// lets it finish just before its own write; otherwise it is let go once the sweep has ended.
+    /// </summary>
+    private static async Task SweepPastTheBoundWhileADeliveryWaitsAsync(
+        DialedRescue call, string capture, bool deliveryWins, bool waitsOnARead)
+    {
+        call.LegIs("Ringing");
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var storeBack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sweeping = new AsyncLocal<bool>();
+        var writes = 0;
+        void WaitForTheStore()
+        {
+            waiting.TrySetResult();
+            storeBack.Task.GetAwaiter().GetResult();
+        }
+
+        call.Store.OnRead(call.Entry.OriginalId, (_, _) =>
+        {
+            if (waitsOnARead && !sweeping.Value)
+                WaitForTheStore();
+        });
+        call.Store.BeforeRescueStep = () =>
+        {
+            Interlocked.Increment(ref writes);
+            if (!sweeping.Value)
+            {
+                if (!waitsOnARead)
+                    WaitForTheStore();
+            }
+            else if (deliveryWins)
+            {
+                storeBack.TrySetResult();
+                call.Rig.Observer.WhenIdleAsync().GetAwaiter().GetResult();
+            }
+        };
+        await call.Rig.Connection.ReplayAsync(RescueCapture.Load(capture).For(call.Rig.Dials[0]));
+        await waiting.Task;
+
+        call.LegEnded();
+        call.Rig.Time.Advance(RescueReplayRig.SweepInterval);
+        RescueDialOutcomeObserver.IsPastStaleBound(call.Entry, call.Rig.Time.GetUtcNow()).Should().BeTrue();
+        await Task.Run(async () =>                            // off the test's synchronization context
+        {
+            sweeping.Value = true;
+            await call.Rig.Worker.SweepOnceAsync(CancellationToken.None);
+        });
+        storeBack.TrySetResult();
+        await call.Rig.SettleAsync();
+
+        writes.Should().Be(2, "the delivery and the sweep both reached their write");
+    }
 
     private static RescueDialEntry AnotherDial(DialedRescue call)
     {

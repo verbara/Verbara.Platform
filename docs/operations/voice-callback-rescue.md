@@ -72,16 +72,36 @@ nothing about this customer. A drop with no usable number is never cancelled: it
 
 The outcome of a call is kept in the memory of the replica that heard it until it is written on the original. When
 that write fails, the replica tries again after each delay of `VoiceRescue:OutcomeApplyRetryDelays` (1 s, 3 s and
-10 s), and once those are used up, on every sweep from the attempt's deadline until one minute past it. An answered
-call is first linked to its rescue conversation, and a link that fails is tried again the same way: the original is
-not resolved before the call is linked. The rescue conversation of a failed call is removed only after the write, or
-once a person closed the original.
+10 s), and every sweep from the attempt's deadline until one minute past it applies the outcome too, even if tries are
+left. An answered call is first linked to its rescue conversation, and a link that fails is tried again the same way:
+the original is not resolved before the call is linked. The rescue conversation of a failed call is removed only after
+the write, or once a person closed the original.
 
-After that minute the outcome is no longer applied and the deadline rule below decides. The same happens when the
-replica stops, or when the rescue sweep moves to another replica, before the outcome is written: the new one never
-heard it. A busy call then ends in `no_outcome`, with the supervisor and no further call. A replica that still holds a
-failed outcome does not ask Asterisk: nobody is on that call, so it escalates the original and removes the rescue
-conversation.
+How long the tries last depends on how the database fails. The times below were measured with the defaults:
+
+- **It refuses connections at once** (the server is down): the tries end about 14 s after the outcome. If the database
+  comes back after that but before the deadline, nothing is written until the first sweep after the deadline.
+- **The network to it is cut**: the first try can wait about a minute and each later one 15 s for a connection, so the
+  tries go on for about two minutes and overlap the sweeps. Whichever writes first decides; the other changes nothing.
+
+The wait before the next call counts from just before the write that succeeded was sent, not from when the database
+confirmed it. After a write that waited a minute, the next call can be due at once.
+
+After that minute no new attempt to write the outcome starts and the deadline rule below decides. A write that had
+already started can still finish later, for example when the network to the database comes back. It is the outcome
+really heard, and it changes the original only if nothing else decided it first. An answered call written after the
+customer hung up still resolves the original: if the call was linked only then, its rescue conversation leaves the
+queue as `Abandoned` at the queue timeout, and the supervisor gets no item. This can also happen before that minute
+ends.
+
+The deadline rule also decides when the replica stops, or when the rescue sweep moves to another replica, before the
+outcome is written: the new one never heard it. A busy call then ends in `no_outcome`, with the supervisor and no
+further call. The replica that sweeps is chosen through a lease in the same PostgreSQL, so a database outage can itself
+move the sweep; how often it does was not measured. A replica that still holds a failed outcome after that minute does
+not ask Asterisk: nobody is on that call, so it escalates the original and removes the rescue conversation.
+
+Each failed try logs 9183 with the number of tries left. With 0 left the outcome is not lost yet: this replica still
+holds it, and its sweeps apply it from the deadline until one minute past it.
 
 ### When no outcome is applied by the deadline
 
@@ -267,7 +287,7 @@ call.
 
 | Event | Level | Meaning |
 |-------|-------|---------|
-| 9183 | error | an outcome could not be saved, or its call could not be linked; it says how many tries are left before the deadline |
+| 9183 | error | one try to save an outcome failed, or its call could not be linked; it says how many tries are left. With 0 left the outcome is still held by this replica, and its sweeps apply it from the deadline until one minute past it (see [When the outcome cannot be saved](#when-the-outcome-cannot-be-saved)) |
 | 9193 | warning | an answered call could not be linked to its rescue conversation |
 | 9198 | warning | the rescue conversation was already linked to another call; that link is kept |
 | 9199 | warning | another conversation tracks the answered call; the rescue conversation is removed |

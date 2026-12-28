@@ -118,7 +118,9 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     /// Applies an outcome the observer classed. A failure it observed removes the rescue row whether its transition won or
     /// lost (an action has one <c>OriginateResponse</c>, so no answered outcome exists for that attempt; design D11), and
     /// only once that transition returned (rescue-callback-follow-ups, design D4): on a throw the attempt is undecided and
-    /// the row stays.
+    /// the row stays. It does not check the stale bound, which its callers read before they start it. A late application is
+    /// safe because the transition expects <see cref="InFlight"/> of this attempt: it changes nothing once a person ended the
+    /// original, the sweep escalated it or another call was dialed.
     /// </summary>
     public async Task<RescueOutcomeStep> ApplyOutcomeAsync(RescueDialOutcome outcome, CancellationToken ct)
     {

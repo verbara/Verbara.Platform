@@ -25,7 +25,8 @@ namespace Verbara.Platform.Api.Services;
 /// A decided entry is kept, with its outcome, until the sink reports that the transition on the original returned
 /// (rescue-callback-follow-ups, design D4). Until then it is delivered again after each of
 /// <see cref="VoiceRescueOptions.OutcomeApplyRetryDelays"/>, and after the last one the deadline sweep applies it
-/// (<see cref="TryGetDecided"/>). Past the deadline by more than <see cref="StaleAfterDeadline"/> it is never applied.
+/// (<see cref="TryGetDecided"/>). Past the deadline by more than <see cref="StaleAfterDeadline"/> no delivery of it starts; one
+/// already running may finish, and wins only while the attempt is still in flight.
 /// </para>
 /// <para>
 /// It subscribes to the primary connection's <c>OnEvent</c> on first use only (the defer-external-seams rule, as
@@ -40,7 +41,7 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
     private const string PrimaryNode = "primary";
     private const string UnknownUniqueId = "<unknown>";
 
-    /// <summary>How long past its deadline an entry is kept, and a decided one may still be applied (the stale bound).</summary>
+    /// <summary>How long past its deadline an entry is kept, and an application of a decided one may still start (the stale bound).</summary>
     internal static readonly TimeSpan StaleAfterDeadline = TimeSpan.FromMinutes(1);
 
     private readonly VerbaraServerPool _pool;
@@ -340,7 +341,8 @@ internal sealed partial class RescueDialOutcomeObserver : IRescueDialRegistry, I
 
     /// <summary>
     /// Hands the outcome to the sink off the AMI event loop; tracked for <see cref="WhenIdleAsync"/>. Does nothing once the
-    /// entry was dropped (its attempt is settled) or its stale bound passed.
+    /// entry was dropped (its attempt is settled) or its stale bound passed. A delivery checks the bound here only, on
+    /// purpose (rescue-callback-follow-ups, design D4): one that started before it may write after it.
     /// </summary>
     private void Deliver(PendingDial pending)
     {

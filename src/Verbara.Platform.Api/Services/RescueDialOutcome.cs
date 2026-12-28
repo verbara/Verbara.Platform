@@ -167,7 +167,7 @@ internal enum RescueOutcomeStep
 
 /// <summary>An observed outcome the registry still holds because no transition of it has returned (design D4).</summary>
 /// <param name="Outcome">The classified outcome.</param>
-/// <param name="Expired">Whether the stale bound passed: it then only names what was observed, and is never applied.</param>
+/// <param name="Expired">Whether the stale bound passed: it then only names what was observed, and no application of it starts.</param>
 internal sealed record RescueDecidedOutcome(RescueDialOutcome Outcome, bool Expired);
 
 /// <summary>Receives every classified rescue dial outcome (task 2.4 applies it to the original and the rescue row).</summary>

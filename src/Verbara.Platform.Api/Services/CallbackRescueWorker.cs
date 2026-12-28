@@ -480,7 +480,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
     /// <summary>
     /// An attempt in flight (design D2): before its deadline, make sure this pod routes its events (a restart or a lease
     /// move left no entry); at its deadline, apply the outcome this pod observed and could not write yet, else decide it from
-    /// the rescue row (rescue-callback-follow-ups, design D4). The entry is forgotten only once the attempt is settled.
+    /// the rescue row (rescue-callback-follow-ups, design D4). The stale bound of that outcome is read once, before
+    /// its application starts, and not again while it runs. The entry is forgotten only once the attempt is settled.
     /// </summary>
     private async Task SettleAttemptInFlightAsync(Conversation conv, CancellationToken ct)
     {
