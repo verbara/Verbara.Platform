@@ -339,6 +339,10 @@ rellamada sigue lo que hizo el teléfono del cliente:
   (`POST /api/v1/supervisor/conversations/{id}/retry-callback`) o la cierra.
 - **El cliente ya volvió** por otra conversación abierta, de cualquier canal, que empezó después de la caída: no se
   llama y la original se resuelve. Una conversación anterior a la caída no cuenta.
+- **Al cliente se le cayó otra llamada después**: el cliente recibe un solo rescate, el de la caída más nueva. Cuando el
+  rescate toma esa caída, la rellamada de la anterior se cancela con el motivo `superseded` en
+  `conversation.callback.cancelled` y su original se resuelve; hasta entonces espera. Si alguien cierra la más nueva antes,
+  se llama por la anterior.
 
 Mientras dura el rescate la conversación original queda en `WrapUp`: el timeout de wrap-up no la cierra, y tipificarla
 no termina el rescate; lo termina el rescate mismo o un cierre (el del agente o el del supervisor).

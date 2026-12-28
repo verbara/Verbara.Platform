@@ -23,7 +23,7 @@ The rescue follows what the customer's phone did, not what Asterisk accepted:
 | answered (a voicemail included) | the call enters the origin queue at the front; the original is resolved; audit `conversation.callback.enqueued` |
 | busy, no answer (30 s of ringing), congestion | audit `conversation.callback.failed`; the next call is scheduled, or the supervisor gets the original (`max_attempts`) |
 | anything else (rejected, invalid or unreachable number) | audit `conversation.callback.failed`; the supervisor gets the original at once (`undialable`) |
-| nothing heard by the attempt's deadline (about 1 min) | Platform asks Asterisk whether the call is up: up counts as answered, else `no_outcome`: the supervisor gets the original; the attempt is counted (see [below](#when-no-outcome-is-applied-by-the-deadline)) |
+| nothing heard by the attempt's deadline (about 1 min) | Platform asks Asterisk about the call: answered counts as answered; still ringing waits up to one more minute; otherwise `no_outcome`: the supervisor gets the original; the attempt is counted (see [below](#when-no-outcome-is-applied-by-the-deadline)) |
 
 - **At most 3 calls per drop**: 1 + the tenant's retries (`voice_callback_max_retries`, default 2). Only busy, no
   answer and congestion are retried. Each drop has its own count: when a rescue call is answered and its agent's leg
@@ -50,13 +50,15 @@ keeps the instant of the drop.
 | The customer's newer conversation | What the older rescue does |
 |-----------------------------------|----------------------------|
 | open and being worked or waited on (an ordinary wrap-up whose grace ended included) | cancelled, `reason` = `returned` |
-| an ordinary wrap-up still in its grace | waits: no call and no cancel; the next sweeps ask again. The wait does not count toward `voice_unavailable` |
-| another drop that the rescue took or escalated, whatever its state now, or an abnormal drop still in its grace | cancelled, `reason` = `superseded`: the customer gets one rescue, the newer one |
+| a wrap-up still in its grace, ordinary or after an abnormal drop | waits: no call and no cancel; the next sweeps ask again. The wait does not count toward `voice_unavailable` |
+| another drop that the rescue took or escalated, whatever its state now | cancelled, `reason` = `superseded`: the customer gets one rescue, the newer one |
 | a rescue conversation of another drop that no agent has taken yet | nothing: it decides nothing by itself |
 | `Resolved`, `Closed`, `Abandoned`, `Merged` or `Spam`, and not a drop the rescue took or escalated | nothing |
 
 The first row wins over the second, and the second over the third. A cancelled rescue places no call, resolves the
 original and is audited `conversation.callback.cancelled`, with the newer conversation in `other_conversation`.
+
+A newer drop that a person closes during its grace gets no rescue of its own; the older drop's rescue then places its call.
 
 **A re-arm can end in `superseded`.** When a supervisor re-arms an original whose customer had a newer drop that the
 rescue took, the original is cancelled with no call, also when that newer drop is already resolved or closed: it was
@@ -77,7 +79,9 @@ once a person closed the original.
 
 After that minute the outcome is no longer applied and the deadline rule below decides. The same happens when the
 replica stops, or when the rescue sweep moves to another replica, before the outcome is written: the new one never
-heard it. A busy call then ends in `no_outcome`, with the supervisor and no further call.
+heard it. A busy call then ends in `no_outcome`, with the supervisor and no further call. A replica that still holds a
+failed outcome does not ask Asterisk: nobody is on that call, so it escalates the original and removes the rescue
+conversation.
 
 ### When no outcome is applied by the deadline
 
@@ -85,11 +89,16 @@ An attempt's deadline is 62 s after it was recorded with the defaults (2 s actio
 `VoiceRescue:OutcomeMargin`). A rescue conversation an agent already took counts as answered. Otherwise Platform asks
 Asterisk about the dialed leg by its channel id, whichever replica placed the call:
 
-- **Asterisk reports the leg**: answered. The rescue conversation is linked to the call if it was not, and the
+- **Asterisk reports the leg `Up`**: answered. The rescue conversation is linked to the call if it was not, and the
   original is resolved.
+- **Asterisk reports the leg in any other state** (`Ringing`, `Down`): nobody answered yet, because the call left
+  late. Nothing is decided, and each sweep asks again. If it is still so one minute past the deadline, the original is
+  escalated `no_outcome`, and the rescue conversation is kept and named in `rescue_conversation`. Read that
+  conversation before a re-arm: while its call is still alive, a re-arm can call the customer twice.
 - **Asterisk knows no such channel**: `no_outcome`, even when this replica still holds a session of the call.
-- **Asterisk cannot say** (no connection, no answer in 2 s, any other error; log 9202): this replica's own live session
-  of the call decides, and without one it is `no_outcome`.
+- **Asterisk cannot say** (no connection, no answer in 2 s, any other error; log 9202): this replica's own session of
+  the call decides: queued or connected is answered, earlier than that is not answered yet (as above), and none is
+  `no_outcome`.
 
 A call that is up but cannot be linked is tried again on each sweep. If it is still not linked one minute past the
 deadline, the next sweep escalates the original with `no_outcome`, in one of two ways:
@@ -149,9 +158,10 @@ either:
 
 The stuck view shows neither the reason nor a number. The reason is in the original's last
 `conversation.callback.escalated` audit, which only an administrator can read (the audit page, or
-`GET /api/v1/admin/audit?targetId={id}`). A re-arm does not help an original escalated `no_number_or_queue` for lack
-of a number: no call is placed, and the item is back in the stuck view after the grace, with a new audit of the same
-reason. Contact the customer another way and close it.
+`GET /api/v1/admin/audit?targetId={id}`). If the store connection dropped at the moment of the write, that audit can be
+missing; the item is still valid. A re-arm does not help an original escalated `no_number_or_queue` for lack of a
+number: no call is placed, and the item is back in the stuck view after the grace, with a new audit of the same reason.
+Contact the customer another way and close it.
 
 A voice `WrapUp` original cannot be reassigned (`POST /api/v1/supervisor/conversations/{id}/reassign` answers 400): use
 the re-arm or the close.
@@ -237,7 +247,7 @@ try. Half a second is written `00:00:00.5`.
 | `conversation.callback.enqueued` | info | the customer answered and the call was queued |
 | `conversation.callback.failed` | warning | one call failed: `attempt`, `outcome_class`, `reason` and, when read, `cause` (the dialed leg's Q.850 cause) |
 | `conversation.callback.cancelled` | info | no call was needed: `reason` is `returned` (the customer was back) or `superseded` (a newer drop of the customer has its own rescue), and `other_conversation` is that conversation |
-| `conversation.callback.escalated` | warning | the supervisor got the original: `reason` is `max_attempts`, `undialable`, `no_trunk`, `no_number_or_queue`, `no_outcome`, `voice_unavailable`, `originate_failed` or `rescue_disabled`. With `no_outcome` it can carry `rescue_conversation` (the kept, unlinked rescue conversation) or `observed_outcome` (`answered`), never both |
+| `conversation.callback.escalated` | warning | the supervisor got the original: `reason` is `max_attempts`, `undialable`, `no_trunk`, `no_number_or_queue`, `no_outcome`, `voice_unavailable`, `originate_failed` or `rescue_disabled`. With `no_outcome` it can carry `rescue_conversation` (the kept rescue conversation) or `observed_outcome` (`answered`), never both |
 | `conversation.callback.retry_requested` | info | a supervisor re-armed the rescue |
 
 ## Logs

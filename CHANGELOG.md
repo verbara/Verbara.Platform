@@ -87,12 +87,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - *Another conversation cancelled the rescue by mistake.* Any open conversation of the contact counted as the
     customer being back: an older stuck rescue, the wrap-up of the previous call, or, for withheld numbers, another
     caller. Now only a conversation started at or after the drop counts; a newer drop of the same customer supersedes
-    the older rescue, so the customer gets one; and a drop with no usable number always reaches the supervisor.
+    the older rescue once the rescue takes it, so the customer gets one, and until then the older one waits; and a
+    drop with no usable number always reaches the supervisor.
   - *A database failure lost the outcome of a call.* An outcome whose write failed was dropped, so a busy customer was
     never retried and an answered call could be resolved without its conversation. It is now kept and written again
     after `VoiceRescue:OutcomeApplyRetryDelays` (new, default 1, 3 and 10 s) and at the attempt's deadline, and an
-    original is resolved only once its call is linked. At the deadline the Api asks Asterisk whether the call is up, so
-    a customer waiting in the queue on another replica's call is not escalated.
+    original is resolved only once its call is linked. At the deadline the Api asks Asterisk whether the call was
+    answered, so a customer waiting in the queue on another replica's call is not escalated; a call that still rings
+    waits up to one more minute, then goes to the supervisor.
   - *A dropped rescue call inherited the previous drop's count, and could be called back on the wrong number.* It got
     fewer calls than the tenant allows, none with 0 retries, and the number came from the caller id of the rescue's own
     leg, which can be the tenant's. Each drop now has its own count, and the callback goes to the number the rescue dialed.
