@@ -831,6 +831,53 @@ public sealed class RescueOutcomeSurvivalTests
     }
 
     [Fact]
+    public async Task Outcome_ShouldChangeNothingAndLeaveTheKeptRowQueued_WhenAnAnswerIsHeardAfterThePastBoundEscalation()
+    {
+        // Spec voice-callback-rescue "An answer heard after the escalation changes nothing on the original".
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Ringing");
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+        (await call.AssertEscalatedOnceAsync()).Should().Contain("rescue_conversation", call.Entry.RescueId.Value);
+        var escalated = await call.OriginalAsync();
+
+        call.LegIs("Up");
+        await call.ReplayAnswerAsync();
+        await call.PassRowSettleAsync();
+
+        call.Rig.AuditsOf("conversation.callback.enqueued").Should().BeEmpty("the escalation settled the attempt");
+        (await call.OriginalAsync()).Should().BeEquivalentTo(escalated, "the original stays with the supervisor");
+        await call.AssertRowKeptUnlinkedAsync();              // still queued for an agent; its link is the bridge's, absent here
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldKeepTheLinkedRowForTheQueueTimeout_WhenAsteriskReportsNoSuchChannelAndNoOutcomeWasObserved()
+    {
+        // Spec voice-callback-rescue "A rescue conversation that outlives its failed call ends as abandoned": linked when the
+        // deadline decided.
+        using var call = await DialedRescue.CreateAsync(withTimeoutWorker: true);
+        await call.LinkRowAsync();
+        call.LegEnded();
+
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+        await call.PassRowSettleAsync();
+
+        (await call.AssertEscalatedOnceAsync()).Should().NotContainKey("rescue_conversation", "only a row kept at the stale bound is named")
+            .And.NotContainKey("observed_outcome");
+        call.AssertAskedAsteriskAboutTheDialedLeg();
+        var kept = await call.RowAsync();
+        kept.Should().NotBeNull("the deadline removes only a row linked to no call");
+        kept!.State.Should().Be(ConversationState.Queued);
+        kept.VoiceLinkedId.Should().Be(call.Entry.ChannelId);
+        await call.AssertSettledForGoodAsync();
+
+        await call.Rig.RunAsync(s_queueTimeout);
+        (await call.RowAsync())!.State.Should().Be(ConversationState.Abandoned, "the queue timeout ends the row nobody took");
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Fact]
     public async Task Outcome_ShouldLeaveTheRowToTheQueueTimeoutAndCallAgain_WhenTheStoreRefusesBothRemovals()
     {
         using var call = await DialedRescue.CreateAsync(withTimeoutWorker: true);
