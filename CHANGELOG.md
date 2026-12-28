@@ -56,7 +56,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   then dropped the item without a trace. The rescue's log lines carry `NumberLast4`, the last four digits, in place of
   `Number`: a log query on that field needs the new name. `conversation.callback.cancelled` gains `reason` (`returned`
   or `superseded`), and `conversation.callback.escalated` gains the reason `rescue_disabled` and, with `no_outcome`, the
-  optional fields `rescue_conversation` and `observed_outcome`. (#N)
+  optional fields `rescue_conversation` and `observed_outcome`. (#844)
 - **`MailKit` `4.18.2` → `5.2.0`** in the Mail service, which now brings `MimeKit.Core` `5.2.0`; the separate `MimeKit`
   pin is gone. Two things differ for an operator. An inbound survey reply with a single header longer than 32 KiB is
   refused by the parser: the poller logs it, tries it again up to its limit and passes it, and the mailbox goes on. And
@@ -111,7 +111,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - *Switching the rescue off discarded rescues in progress.* They now go to the supervisor as `rescue_disabled`.
 
   Before re-arming a stuck voice item created before this upgrade, read "Upgrading from an earlier image" in
-  `docs/operations/voice-callback-rescue.md`: one left by `v2.45.0` or earlier can carry the tenant's own number. (#N)
+  `docs/operations/voice-callback-rescue.md`: one left by `v2.45.0` or earlier can carry the tenant's own number. (#844)
 
 - **Every tenant's agent load is rebuilt after a restart.** The Api rebuilds each agent's in-memory capacity load
   from the conversations it holds on first use after a start, but it did so once per process: only the first tenant
