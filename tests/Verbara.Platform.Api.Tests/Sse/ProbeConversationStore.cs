@@ -187,7 +187,15 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
         return linked;
     }
 
-    public Task<bool> TryRemoveRescueRowAsync(TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct) => inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
+    /// <summary>Runs before every removal of a rescue row; it may throw, as a removal the store refuses does.</summary>
+    public Action? BeforeRescueRemoval { get; set; }
+
+    public Task<bool> TryRemoveRescueRowAsync(TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct)
+    {
+        BeforeRescueRemoval?.Invoke();
+        return inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
+    }
+
     public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) => inner.DeleteClosedBeforeAsync(tenantId, cutoff, ct);
     public Task<bool> TryConditionalCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) => inner.TryConditionalCloseWrapUpAsync(tenantId, conversationId, now, ct);
     public async Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct)

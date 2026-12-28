@@ -24,6 +24,10 @@ namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
 /// </summary>
 public sealed class RescueOutcomeSurvivalTests
 {
+    /// <summary>The default queue wait limit, and one sweep more.</summary>
+    private static readonly TimeSpan s_queueTimeout =
+        TimeSpan.FromSeconds(new DistributionOptions().DefaultQueueTimeoutSeconds) + RescueReplayRig.SweepInterval;
+
     // ─── Outcome path (design D4) ─────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -807,7 +811,7 @@ public sealed class RescueOutcomeSurvivalTests
     public async Task Outcome_ShouldChangeNothingAndLeaveTheKeptRowQueued_WhenABusyIsHeardAfterThePastBoundEscalation()
     {
         // Accepted (design, Risks; audit round 8, F2): the escalation settled the attempt, so this busy is nobody's outcome.
-        using var call = await DialedRescue.CreateAsync();
+        using var call = await DialedRescue.CreateAsync(withTimeoutWorker: true);
         call.LegIs("Ringing");
         await call.RunToLastSweepBeforeTheStaleBoundAsync();
         await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
@@ -819,6 +823,51 @@ public sealed class RescueOutcomeSurvivalTests
 
         await call.AssertRowKeptUnlinkedAsync();
         call.Rig.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "no_outcome");
+        await call.AssertSettledForGoodAsync();
+
+        await call.Rig.RunAsync(s_queueTimeout);
+        (await call.RowAsync())!.State.Should().Be(ConversationState.Abandoned, "the queue timeout ends the row nobody took");
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Fact]
+    public async Task Outcome_ShouldLeaveTheRowToTheQueueTimeoutAndCallAgain_WhenTheStoreRefusesBothRemovals()
+    {
+        using var call = await DialedRescue.CreateAsync(withTimeoutWorker: true);
+        var refused = 0;
+        call.Store.BeforeRescueRemoval = () =>
+        {
+            refused++;
+            throw Blip();
+        };
+        await call.ReplayBusyAsync();
+        await call.PassRowSettleAsync();
+        refused.Should().Be(2, "one removal and one repeat");
+        call.Store.BeforeRescueRemoval = null;
+        await call.AssertRowKeptUnlinkedAsync();
+
+        await call.Rig.RunAsync(s_queueTimeout);
+
+        (await call.RowAsync())!.State.Should().Be(ConversationState.Abandoned);
+        call.Rig.AuditsOf("conversation.callback.failed").Where(a => a["outcome_class"] == "busy").Should().ContainSingle();
+        call.Rig.Dials.Should().HaveCountGreaterThan(1, "the second call went out when it was due");
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldKeepTheEscalationAndNotRepeatIt_WhenItsAuditCannotBeWritten()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        var refused = 0;
+        call.Rig.Audit.WhenForAnyArgs(a => a.RecordAsync(default!, default!, default!, default!, default!, default!)).Do(_ =>
+        {
+            refused++;
+            throw Blip();
+        });
+
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+        await call.AssertEscalatedOnceAsync();                // counts the attempts to write it, which all threw
+        refused.Should().Be(2, "the failed and the escalated audit");
+
         await call.AssertSettledForGoodAsync();
     }
 
@@ -1010,12 +1059,12 @@ internal sealed class DialedRescue : IDisposable
     private RescueDialEntry? _entry;
     private bool _linkedByTheBridge;
 
-    private DialedRescue(IConversationStore inner)
+    private DialedRescue(IConversationStore inner, bool withTimeoutWorker)
     {
         Store = new ProbeConversationStore(inner, detached: true);
         _loggers = new LoggerFactory([_logs]);
         Rig = new RescueReplayRig(
-            Store, callSessions: _sessions, applierLogger: _loggers.CreateLogger<CallbackRescueOutcomeApplier>());
+            Store, withTimeoutWorker: withTimeoutWorker, callSessions: _sessions, applierLogger: _loggers.CreateLogger<CallbackRescueOutcomeApplier>());
     }
 
     public RescueReplayRig Rig { get; }
@@ -1024,9 +1073,9 @@ internal sealed class DialedRescue : IDisposable
 
     public RescueDialEntry Entry => _entry ?? throw new InvalidOperationException("no dial was sent");
 
-    public static async Task<DialedRescue> CreateAsync(IConversationStore? inner = null)
+    public static async Task<DialedRescue> CreateAsync(IConversationStore? inner = null, bool withTimeoutWorker = false)
     {
-        var call = new DialedRescue(inner ?? new InMemoryConversationStore());
+        var call = new DialedRescue(inner ?? new InMemoryConversationStore(), withTimeoutWorker);
         call._originalId = await call.Rig.SeedDroppedOriginalAsync();
         await call.Rig.RunAsync(Grace);
         call.Rig.Dials.Should().ContainSingle("the first call goes out once the grace has passed");
