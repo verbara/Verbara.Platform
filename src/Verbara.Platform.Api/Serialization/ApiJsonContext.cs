@@ -747,6 +747,7 @@ namespace Verbara.Platform.Api.Serialization;
 [JsonSerializable(typeof(InvoiceAudit))]
 [JsonSerializable(typeof(TenantQuotaAudit))]
 [JsonSerializable(typeof(DunningAudit))]
+[JsonSerializable(typeof(DunningCloseAudit))]
 [JsonSerializable(typeof(PaymentRecoveryAudit))]
 [JsonSerializable(typeof(SystemSettingsAudit))]
 [JsonSerializable(typeof(SurveyAudit))]
