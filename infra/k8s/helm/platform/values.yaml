@@ -219,9 +219,10 @@ ingress:
   tlsEnabled: false
   # Request timeout of the api and web HTTPRoute rules for /api/v1/auth (sign-in, password and MFA routes), as a Gateway API
   # duration (rules[].timeouts.request). A burst of sign-ins waits for a password-hashing slot instead of being
-  # refused: 250 sign-ins at once took about 16 s on one 2-CPU replica (v2.40.0). With no timeout set, the Cilium
-  # Gateway leaves Envoy's default route timeout of 15 s in force, which would cut the end of such a burst with a 504.
-  # Empty renders no timeout (the gateway's default).
+  # refused: 250 sign-ins at once took about 16 s on one 2-CPU replica (v2.40.0). A sign-in that waits past
+  # this value gets a 504. With no timeout set, Cilium 1.19.3 does not cut a request (measured up to 130 s); another
+  # Cilium version or another gateway may apply a limit of its own, such as Envoy's 15 s route default.
+  # Empty renders no timeout: the gateway's own default applies (none on Cilium 1.19.3).
   authRequestTimeout: "60s"
 
 # Cosign-based image verification at admission (Pro/ADR-0011) — an optional
