@@ -58,6 +58,14 @@ public sealed class RescuePostgresFixture : IAsyncLifetime
         return name;
     }
 
+    /// <summary>A plain connection to <paramref name="database"/>, for a test that acts on the server itself.</summary>
+    public async Task<NpgsqlConnection> OpenAsync(string database)
+    {
+        var connection = new NpgsqlConnection(ConnectionStringFor(database) + ";Pooling=false");
+        await connection.OpenAsync();
+        return connection;
+    }
+
     /// <summary>A conversation store of its own (its own data source) over database <paramref name="database"/>.</summary>
     public IConversationStore StoreFor(string database)
     {

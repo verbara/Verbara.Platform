@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Time.Testing;
+using Npgsql;
 using NSubstitute;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.Sse;
@@ -50,6 +51,50 @@ public sealed class RescueOutcomeSurvivalPostgresTests(RescuePostgresFixture db)
             (await call.RowAsync()).Should().BeNull();
             call.Rig.Observer.IsTracking(call.Entry.ActionId).Should().BeFalse();
         }
+    }
+
+    [Fact]
+    public async Task Outcome_ShouldScheduleTheSecondCall_WhenPostgresEndsTheSessionThatWritesTheBusy()
+    {
+        // Premise P8 on a real server (audit round 8): a write whose session Postgres ends throws and commits nothing, so the
+        // outcome stays decided and its re-delivery applies it. The other tests of this change throw from a store double.
+        var database = await db.CreateDatabaseAsync();
+        using var call = await DialedRescue.CreateAsync(db.StoreFor(database));
+        await using var holder = await db.OpenAsync(database);
+        await using var admin = await db.OpenAsync(database);
+        await using var hold = await holder.BeginTransactionAsync();
+        await ExecuteAsync(holder, $"SELECT 1 FROM conversations WHERE conversation_id = '{call.Entry.OriginalId.Value}' FOR UPDATE");
+
+        var delivery = Task.Run(call.ReplayBusyAsync);        // its UPDATE waits for the row the holder locked
+        long ended = 0;
+        using (var hang = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+        {
+            while (ended == 0)
+            {
+                hang.Token.ThrowIfCancellationRequested();
+                ended = await ExecuteAsync(admin,
+                    "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity " +
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'UPDATE conversations%'");
+            }
+        }
+
+        await delivery;
+        await hold.RollbackAsync();
+        ended.Should().Be(1);
+        await call.AssertStillInFlightAsync("Postgres committed nothing");
+
+        await call.Rig.RunAsync(OneSecond);                   // the first re-delivery
+
+        call.Rig.AuditsOf(Failed).Should().ContainSingle().Which.Should().Contain("outcome_class", "busy");
+        call.Rig.AuditsOf(Escalated).Should().BeEmpty();
+        (await call.OriginalAsync()).Metadata.Should().ContainKey(CallbackRescueKeys.NextAttemptAt);
+        (await call.RowAsync()).Should().BeNull();
+    }
+
+    private static async Task<long> ExecuteAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
     }
 
     [Fact]
