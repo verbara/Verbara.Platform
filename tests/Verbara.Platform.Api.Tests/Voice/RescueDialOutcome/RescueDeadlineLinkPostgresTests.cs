@@ -31,7 +31,7 @@ public sealed class RescueDeadlineLinkPostgresTests(RescuePostgresFixture db) : 
             var storeOfB = new ProbeConversationStore(db.StoreFor(database), detached: false) { BeforeRescueLink = LinkFails };
             using var a = new RescueReplayRig(storeOfA, queueId: queue, callSessions: Substitute.For<ICallSessionManager>());
             using var b = new RescueReplayRig(storeOfB, queueId: queue, callSessions: Substitute.For<ICallSessionManager>());
-            a.Connection.OnGetVar = b.Connection.OnGetVar = static _ => new GetVarResponse { Response = "Success", Value = "Up" };
+            a.Connection.OnGetVar = b.Connection.OnGetVar = static _ => LegStateCapture.Naming("Up").Response();
             var originalId = await a.SeedDroppedOriginalAsync();
             await a.RunAsync(TimeSpan.FromSeconds(25));
             var entry = RescueDialEntry.FromRecord(a.Tenant, originalId, (await a.GetAsync(originalId))!.Metadata)!;

@@ -829,7 +829,7 @@ public sealed class RescueOutcomeSurvivalTests
         using var other = new RescueReplayRig(
             call.Store, queueId: call.Rig.QueueId, time: call.Rig.Time, callSessions: Substitute.For<ICallSessionManager>());
         call.Rig.Time.Advance(TimeSpan.FromSeconds(64));
-        other.Connection.OnGetVar = static asked => new GetVarResponse { Response = "Success", Variable = asked.Variable, Value = "Ringing" };
+        other.Connection.OnGetVar = static _ => LegStateCapture.Naming("Ringing").Response();
 
         await other.RunAsync(TimeSpan.FromSeconds(1));
         other.Connection.GetVars.Should().ContainSingle("the first sweep past the deadline asked Asterisk");
@@ -1027,10 +1027,15 @@ internal sealed class DialedRescue : IDisposable
 
     public Task ReplayAnswerAsync() => Rig.ReplayAsync(RescueCapture.Load("probe-answer.v1.json"), dial: 0);
 
-    /// <summary>Asterisk answers <c>CHANNEL(state)</c> of the dialed leg with Success and this value.</summary>
+    /// <summary>
+    /// Asterisk answers <c>CHANNEL(state)</c> of the dialed leg with the captured answer that names <paramref name="state"/>, or,
+    /// when it is empty, with the one answer no lab run read: a Success that names no state.
+    /// </summary>
     public void LegIs(string state) => Rig.Connection.OnGetVar = asked =>
         asked.Channel == Entry.ChannelId && asked.Variable == "CHANNEL(state)"
-            ? new GetVarResponse { Response = "Success", Variable = asked.Variable, Value = state }
+            ? state.Length == 0
+                ? new GetVarResponse { Response = "Success", Variable = asked.Variable, Value = "" }
+                : LegStateCapture.Naming(state).Response()
             : null;
 
     /// <summary>Asterisk knows no channel by the dialed leg's id (the replay connection's default answer).</summary>

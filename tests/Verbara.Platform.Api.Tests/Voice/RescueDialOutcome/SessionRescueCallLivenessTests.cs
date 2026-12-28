@@ -16,8 +16,8 @@ namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
 
 /// <summary>
 /// rescue-callback-follow-ups task 2.4 (design D6): <see cref="SessionRescueCallLiveness"/> asks Asterisk about the dialed
-/// leg, and only a query that failed lets this pod's session decide. The two answers the lab captured are replayed as bytes
-/// through a real <see cref="AmiConnection"/>.
+/// leg, and only a query that failed lets this pod's session decide. The answers the lab captured, of a leg that is up, gone
+/// or not answered yet, are replayed as bytes through a real <see cref="AmiConnection"/>.
 /// </summary>
 public sealed class SessionRescueCallLivenessTests : IDisposable
 {
@@ -65,12 +65,43 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
         _sessions.DidNotReceiveWithAnyArgs().GetByLinkedId(default!);
     }
 
-    [Theory] // not captured: the empty Value that the probe's reading names, and a state other than Up
+    public static TheoryData<string> UnansweredArms() => [.. LegStateCapture.UnansweredArms];
+
+    // Task 0.8 (audit round 8, F1): a leg nobody answered, by what the carrier had sent. This pod holds a session that reached
+    // the queue, so an answer that fell through to it would read as answered.
+    [Theory]
+    [MemberData(nameof(UnansweredArms))]
+    public async Task GetCallStateAsync_ShouldReadUnanswered_WhenAsteriskAnswersAboutALegNobodyAnswered(string arm)
+    {
+        (await AskReplayingAsync(LegStateCapture.Of(arm, "unanswered"))).Should().Be(RescueCallState.Unanswered);
+    }
+
+    [Theory]
+    [InlineData("answered", "up", "Answered")]
+    [InlineData("early183", "gone", "Gone")]
+    [InlineData("busy", "gone", "Gone")]
+    public async Task GetCallStateAsync_ShouldTellAnAnsweredLegFromAnEndedOne_WhenReplayingTheSameRun(string arm, string moment, string expected)
+    {
+        (await AskReplayingAsync(LegStateCapture.Of(arm, moment))).ToString().Should().Be(expected);
+    }
+
+    private async Task<RescueCallState> AskReplayingAsync(LegStateCapture captured)
+    {
+        await using var connection = await ScriptedAmiPeer.ConnectAsync(new ScriptedAmiPeer { AnswerGetVar = captured.FrameFor });
+        UsePrimary(connection);
+        HoldLiveSession(Leg);
+
+        var state = await _sut.GetCallStateAsync(Leg, Leg, CancellationToken.None);
+
+        _logs.Records.Should().BeEmpty("Asterisk answered");
+        _sessions.DidNotReceiveWithAnyArgs().GetByLinkedId(default!);
+        return state;
+    }
+
+    [Theory] // synthetic: neither lab run ever read an empty Value or a refusal other than "No such channel"
     [InlineData("Response: Success\r\nActionID: {0}\r\nVariable: CHANNEL(state)\r\nValue: ", "Gone", 1)]
-    [InlineData("Response: Success\r\nActionID: {0}\r\nVariable: CHANNEL(state)\r\nValue: Ringing", "Unanswered", 0)]
-    [InlineData("Response: Success\r\nActionID: {0}\r\nVariable: CHANNEL(state)\r\nValue: Up", "Answered", 0)]
     [InlineData("Response: Error\r\nActionID: {0}\r\nMessage: Permission denied", "Gone", 1)]
-    public async Task GetCallStateAsync_ShouldReadOnlyUpAsAnswered_WhenTheAnswerIsParsedByTheSdk(string frame, string expected, int logged)
+    public async Task GetCallStateAsync_ShouldCountTheQueryAsFailed_WhenTheAnswerParsedByTheSdkNamesNoState(string frame, string expected, int logged)
     {
         var peer = new ScriptedAmiPeer { AnswerGetVar = actionId => frame.Replace("{0}", actionId, StringComparison.Ordinal) };
         await using var connection = await ScriptedAmiPeer.ConnectAsync(peer);
@@ -81,12 +112,11 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
         QueryFailures().Should().Be(logged);
     }
 
-    // rescue-callback-follow-ups, verify P2-2: only Up is a customer who answered; the leg of a late dial can still ring.
+    // rescue-callback-follow-ups, verify P2-2: only Up is a customer who answered; the leg of a late dial can still ring. The lab
+    // read Up, Ringing and Down (above, as bytes); the other names are synthetic, and the rule does not depend on them.
     [Theory]
     [InlineData("Up", "Answered")]
     [InlineData(" up ", "Answered")]
-    [InlineData("Ringing", "Unanswered")]
-    [InlineData("Down", "Unanswered")]
     [InlineData("Ring", "Unanswered")]
     [InlineData("Busy", "Unanswered")]
     [InlineData("Rsrvd", "Unanswered")]
