@@ -30,18 +30,19 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The bundled object store (`--profile s3`) runs Silo and needs your own password.** The `minio/minio` image the
   full, production and reference SMB stacks used can no longer be pulled. The service keeps the name `minio`, its
   volume and its `MINIO_*` variables, and now runs `pgsty/silo`, the maintained fork of MinIO, pinned by tag and
-  digest. It reads in place the data of the MinIO releases tested, from 2023-07-07 to 2025-09-07; it does not start on a
-  volume in MinIO's old `fs` format. It refuses to start while `MINIO_ROOT_PASSWORD` is empty or the public
-  `minioadmin`; a stack started without the profile needs no password. Ports 9000 and 9001 answer on `127.0.0.1`
-  only, unless `MINIO_BIND_ADDRESS` says otherwise. In the full and reference SMB stacks `S3_BUCKET` had no effect; it
-  now reaches the Api, so an env file that already sets it moves media files to the bucket at the next `up`, and
-  files uploaded before answer 404 until they are copied. `.env.production.example` no longer sets
-  `S3_BUCKET=recordings`: a copy of it that still does needs the two `AWS_*` lines, or the `S3_*` lines commented out.
-  Before upgrading a store in use, read its MinIO release and volume format, save the old image, stop mirror jobs, review its lifecycle rules and back up its
-  volume; on the full and production stacks also copy the media files out of the Api container before the first `up`,
-  which deletes them. Steps: `docs/operations/bundled-object-store.md`. To go back, if that image is MinIO 2025-01-20
-  or newer, put it back on the `minio` service only (an older one answers 500 for every file written since): with the previous full and reference SMB compose files the Api does not get the bucket, so files
-  uploaded since answer 404 (they stay in the bucket).
+  digest. It reads in place the data of the MinIO releases tested, from 2023-07-07 to 2025-09-07; it does not start on
+  a volume in MinIO's old `fs` format. It refuses to start while `MINIO_ROOT_PASSWORD` is empty or the public
+  `minioadmin`; a stack started without the profile needs no password. Ports 9000 and 9001 answer on `127.0.0.1` only,
+  unless `MINIO_BIND_ADDRESS` says otherwise. In the full and reference SMB stacks `S3_BUCKET` had no effect; it now
+  reaches the Api, so an env file that already sets it moves media files to the bucket at the next `up`, and files
+  uploaded before answer 404 until they are copied. `.env.production.example` no longer sets `S3_BUCKET=recordings`: a
+  copy of it that still does needs the two `AWS_*` lines, or the `S3_*` lines commented out. Before upgrading a store
+  in use, read its MinIO release and volume format, save the old image, stop mirror jobs, review its lifecycle rules
+  and back up its volume; on the full and production stacks also copy the media files out of the Api container before
+  the first `up`, which deletes them. Steps: `docs/operations/bundled-object-store.md`. To go back, if that image is
+  MinIO 2025-01-20 or newer, put it back on the `minio` service only (an older one answers 500 for every file written
+  since): with the previous full and reference SMB compose files the Api does not get the bucket, so files uploaded
+  since answer 404 (they stay in the bucket).
 - **Helm: the chart runs one Api replica by default.** `api.replicas` goes from 2 to 1, `api.hpa.enabled` from `true`
   to `false` and `api.hpa.minReplicas` from 2 to 1, and the Api's PodDisruptionBudget renders only when the Api runs
   two or more replicas (one available pod over one replica blocked every node drain). One replica with one active
