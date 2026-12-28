@@ -817,7 +817,7 @@ public sealed class RescueOutcomeSurvivalTests
 
         await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
 
-        (await call.AssertEscalatedOnceAsync()).Should().Contain("observed_outcome", "answered", "an expired outcome is named, never applied");
+        (await call.AssertEscalatedOnceAsync()).Should().Contain("observed_outcome", "answered", "an expired outcome is named, and no application of it starts");
         await call.AssertSettledForGoodAsync();
     }
 

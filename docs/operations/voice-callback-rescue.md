@@ -84,8 +84,9 @@ How long the tries last depends on how the database fails. The times below were 
 - **The network to it is cut**: the first try can wait about a minute and each later one 15 s for a connection, so the
   tries go on for about two minutes and overlap the sweeps. Whichever writes first decides; the other changes nothing.
 
-The wait before the next call counts from just before the write that succeeded was sent, not from when the database
-confirmed it. After a write that waited a minute, the next call can be due at once.
+The wait before the next call counts from when the replica started the write that succeeded, not from when the database
+confirmed it. After a write that waited almost a minute, the second call (1 minute by default) can be due at once; the
+third (5 minutes) is due about a minute early.
 
 After that minute no new attempt to write the outcome starts and the deadline rule below decides. A write that had
 already started can still finish later, for example when the network to the database comes back. It is the outcome
@@ -100,8 +101,9 @@ further call. The replica that sweeps is chosen through a lease in the same Post
 move the sweep; how often it does was not measured. A replica that still holds a failed outcome after that minute does
 not ask Asterisk: nobody is on that call, so it escalates the original and removes the rescue conversation.
 
-Each failed try logs 9183 with the number of tries left. With 0 left the outcome is not lost yet: this replica still
-holds it, and its sweeps apply it from the deadline until one minute past it.
+Each failed try logs 9183 with the number of tries left. With 0 left the outcome is not always lost: until one
+minute past the deadline this replica still holds it, and its sweeps apply it from the deadline on. A 9183 logged after
+that minute, with any number left, means that the deadline rule decides.
 
 ### When no outcome is applied by the deadline
 
@@ -287,7 +289,7 @@ call.
 
 | Event | Level | Meaning |
 |-------|-------|---------|
-| 9183 | error | one try to save an outcome failed, or its call could not be linked; it says how many tries are left. With 0 left the outcome is still held by this replica, and its sweeps apply it from the deadline until one minute past it (see [When the outcome cannot be saved](#when-the-outcome-cannot-be-saved)) |
+| 9183 | error | one try to save an outcome failed, or its call could not be linked; it says how many tries are left. Up to one minute past the deadline this replica still holds the outcome, even with 0 left, and its sweeps apply it from the deadline on; after that no try starts and the deadline rule decides (see [When the outcome cannot be saved](#when-the-outcome-cannot-be-saved)) |
 | 9193 | warning | an answered call could not be linked to its rescue conversation |
 | 9198 | warning | the rescue conversation was already linked to another call; that link is kept |
 | 9199 | warning | another conversation tracks the answered call; the rescue conversation is removed |

@@ -35,7 +35,7 @@ public sealed class VoiceRescueOptions
     /// <summary>
     /// The delays between the re-deliveries of an observed dial outcome whose write on the original did not return
     /// (rescue-callback-follow-ups design D4): one to three, each 0.5 s to 30 s. Their number is the number of
-    /// re-deliveries; after the last one the attempt's deadline applies the outcome.
+    /// re-deliveries; from the attempt's deadline until its stale bound each sweep applies the outcome too, even if some are left.
     /// </summary>
     public IReadOnlyList<TimeSpan> OutcomeApplyRetryDelays { get; set; } = DefaultOutcomeApplyRetryDelays;
 

@@ -24,8 +24,8 @@ namespace Verbara.Platform.Api.Services;
 /// <para>
 /// A decided entry is kept, with its outcome, until the sink reports that the transition on the original returned
 /// (rescue-callback-follow-ups, design D4). Until then it is delivered again after each of
-/// <see cref="VoiceRescueOptions.OutcomeApplyRetryDelays"/>, and after the last one the deadline sweep applies it
-/// (<see cref="TryGetDecided"/>). Past the deadline by more than <see cref="StaleAfterDeadline"/> no delivery of it starts; one
+/// <see cref="VoiceRescueOptions.OutcomeApplyRetryDelays"/>, and from its deadline on each sweep applies it too,
+/// even if re-deliveries are left (<see cref="TryGetDecided"/>). Past the deadline by more than <see cref="StaleAfterDeadline"/> no delivery of it starts; one
 /// already running may finish, and wins only while the attempt is still in flight.
 /// </para>
 /// <para>
