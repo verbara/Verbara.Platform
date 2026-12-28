@@ -645,6 +645,31 @@ public sealed class CallbackOriginatorTests
         logs.RecordsContaining(number.TrimStart('+')).Should().BeEmpty("four digits are the whole number");
     }
 
+    [Theory]
+    [InlineData("1234", 9155)]                                // accepted
+    [InlineData("+911", 9155)]
+    [InlineData("1234", 9153)]                                // the send threw
+    [InlineData("1234", 9154)]                                // refused
+    [InlineData("1234", 9158)]                                // unsent
+    [InlineData("1234", 9159)]                                // uncertain
+    public async Task SendRescueDialAsync_ShouldLogNothingOfTheNumber_WhenItHasFourDigitsOrFewer(string number, int eventId)
+    {
+        using var logs = new LogRecordCapture();
+        _executor.Throw = eventId == 9153 ? new TimeoutException("ami timeout") : null;
+        _executor.Result = eventId switch
+        {
+            9154 => new OriginateResult(false, null, "trunk-down"),
+            9158 => new OriginateResult(false, null, "circuit open") { SkipReason = OriginateSkipReason.CircuitBreakerOpen },
+            9159 => new OriginateResult(false, null, "socket reset") { SkipReason = OriginateSkipReason.FailedAfterWrite },
+            _ => _executor.Result,
+        };
+        var sut = CreateService(logs: logs);
+
+        await DialAsync(sut, number);
+
+        logs.Records.Should().ContainSingle(r => r.EventId.Id == eventId).Which.StateValues.Should().Contain("NumberLast4=");
+    }
+
     [Fact]
     public async Task ResolveRescueDialAsync_ShouldLogNoDigits_WhenTheNumberIsShorterThanFour()
     {
