@@ -423,6 +423,7 @@ El script ya existe en `scripts/backup-pg.sh` con rotación a 30 días.
    Además, la pregunta CSAT de voz ahora suena con voces Piper: después de `dc build asterisk` (§9.4) recreá Asterisk con `dc up -d --renew-anon-volumes asterisk`; un `up -d` simple sigue reproduciendo las grabaciones viejas.
 
 9. **Si usás el perfil `s3` (almacén de objetos) y pasás a la versión siguiente a v2.45.0.** La imagen de MinIO ya no se publica; el servicio `minio` pasa a correr Silo, su fork mantenido, y lee el mismo volumen `verbara_minio_data`. Antes de actualizar:
+   - **Mirá la versión de MinIO y el formato del volumen**, con el almacén viejo andando: `docker exec verbara-minio minio --version` y `docker run --rm -v docker_verbara_minio_data:/src:ro alpine cat /src/.minio.sys/format.json`. Si el formato es `fs`, no actualices ese volumen: Silo no arranca con él. Si la versión es anterior a 2025-01-20, después no vas a poder volver atrás sólo el almacén: queda el respaldo del volumen, que pierde lo subido después.
    - **Guardá la imagen vieja**, que no se puede volver a bajar: `docker save minio/minio:latest -o minio-image.tar`.
    - **Pará los `mc mirror`** y cualquier otro proceso que escriba en el almacén, y **revisá las reglas de expiración** de tus buckets (`mc ilm rule ls`): Silo lista objetos que MinIO ocultaba, y una regla vencida puede borrarlos.
    - **Pará el almacén y respaldá el volumen** (`dc --profile s3 stop minio`, después el `tar` de `docker_verbara_minio_data`, igual que en §8).
@@ -430,7 +431,7 @@ El script ya existe en `scripts/backup-pg.sh` con rotación a 30 días.
    - **Decidí `S3_BUCKET`.** Antes el compose no se lo pasaba al Api y no tenía efecto. Ahora, si está en tu `.env`, el Api guarda y busca los archivos de media en ese bucket: los que ya estaban en `verbara_media` responden 404 hasta que los copies. Si no lo querés, comentalo.
    - **Los puertos 9000 y 9001 quedan sólo en `127.0.0.1`.** Para llegar desde otra máquina, `MINIO_BIND_ADDRESS`.
    - **Agregá `--profile s3` al `pull` y al `up` de §9.4.** Sin el perfil el almacén no arranca y, con `S3_BUCKET` puesto, toda subida y descarga de media falla.
-   - **Para volver atrás sólo el almacén, no uses el compose anterior:** no le pasa `S3_BUCKET` al Api y lo subido después de actualizar responde 404. Seguí "Roll back the store" del documento de abajo; necesita la imagen vieja que guardaste.
+   - **Para volver atrás sólo el almacén, no uses el compose anterior:** no le pasa `S3_BUCKET` al Api y lo subido después de actualizar responde 404. Seguí "Roll back the store" del documento de abajo; necesita la imagen vieja que guardaste, y que sea MinIO 2025-01-20 o posterior. Con una anterior, lo que se escribió con Silo responde 500 hasta que vuelvas a Silo.
 
    Los pasos completos, la copia de los archivos y el rollback: `docs/operations/bundled-object-store.md`. Si no usás el perfil `s3`, no hay nada que hacer, salvo comentar `S3_BUCKET` si lo habías puesto en el `.env`.
 

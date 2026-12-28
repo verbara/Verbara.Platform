@@ -98,8 +98,9 @@ before S3 was on answer again, if they are still on local disk.
 
 ## Upgrade an installation that already uses the `s3` profile
 
-The service name, the volume, the `MINIO_*` variables and the S3 API stay as they are, and Silo reads the MinIO data
-in place. What changes, and stops an unprepared upgrade:
+The service name, the volume, the `MINIO_*` variables and the S3 API stay as they are, and Silo reads in place the data
+of the MinIO releases [tested](#what-was-measured), unless it is in the old `fs` format. What changes, and stops an
+unprepared upgrade:
 
 - **The first `up` deletes media files kept inside the Api container**: on the full stack, and on a production stack
   started with a compose file of v2.45.0 or before. Step 5 copies them out.
@@ -115,6 +116,20 @@ in place. What changes, and stops an unprepared upgrade:
   `S3_BUCKET=recordings` in `docker/.env` too.
 - **The command inside the container is `silo`, and the client is `mcli`.** Scripts that run `docker exec ... minio`
   or `mc` need the new names.
+
+**Before step 1, read the MinIO release and the volume's format**, with the old store running. On the reference SMB stack
+as below. For the full and production stacks, take the container from
+`docker compose -f <their compose file> --profile s3 ps -q minio` and name the volume `docker_miniodata`.
+
+```sh
+docker exec verbara-minio minio --version
+docker run --rm -v docker_verbara_minio_data:/src:ro alpine cat /src/.minio.sys/format.json
+```
+
+- **`"format":"fs"`: do not upgrade this volume in place.** MinIO wrote that format on a single drive until 2022, and
+  Silo does not start on it. The old image still reads it. Any other volume says `"format":"xl-single"`.
+- **A release older than 2025-01-20: you will not be able to [roll back the store](#roll-back-the-store) alone.** The way
+  back is the backup of step 4, which drops every file uploaded after the upgrade.
 
 Steps, with the store's downtime from 4 to 7:
 
@@ -154,6 +169,12 @@ Steps, with the store's downtime from 4 to 7:
 **This needs the old MinIO image, on this machine or in the `minio-image.tar` of step 1.** It cannot be pulled again;
 without it there is no rollback.
 
+**It also needs that image to be MinIO 2025-01-20 or newer.** Silo writes object metadata in a format that older releases do
+not read. With MinIO 2024-12-18 and 2023-07-07, every file Silo wrote, the ones you copied into the bucket included,
+answers 500. Those files also disappear from `mcli ls`, and `mcli mirror` skips them and still exits 0, so a copy made
+then is incomplete with no error. 2023-07-07 also refuses the Api's new uploads. Nothing is lost: the files stay on the
+volume and answer again once Silo runs. With such a release, stay on Silo or restore the backup of step 4.
+
 Put back only the image of the `minio` service, and keep the new compose files, env file and volumes. The compose files
 of the previous release do not serve: in the full and reference SMB stacks they do not give the Api the bucket, so
 every file uploaded since the upgrade answers 404, and in production they have no `media` volume, so the Api no longer
@@ -184,20 +205,29 @@ sees the files it kept there.
 4. Download a file uploaded before the upgrade and one uploaded after it.
 
 Keep `-f docker/minio-rollback.yml` in every later Compose command of this stack: an `up` without it starts Silo again.
-MinIO reads the volume with the credentials you now use, new objects included. If anything is missing, restore the
+From 2025-01-20 on, MinIO reads the volume with the credentials you now use, new objects included. If anything is missing, restore the
 backup taken before the upgrade into an empty volume; that drops what was uploaded since. The old image has the flaws
 named above, and nothing checks its password or creates its bucket any more: keep port 9000 closed to other hosts.
 
 ### What was measured
 
-On single-drive, unversioned, unencrypted buckets: objects written by MinIO 2025-07-23 read back unchanged, a changed
-root password with an existing access key, a kept lifecycle rule, the copy of local files, and the rollback above on the
-three stacks, with a file uploaded before the upgrade and one uploaded after it. On the full stack and on a production
-stack started with the v2.45.0 compose file, a file kept in the Api container was copied out, then into the bucket or
-back to local disk, and read back unchanged. The official image being gone, the old side ran a third-party build of
-that MinIO release (`bitnamilegacy/minio`). Not measured: versioned or encrypted buckets, TLS, arm64, and data written
-by other MinIO releases. Read Silo's [compatibility page](https://silo.pgsty.com/compatibility/) if your store uses
-any of them.
+With the Api of v2.45.0, on single-drive, unversioned, unencrypted buckets, with a new root password. The old side ran
+MinIO's own signed binaries.
+
+| MinIO release | Stacks | Upgrade in place | Roll back the store alone |
+|---|---|---|---|
+| 2025-09-07, 2025-04-22 | all three | reads every file | keeps every file |
+| 2025-01-20 | reference SMB | reads every file | keeps every file |
+| 2024-12-18, 2023-07-07 | reference SMB | reads every file | files Silo wrote answer 500 until Silo runs again |
+| 2022-03-24, `fs` format | reference SMB | Silo does not start | the old image reads every file |
+
+An access key made before the upgrade and a lifecycle rule were kept. Media files on local disk were copied out, then into
+the bucket or back to local disk, and read back unchanged on the three stacks. The missing listings under an old MinIO were
+seen in one separate check.
+
+Not measured: other MinIO releases, versioned or encrypted buckets, TLS, arm64, stores with several drives, a changed root
+user, and a lifecycle rule that expires objects. Read Silo's [compatibility page](https://silo.pgsty.com/compatibility/)
+if your store uses any of them.
 
 ## Keeping it current
 
