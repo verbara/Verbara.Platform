@@ -730,6 +730,22 @@ public sealed class RescueOutcomeSurvivalTests
     }
 
     [Fact]
+    public async Task Deadline_ShouldRemoveTheLinkedRow_WhenABusyIsDecidedDuringTheQueryPastTheStaleBound()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        await call.LinkRowAsync();                            // a linked row goes only when a failure was observed
+        call.LegIs("Ringing");
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        call.LegEndsDuringTheNextQuery(call.ReplayBusyAsync);
+
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+
+        await call.AssertEscalatedOnceAsync();
+        (await call.RowAsync()).Should().BeNull("the observed failure proves nobody is on the call");
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Fact]
     public async Task Deadline_ShouldEscalateNoOutcomeWithNoSecondCall_WhenTheBusyIsDecidedOnlyAfterTheSweepThatFoundNoChannel()
     {
         // The accepted limit (design, Risks): Asterisk already dropped the leg and this replica has not heard its outcome yet.

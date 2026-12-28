@@ -95,12 +95,13 @@ Asterisk about the dialed leg by its channel id, whichever replica placed the ca
   late. Nothing is decided, and each sweep asks again. If it is still so one minute past the deadline, the original is
   escalated `no_outcome`, and the rescue conversation is kept and named in `rescue_conversation`. Read that
   conversation before a re-arm: while its call is still alive, a re-arm can call the customer twice.
-- **Asterisk knows no such channel**: `no_outcome`, even when this replica still holds a session of the call. If the
-  outcome reached this replica while it was asking, that outcome is applied instead. One that arrives later is not: a
-  busy call then goes to the supervisor with `no_outcome` and no further call.
+- **Asterisk knows no such channel**: `no_outcome`, even when this replica still holds a session of the call. One that
+  this replica decided while it was asking is applied instead, up to one minute past the deadline. One decided later is
+  not, also when it still waits for the `Hangup` that carries its cause: a busy call then goes to the supervisor with
+  `no_outcome` and no further call.
 - **Asterisk cannot say** (no connection, no answer in 2 s, any other error; log 9202): this replica's own session of
   the call decides: queued or connected is answered, earlier than that is not answered yet (as above), and none is
-  `no_outcome`.
+  `no_outcome`, with the same exception for an outcome decided while it was asking.
 
 A call that is up but cannot be linked is tried again on each sweep. If it is still not linked one minute past the
 deadline, the next sweep escalates the original with `no_outcome`, in one of two ways:
