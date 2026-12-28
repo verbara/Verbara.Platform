@@ -54,6 +54,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pin is gone. Two things differ for an operator. An inbound survey reply with a single header longer than 32 KiB is
   refused by the parser: the poller logs it, tries it again up to its limit and passes it, and the mailbox goes on. And
   the service no longer loads S/MIME or OpenPGP code, which it never used; a signed reply is still read.
+- **`StackExchange.Redis` `3.4.35` → `3.6.0`** in the Api and Realtime. 3.6.0 fixes a rare client bug, present since
+  3.0.7, that could leave a Redis connection unable to send until it was replaced. No setting changes.
 - **Helm: the sign-in routes have an explicit 60 s request timeout on the gateway.** The chart's HTTPRoutes had no
   timeout. Both the api route and the web route now have a rule for `/api/v1/auth` with a request timeout of
   `ingress.authRequestTimeout`, `60s` by default (`""` renders none). It leaves room for a burst (the last of 250
