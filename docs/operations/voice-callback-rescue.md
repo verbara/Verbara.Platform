@@ -99,7 +99,7 @@ Asterisk about the dialed leg by its channel id, whichever replica placed the ca
   this replica decided while it was asking is applied instead, up to one minute past the deadline. One decided later is
   not, also when it still waits for the `Hangup` that carries its cause: a busy call then goes to the supervisor with
   `no_outcome` and no further call.
-- **Asterisk cannot say** (no connection, no answer in 2 s, any other error; log 9202): this replica's own session of
+- **Asterisk cannot say** (no connection, no answer in 2 s, an answer that names no state, any other error; log 9202): this replica's own session of
   the call decides: queued or connected is answered, earlier than that is not answered yet (as above), and none is
   `no_outcome`, with the same exception for an outcome decided while it was asking.
 
