@@ -110,6 +110,6 @@ internal sealed partial class SessionRescueCallLiveness : IRescueCallLiveness
         };
 
     [LoggerMessage(EventId = 9202, Level = LogLevel.Warning,
-        Message = "[VOICE-RESCUE] Asterisk could not say whether the rescue call {ChannelId} was answered ({Reason}); the attempt stays undecided while this replica holds a session of the call that has not ended")]
+        Message = "[VOICE-RESCUE] Asterisk could not say whether the rescue call {ChannelId} was answered ({Reason}); it does not count as answered, and this replica's session says only whether the call ended")]
     private partial void LogQueryFailed(string channelId, string reason);
 }

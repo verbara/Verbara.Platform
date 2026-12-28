@@ -103,7 +103,8 @@ Asterisk about the dialed leg by its channel id, whichever replica placed the ca
   counts as answered. While this replica holds a session of the call that has not ended, even a queued one, nothing is
   decided and each sweep asks again, as for a leg nobody answered yet; an agent who takes the rescue conversation still
   resolves the original. With no session, or one that ended, it is `no_outcome`, with the same exception for an outcome
-  decided while it was asking. If 9202 appears for every call, check that the Api's AMI user may run `GetVar`: until then
+  decided while it was asking, and a rescue conversation still queued and linked to no call is removed. That can happen
+  while the customer waits on the line, if this replica missed the call's events: the supervisor gets the original. If 9202 appears for every call, check that the Api's AMI user may run `GetVar`: until then
   an answered call whose outcome was lost, and that no agent took, goes to the supervisor.
 
 A call that is up but cannot be linked is tried again on each sweep. If it is still not linked one minute past the
@@ -271,7 +272,7 @@ call.
 | 9198 | warning | the rescue conversation was already linked to another call; that link is kept |
 | 9199 | warning | another conversation tracks the answered call; the rescue conversation is removed |
 | 9201 | warning | a re-armed original carries no readable drop instant, so the re-arm counts as the drop |
-| 9202 | warning | Asterisk could not say whether the call was answered; the attempt stays undecided while this replica holds a session of the call that has not ended, else it is `no_outcome` |
+| 9202 | warning | Asterisk could not say whether the call was answered. It does not count as answered; up to one minute past the deadline the attempt stays undecided while this replica holds a session of the call that has not ended, else it is `no_outcome` |
 
 ## Upgrading from an earlier image
 

@@ -181,9 +181,9 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     /// <summary>
     /// The deadline of the attempt <paramref name="entry"/> passed with no outcome applied (design D2; rescue-callback-follow-ups,
     /// design D6): the attempt is answered when its rescue row was taken by an agent, or when the dialed leg was answered and its
-    /// call is tracked by a conversation (<see cref="EnsureRowLinkedAsync"/>). While that link fails, or while the leg exists and
-    /// nobody answered it, the attempt is left undecided (<see cref="RescueOutcomeStep.NotReturned"/>) for a later sweep, until
-    /// the stale bound; past it the original is escalated and the row kept, named in the audit as <c>rescue_conversation</c>.
+    /// call is tracked by a conversation (<see cref="EnsureRowLinkedAsync"/>). While that link fails, while the leg exists and
+    /// nobody answered it, or while Asterisk cannot say and this pod's session of the call has not ended, the attempt is left
+    /// undecided (<see cref="RescueOutcomeStep.NotReturned"/>) for a later sweep, until the stale bound; past it the original is escalated and the row kept, named in the audit as <c>rescue_conversation</c>.
     /// Otherwise it is a <c>no_outcome</c> failure, escalated, and only when this transition won is a still <c>Queued</c>,
     /// unlinked row removed.
     /// </summary>
