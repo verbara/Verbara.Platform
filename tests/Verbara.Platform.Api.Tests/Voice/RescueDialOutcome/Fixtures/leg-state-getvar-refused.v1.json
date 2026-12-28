@@ -1,0 +1,14 @@
+{
+  "_comment": "rescue-callback-follow-ups task 0.9 (premise P13; M-wire): what Asterisk answered to GetVar CHANNEL(state) with Channel = the dialed leg's pre-assigned channel id, sent by an AMI login without the 'call' and 'reporting' classes, while the leg rang. 'frame' is verbatim as the lab's AMI client split it, without the blank line that ends an AMI message; 'line' is its line in the source file. Substituted at replay, and only this: the value of ActionID. All 40 refusals of the run carry the same bytes apart from ActionID.",
+  "source": "verbara-lab platform/voice-second-connection/results/2026-12-28-32e9fc2f (skeptic CONFIRMADO, commit 8fae5664a), getvar-frames.jsonl sha256 b2c6256f31c555b29df0ed4863674dbc0c96d0a9e07de77b63c867ca81092568; Asterisk 22.9.0 sha256:6a084172c927633ff0590d9182c0691f891d6a719d707fb9417c7bcae19708a6",
+  "frames": [
+    {
+      "arm": "nocall",
+      "moment": "refused",
+      "sipReceived": "100, 180",
+      "line": 7,
+      "actionId": "q-unanswered1-denied-getvar-1",
+      "frame": "Response: Error\r\nActionID: q-unanswered1-denied-getvar-1\r\nMessage: Permission denied"
+    }
+  ]
+}

@@ -156,7 +156,10 @@ internal enum RescueCallState
     /// <summary>There is no call, or it ended.</summary>
     Gone = 0,
 
-    /// <summary>The dialed leg exists and nobody answered it yet.</summary>
+    /// <summary>
+    /// No answer is proved: the dialed leg exists and nobody answered it yet, or Asterisk could not say and this pod holds a
+    /// session of the call that has not ended.
+    /// </summary>
     Unanswered = 1,
 
     /// <summary>The customer answered and the call is up.</summary>

@@ -230,7 +230,7 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         {
             if (!RescueDialOutcomeObserver.IsPastStaleBound(entry, _time.GetUtcNow()))
                 return RescueOutcomeStep.NotReturned;
-            keepRow = true;   // the customer may still answer: the call needs its row
+            keepRow = true;   // the customer may still answer, or already wait in the queue: the call needs its row
         }
         else if (state == RescueCallState.Answered)
         {

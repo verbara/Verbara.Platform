@@ -512,19 +512,66 @@ public sealed class RescueOutcomeSurvivalTests
     }
 
     // The phase-0 run (cell 0.2) named the case: Success with an empty Value says nothing about the leg, so the query failed
-    // and the pod-local session decides. The pair pins both sides: a session is read, and the empty answer is not "up".
+    // and the pod-local session says only whether the call ended. A session that has not ended never proves an answer.
 
     [Fact]
-    public async Task Deadline_ShouldReadThePodLocalSession_WhenAsteriskAnswersSuccessWithAnEmptyState()
+    public async Task Deadline_ShouldStayUndecidedUntilAsteriskSaysUp_WhenTheQueryFailsAndThisPodsSessionIsQueued()
     {
         using var call = await DialedRescue.CreateAsync();
         call.HoldLiveSession();                               // Queued; the row is unlinked: found by the channel id
         call.LegIs("");
 
         await call.RunToFirstSweepAfterTheDeadlineAsync();
-
-        await call.AssertAnsweredOnceAsync("the query failed, and this pod holds the call's live session");
+        await call.AssertStillInFlightAsync("a queued session does not prove an answer");
         call.AssertAskedAsteriskAboutTheDialedLeg();
+
+        call.LegIs("Up");
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+
+        await call.AssertAnsweredOnceAsync("the next sweep asked again and Asterisk said Up");
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldResolveAnswered_WhenTheQueryFailsAndAnAgentTakesTheRowOfAQueuedSession()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        await call.LinkRowAsync();
+        call.HoldLiveSession();
+        call.LegIs("");
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+        (await call.OriginalAsync()).Metadata.Should().Contain(CallbackRescueKeys.DialActionId, call.Entry.ActionId, "a queued session does not prove an answer");
+
+        var row = (await call.RowAsync())!;
+        row.TransitionTo(ConversationState.Offered, call.Rig.Time.GetUtcNow());
+        row.TransitionTo(ConversationState.Active, call.Rig.Time.GetUtcNow());
+        row.Owner = ConversationOwner.ForAgent(EntityId.New());
+        await call.Store.SaveAsync(row, CancellationToken.None);
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+
+        (await call.OriginalAsync()).State.Should().Be(ConversationState.Resolved);
+        call.Rig.AuditsOf("conversation.callback.enqueued").Should().ContainSingle();
+        call.Rig.AuditsOf("conversation.callback.escalated").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldEscalateAndKeepTheRow_WhenAnObservedAnswerExpiredAndTheQueryFailsWithAQueuedSession()
+    {
+        // Accepted limit (design, Risks): the link would succeed again, but nothing in this sweep proves the leg is up.
+        using var call = await DialedRescue.CreateAsync();
+        call.HoldLiveSession();
+        call.Store.BeforeRescueLink = static () => throw Blip();
+        await call.ReplayAnswerAsync();
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        call.Store.BeforeRescueLink = null;
+        call.LegIs("");
+
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+        await call.PassRowSettleAsync();
+
+        (await call.AssertEscalatedOnceAsync()).Should().Contain("rescue_conversation", call.Entry.RescueId.Value)
+            .And.NotContainKey("observed_outcome", "the audit carries one of the two fields, never both");
+        await call.AssertRowKeptUnlinkedAsync();
+        await call.AssertSettledForGoodAsync();
     }
 
     [Fact]
@@ -918,22 +965,34 @@ public sealed class RescueOutcomeSurvivalTests
         await call.AssertSettledForGoodAsync();
     }
 
-    [Fact]
-    public async Task Deadline_ShouldStayUndecidedThenKeepTheRow_WhenTheQueryFailsAndThisPodsSessionNeverReachedTheQueue()
+    [Theory]
+    [InlineData(CallSessionState.Created, false)]             // an originated leg that rings stays Created in the Sdk
+    [InlineData(CallSessionState.Queued, false)]
+    [InlineData(CallSessionState.Queued, true)]
+    [InlineData(CallSessionState.Connected, true)]
+    public async Task Deadline_ShouldStayUndecidedThenKeepTheRow_WhenTheQueryFailsAndThisPodsSessionHasNotEnded(
+        CallSessionState session, bool linked)
     {
         using var call = await DialedRescue.CreateAsync();
-        call.HoldLiveSession(CallSessionState.Created);       // an originated leg that rings stays Created in the Sdk
+        if (linked)
+            await call.LinkRowAsync();
+        call.HoldLiveSession(session);
         call.LegIs("");
 
         await call.RunToFirstSweepAfterTheDeadlineAsync();
-        await call.AssertStillInFlightAsync("the dialplan runs only after the answer, so nobody answered yet");
+        (await call.OriginalAsync()).Metadata.Should().Contain(CallbackRescueKeys.DialActionId, call.Entry.ActionId, "no session proves an answer");
         await call.RunToLastSweepBeforeTheStaleBoundAsync();
-        await call.AssertStillInFlightAsync("still inside the stale bound");
+        (await call.OriginalAsync()).Metadata.Should().Contain(CallbackRescueKeys.DialActionId, call.Entry.ActionId, "still inside the stale bound");
+        call.Rig.Audit.ReceivedCalls().Should().BeEmpty("nothing is decided yet");
         await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
         await call.PassRowSettleAsync();
 
         (await call.AssertEscalatedOnceAsync()).Should().Contain("rescue_conversation", call.Entry.RescueId.Value);
-        await call.AssertRowKeptUnlinkedAsync();
+        var row = await call.RowAsync();
+        row.Should().NotBeNull("the customer may be on the line, so the row is kept");
+        row!.State.Should().Be(ConversationState.Queued);
+        row.VoiceLinkedId.Should().Be(linked ? call.Entry.ChannelId : null);
+        await call.AssertSettledForGoodAsync();
     }
 
     [Fact]
@@ -963,7 +1022,7 @@ public sealed class RescueOutcomeSurvivalTests
     // Verify P3-1, P3-2: a failure this replica observed and could not write is past its stale bound.
 
     [Theory]
-    [InlineData("")]                                          // the query failed: this pod's session would say answered
+    [InlineData("")]                                          // the query would fail and this pod's session leave it undecided
     [InlineData("Up")]
     [InlineData("Ringing")]
     public async Task Deadline_ShouldEscalateAndAskNothing_WhenTheExpiredOutcomeIsAFailure(string state)

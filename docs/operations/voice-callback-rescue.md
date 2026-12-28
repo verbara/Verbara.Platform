@@ -99,9 +99,12 @@ Asterisk about the dialed leg by its channel id, whichever replica placed the ca
   this replica decided while it was asking is applied instead, up to one minute past the deadline. One decided later is
   not, also when it still waits for the `Hangup` that carries its cause: a busy call then goes to the supervisor with
   `no_outcome` and no further call.
-- **Asterisk cannot say** (no connection, no answer in 2 s, an answer that names no state, any other error; log 9202): this replica's own session of
-  the call decides: queued or connected is answered, earlier than that is not answered yet (as above), and none is
-  `no_outcome`, with the same exception for an outcome decided while it was asking.
+- **Asterisk cannot say** (no connection, no answer in 2 s, an answer that names no state, any other error; log 9202): nothing
+  counts as answered. While this replica holds a session of the call that has not ended, even a queued one, nothing is
+  decided and each sweep asks again, as for a leg nobody answered yet; an agent who takes the rescue conversation still
+  resolves the original. With no session, or one that ended, it is `no_outcome`, with the same exception for an outcome
+  decided while it was asking. If 9202 appears for every call, check that the Api's AMI user may run `GetVar`: until then
+  an answered call whose outcome was lost, and that no agent took, goes to the supervisor.
 
 A call that is up but cannot be linked is tried again on each sweep. If it is still not linked one minute past the
 deadline, the next sweep escalates the original with `no_outcome`, in one of two ways:
@@ -268,7 +271,7 @@ call.
 | 9198 | warning | the rescue conversation was already linked to another call; that link is kept |
 | 9199 | warning | another conversation tracks the answered call; the rescue conversation is removed |
 | 9201 | warning | a re-armed original carries no readable drop instant, so the re-arm counts as the drop |
-| 9202 | warning | Asterisk could not say whether the call was answered; this replica's own session decides |
+| 9202 | warning | Asterisk could not say whether the call was answered; the attempt stays undecided while this replica holds a session of the call that has not ended, else it is `no_outcome` |
 
 ## Upgrading from an earlier image
 

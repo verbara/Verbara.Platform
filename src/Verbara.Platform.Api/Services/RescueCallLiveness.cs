@@ -16,10 +16,11 @@ namespace Verbara.Platform.Api.Services;
 /// </summary>
 /// <remarks>
 /// Any other answer (no primary server, no response within <see cref="QueryTimeout"/>, a transport error, another refusal, a
-/// <c>Success</c> that names no state) says nothing about the leg: it is logged once and this pod's session decides. No
-/// session, or one that ended (<c>Completed</c>, <c>Failed</c> or the legacy <c>TimedOut</c>, the ended set the session
-/// manager uses), is gone; <c>Created</c>, <c>Dialing</c> or <c>Ringing</c> is unanswered (an originated leg that rings stays
-/// <c>Created</c>); any later state is answered, because the dialplan runs only after the answer. The connection is looked up on each query, never at construction, so a host with no telephony starts.
+/// <c>Success</c> that names no state) says nothing about the leg: it is logged once, and this pod's
+/// session says only whether the call ended. No session, or one that ended (<c>Completed</c>, <c>Failed</c> or the legacy
+/// <c>TimedOut</c>, the ended set the session manager uses), is gone; any other state, a queued or connected one included,
+/// is undecided (<see cref="RescueCallState.Unanswered"/>): a session never proves an answer. The connection is looked up on
+/// each query, never at construction, so a host with no telephony starts.
 /// </remarks>
 internal sealed partial class SessionRescueCallLiveness : IRescueCallLiveness
 {
@@ -105,11 +106,10 @@ internal sealed partial class SessionRescueCallLiveness : IRescueCallLiveness
         _sessions.GetByLinkedId(linkedId)?.State switch
         {
             null or CallSessionState.Completed or CallSessionState.Failed or CallSessionState.TimedOut => RescueCallState.Gone,
-            CallSessionState.Created or CallSessionState.Dialing or CallSessionState.Ringing => RescueCallState.Unanswered,
-            _ => RescueCallState.Answered,
+            _ => RescueCallState.Unanswered,
         };
 
     [LoggerMessage(EventId = 9202, Level = LogLevel.Warning,
-        Message = "[VOICE-RESCUE] Asterisk could not say whether the rescue call {ChannelId} was answered ({Reason}); this replica's own session of the call decides")]
+        Message = "[VOICE-RESCUE] Asterisk could not say whether the rescue call {ChannelId} was answered ({Reason}); the attempt stays undecided while this replica holds a session of the call that has not ended")]
     private partial void LogQueryFailed(string channelId, string reason);
 }

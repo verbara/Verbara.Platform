@@ -16,7 +16,7 @@ namespace Verbara.Platform.Api.Tests.Voice.RescueDialOutcome;
 
 /// <summary>
 /// rescue-callback-follow-ups task 2.4 (design D6): <see cref="SessionRescueCallLiveness"/> asks Asterisk about the dialed
-/// leg, and only a query that failed lets this pod's session decide. The answers the lab captured, of a leg that is up, gone
+/// leg, and only a query that failed reads this pod's session, which never proves an answer. The answers the lab captured, of a leg that is up, gone
 /// or not answered yet, are replayed as bytes through a real <see cref="AmiConnection"/>.
 /// </summary>
 public sealed class SessionRescueCallLivenessTests : IDisposable
@@ -68,7 +68,7 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
     public static TheoryData<string> UnansweredArms() => [.. LegStateCapture.UnansweredArms];
 
     // Task 0.8 (audit round 8, F1): a leg nobody answered, by what the carrier had sent. This pod holds a session that reached
-    // the queue, so an answer that fell through to it would read as answered.
+    // the queue; an answer that fell through to it would log 9202 and read the session, and both are asserted absent.
     [Theory]
     [MemberData(nameof(UnansweredArms))]
     public async Task GetCallStateAsync_ShouldReadUnanswered_WhenAsteriskAnswersAboutALegNobodyAnswered(string arm)
@@ -98,18 +98,37 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
         return state;
     }
 
-    [Theory] // synthetic: neither lab run ever read an empty Value or a refusal other than "No such channel"
-    [InlineData("Response: Success\r\nActionID: {0}\r\nVariable: CHANNEL(state)\r\nValue: ", "Gone", 1)]
-    [InlineData("Response: Error\r\nActionID: {0}\r\nMessage: Permission denied", "Gone", 1)]
-    public async Task GetCallStateAsync_ShouldCountTheQueryAsFailed_WhenTheAnswerParsedByTheSdkNamesNoState(string frame, string expected, int logged)
+    // Task 0.9: Asterisk's own refusal of a login without the 'call' and 'reporting' classes. It is not "No such channel", so it
+    // says nothing about the leg: a session that has not ended leaves it undecided.
+    [Theory]
+    [InlineData(false, "Gone")]
+    [InlineData(true, "Unanswered")]
+    public async Task GetCallStateAsync_ShouldCountTheQueryAsFailed_WhenAsteriskRefusesTheLoginWithTheCapturedBytes(bool holdsSession, string expected)
     {
-        var peer = new ScriptedAmiPeer { AnswerGetVar = actionId => frame.Replace("{0}", actionId, StringComparison.Ordinal) };
-        await using var connection = await ScriptedAmiPeer.ConnectAsync(peer);
+        await using var connection = await ScriptedAmiPeer.ConnectAsync(new ScriptedAmiPeer { AnswerGetVar = LegStateCapture.Refused.FrameFor });
         UsePrimary(connection);
+        if (holdsSession)
+            HoldLiveSession(Leg);
 
         (await _sut.GetCallStateAsync(null, Leg, CancellationToken.None)).ToString().Should().Be(expected);
 
-        QueryFailures().Should().Be(logged);
+        _logs.Records.Should().ContainSingle(r => r.EventId.Id == QueryFailedEventId)
+            .Which.Message.Should().Contain("Permission denied", "the log names why Asterisk could not say");
+    }
+
+    [Fact] // synthetic: no lab run ever read an empty Value
+    public async Task GetCallStateAsync_ShouldCountTheQueryAsFailed_WhenTheAnswerParsedByTheSdkNamesNoState()
+    {
+        var peer = new ScriptedAmiPeer
+        {
+            AnswerGetVar = static actionId => $"Response: Success\r\nActionID: {actionId}\r\nVariable: CHANNEL(state)\r\nValue: ",
+        };
+        await using var connection = await ScriptedAmiPeer.ConnectAsync(peer);
+        UsePrimary(connection);
+
+        (await _sut.GetCallStateAsync(null, Leg, CancellationToken.None)).Should().Be(RescueCallState.Gone);
+
+        QueryFailures().Should().Be(1);
     }
 
     // rescue-callback-follow-ups, verify P2-2: only Up is a customer who answered; the leg of a late dial can still ring. The lab
@@ -169,7 +188,7 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
             _time.Advance(TimeSpan.FromMilliseconds(1));
         }
 
-        (await asked.WaitAsync(HangGuard)).Should().Be(holdsSession ? RescueCallState.Answered : RescueCallState.Gone);
+        (await asked.WaitAsync(HangGuard)).Should().Be(holdsSession ? RescueCallState.Unanswered : RescueCallState.Gone);
 
         QueryFailures().Should().Be(1);
         _logs.Records.Should().ContainSingle();
@@ -179,9 +198,11 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
     [InlineData(CallSessionState.Created, "Unanswered")]      // an originated leg that rings stays Created in the Sdk
     [InlineData(CallSessionState.Dialing, "Unanswered")]
     [InlineData(CallSessionState.Ringing, "Unanswered")]
-    [InlineData(CallSessionState.Queued, "Answered")]         // the dialplan runs only after the answer
-    [InlineData(CallSessionState.Connected, "Answered")]
-    [InlineData(CallSessionState.OnHold, "Answered")]
+    [InlineData(CallSessionState.Queued, "Unanswered")]       // a session never proves an answer (task 0.9, flip rule (b))
+    [InlineData(CallSessionState.Connected, "Unanswered")]
+    [InlineData(CallSessionState.OnHold, "Unanswered")]
+    [InlineData(CallSessionState.Transferring, "Unanswered")]
+    [InlineData(CallSessionState.Conference, "Unanswered")]
     [InlineData(CallSessionState.Completed, "Gone")]
     [InlineData(CallSessionState.Failed, "Gone")]
     [InlineData(CallSessionState.TimedOut, "Gone")]
@@ -237,7 +258,7 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
             Failure.Transport => static _ => throw new IOException("Broken pipe"),
             Failure.SdkBound => static _ => throw new TaskCanceledException(),   // a cancellation the caller did not ask for
             Failure.EmptyState => static _ => new GetVarResponse { Response = "Success", Value = "" },
-            Failure.OtherRefusal => static _ => new GetVarResponse { Response = "Error", Message = "Permission denied" },
+            Failure.OtherRefusal => static _ => LegStateCapture.Refused.Response(),
             _ => throw new ArgumentOutOfRangeException(nameof(failure)),
         };
         UsePrimary(_ami);
@@ -255,7 +276,7 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
     private void UsePrimary(IAmiConnection connection) =>
         _pool.AddExistingServer("primary", new VerbaraServer(connection, NullLogger<VerbaraServer>.Instance));
 
-    /// <summary>This pod holds a session of an answered call that has not ended.</summary>
+    /// <summary>This pod holds a session of the call that reached the queue and has not ended.</summary>
     private void HoldLiveSession(string linkedId) => HoldSession(linkedId, CallSessionState.Queued);
 
     private void HoldSession(string linkedId, CallSessionState state)
