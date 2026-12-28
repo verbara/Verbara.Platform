@@ -54,6 +54,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pin is gone. Two things differ for an operator. An inbound survey reply with a single header longer than 32 KiB is
   refused by the parser: the poller logs it, tries it again up to its limit and passes it, and the mailbox goes on. And
   the service no longer loads S/MIME or OpenPGP code, which it never used; a signed reply is still read.
+- **Helm: the sign-in routes have an explicit 60 s request timeout on the gateway.** The chart's HTTPRoutes had no
+  timeout. Both the api route and the web route now have a rule for `/api/v1/auth` with a request timeout of
+  `ingress.authRequestTimeout`, `60s` by default (`""` renders none). It leaves room for a burst (the last of 250
+  sign-ins at once on one 2-CPU replica waits about 16 s); a sign-in that waits past it gets a 504. With no timeout
+  set, Cilium 1.19.3 does not cut a request (answers held for up to 130 s arrived), but another Cilium version or
+  another gateway may. The web route needs the rule because the console calls the API on its own origin, and the Web
+  image's nginx forwards `/api/` to the Api with `proxy_read_timeout 3600s`. The rest of both hostnames is unchanged.
+  The compose gateway already allowed 120 s. (#819)
 
 ### Fixed
 
@@ -99,13 +107,6 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key instead of the last writer replacing it. A directory where the lock file cannot be created (not writable,
   holding a provisioned key) still starts, without the lock. Each Api test host now uses a key directory of its own.
   Closes #448. (#821)
-- **Helm: a burst of sign-ins is no longer cut at 15 s by the gateway.** The chart's HTTPRoutes had no timeout, so
-  the Cilium Gateway left Envoy's default route timeout of 15 s in force, and a sign-in waiting for a password-hashing
-  slot past it got a 504 (the last of 250 sign-ins at once on one 2-CPU replica waits about 16 s). Both the api route
-  and the web route now have a rule for `/api/v1/auth` with a request timeout of `ingress.authRequestTimeout`, `60s` by
-  default (`""` renders none). The web route needs it because the console calls the API on its own origin, and the Web
-  image's nginx forwards `/api/` to the Api with `proxy_read_timeout 3600s`. The rest of both hostnames is unchanged.
-  The compose gateway already allowed 120 s. (#819)
 - **The Api, Realtime, Mail and Renderer images run their host under tini.** The four images used to run their host
   as PID 1 of the container. A host that crashed through `abort()` then exited 139, read as a segmentation fault, with
   a kernel protection-fault line, because the kernel ignores the default action of a signal sent to a container's
