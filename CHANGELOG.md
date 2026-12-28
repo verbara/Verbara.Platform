@@ -42,7 +42,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the first `up`, which deletes them. Steps: `docs/operations/bundled-object-store.md`. To go back, if that image is
   MinIO 2025-01-20 or newer, put it back on the `minio` service only (an older one answers 500 for every file written
   since): with the previous full and reference SMB compose files the Api does not get the bucket, so files uploaded
-  since answer 404 (they stay in the bucket).
+  since answer 404 (they stay in the bucket). (#843)
 - **Helm: the chart runs one Api replica by default.** `api.replicas` goes from 2 to 1, `api.hpa.enabled` from `true`
   to `false` and `api.hpa.minReplicas` from 2 to 1, and the Api's PodDisruptionBudget renders only when the Api runs
   two or more replicas (one available pod over one replica blocked every node drain). One replica with one active

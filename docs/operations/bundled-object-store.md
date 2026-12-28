@@ -213,8 +213,9 @@ to other hosts.
 
 ### What was measured
 
-With the Api of v2.45.0, on single-drive, unversioned, unencrypted buckets, with a new root password. The old side ran
-MinIO's own signed binaries.
+With the Api of v2.45.0, on single-drive, unversioned, unencrypted buckets, with a new root password. A root user of
+your own, kept with its password, was measured too: from 2025-09-07 on all three stacks and from 2025-01-20 on
+reference SMB. The old side ran MinIO's own signed binaries.
 
 | MinIO release | Stacks | Upgrade in place | Roll back the store alone |
 |---|---|---|---|
@@ -224,12 +225,14 @@ MinIO's own signed binaries.
 | 2022-03-24, `fs` format | reference SMB | Silo does not start | the old image reads every file |
 
 An access key made before the upgrade and a lifecycle rule were kept. Media files on local disk were copied out, then
-into the bucket or back to local disk, and read back unchanged on the three stacks. The missing listings under an old
-MinIO were seen in one separate check.
+into the bucket or back to local disk, and read back unchanged on the three stacks. The store also created a missing
+bucket on a volume an old MinIO wrote: from 2025-09-07 on the full and reference SMB stacks, and from 2025-01-20 on
+reference SMB. The missing listings under an old MinIO were seen in one separate check.
 
-Not measured: other MinIO releases, versioned or encrypted buckets, TLS, arm64, stores with several drives, a changed
-root user, and a lifecycle rule that expires objects. Read Silo's [compatibility
-page](https://silo.pgsty.com/compatibility/) if your store uses any of them.
+Not measured: other MinIO releases, versioned or encrypted buckets, TLS, arm64, stores with several drives, a root user
+changed by the upgrade or given a new password, the user `minioadmin` kept with a password of your own, and a lifecycle
+rule that expires objects. Read Silo's [compatibility page](https://silo.pgsty.com/compatibility/) if your store uses
+any of them.
 
 ## Keeping it current
 
