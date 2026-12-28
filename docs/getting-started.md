@@ -65,8 +65,10 @@ First boot pulls + builds images (~3-5 min). Subsequent starts are seconds.
 > **Redis starts with the stack.** The Api and Realtime share it: the Api's
 > events reach the console through it, and the Api signs sign-in tokens with
 > keys it keeps there, which Realtime reads to accept them.
-> **Optional profile.** Add `--profile s3` (MinIO at `:9000` / console
-> `:9001`); without it recordings stay on local disk.
+> **Optional profile.** `--profile s3` starts an S3-compatible object store
+> for media files; it needs `S3_BUCKET` and `MINIO_ROOT_PASSWORD` in
+> `docker/.env` ([how](operations/bundled-object-store.md)). Call recordings
+> stay on local disk with or without it.
 
 ---
 

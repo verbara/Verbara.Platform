@@ -693,6 +693,13 @@ jobs:
       # from. Found by scanning, not by a list; an overlay is checked against the stack it layers on.
       - name: Fixed addresses outside the dynamic range
         run: python3 scripts/check-compose-network-addresses.py
+      # A stack that ships an object store behind a profile (service minio) hands the Api that store's bucket, address
+      # and credentials, starts through the script that creates the bucket (run here with a stub), keeps its data in a named
+      # volume, pins the image by digest, binds its ports to the host loopback and ships no password; without the
+      # profile it renders, the Api has no S3 bucket, and its media files are in a named volume (the full stack
+      # excepted). Reads each `docker compose config`.
+      - name: Bundled object store reaches the Api
+        run: python3 scripts/check-compose-object-store.py
       # A stack that hands its services an env file (docker-compose.production.yml: .env.production) lists in that
       # file, or its .example, every setting the services refuse to start without. The settings are read from the
       # code (the Api's production check in Program.cs, an options value the mail service hands a constructor that

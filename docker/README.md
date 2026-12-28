@@ -88,6 +88,12 @@ with one of those licences an upgrade needs a current licence from Verbara.
 | `docker-compose.full.yml` | Existing dev/demo full-stack compose (Asterisk + API + Web + storage). It reads `.env`: copy `.env.full.example` to `.env` and fill in `SERVICE_KEY` first ([Step 2 of getting-started.md](../docs/getting-started.md#step-2--start-the-full-stack)); compose does not start it while `SERVICE_KEY` is empty. |
 | `docker-compose.production.yml` | Existing production compose (no dev seeds, external storage assumed). Builds the Platform services from this tree and runs the published Web image at `PLATFORM_WEB_TAG` (the reference SMB stack's release). |
 
+### Object store (`--profile s3`)
+
+The full, production and reference SMB stacks ship an optional S3-compatible store for media files. Turning it on,
+upgrading a MinIO volume and rolling back:
+[`docs/operations/bundled-object-store.md`](../docs/operations/bundled-object-store.md).
+
 ### Operator runbook
 
 After every Verbara Platform tagged release, the maintainer must update
