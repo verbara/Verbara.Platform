@@ -16,10 +16,22 @@ public sealed class PostgresInvoiceStore : IInvoiceStore
         _dataSource = dataSource;
     }
 
+    // Run by PostgresTenantBillingSettlementWriter inside its transaction. Draft (0) and Issued (1) become Void (3); an
+    // Issued invoice becomes WrittenOff (3) when @WriteOff. The CTE is there because RETURNING alone gives only new
+    // values before PostgreSQL 18.
+    internal const string VoidOpenSql =
+        "WITH candidates AS (SELECT invoice_id, status, payment_status FROM invoices " +
+        "WHERE tenant_id = @TenantId AND status IN (0, 1) ORDER BY invoice_id FOR UPDATE) " +
+        "UPDATE invoices i SET status = 3, " +
+        "payment_status = CASE WHEN c.status = 1 AND @WriteOff THEN 3 ELSE c.payment_status END " +
+        "FROM candidates c WHERE i.invoice_id = c.invoice_id " +
+        "RETURNING i.invoice_id, c.status AS previous_status, c.payment_status AS previous_payment_status, i.payment_status";
+
     public async Task SaveAsync(Invoice invoice, CancellationToken ct)
     {
         var lineItemsJson = JsonSerializer.Serialize(invoice.LineItems, PostgresJson.Ctx.IReadOnlyListInvoiceLineItem);
 
+        // status 3 = Void: a voided invoice stays as it is, whatever an earlier read of it is saved with.
         await _dataSource.ExecuteAsync(
             "INSERT INTO invoices (invoice_id, tenant_id, period_start, period_end, currency, line_items, subtotal, tax, total, status, generated_at, issued_at, paid_at, due_date, payment_status) " +
             "VALUES (@InvoiceId, @TenantId, @PeriodStart, @PeriodEnd, @Currency, @LineItems::jsonb, @Subtotal, @Tax, @Total, @Status, @GeneratedAt, @IssuedAt, @PaidAt, @DueDate, @PaymentStatus) " +
@@ -27,7 +39,8 @@ public sealed class PostgresInvoiceStore : IInvoiceStore
             "tenant_id = EXCLUDED.tenant_id, period_start = EXCLUDED.period_start, period_end = EXCLUDED.period_end, " +
             "currency = EXCLUDED.currency, line_items = EXCLUDED.line_items, subtotal = EXCLUDED.subtotal, " +
             "tax = EXCLUDED.tax, total = EXCLUDED.total, status = EXCLUDED.status, generated_at = EXCLUDED.generated_at, " +
-            "issued_at = EXCLUDED.issued_at, paid_at = EXCLUDED.paid_at, due_date = EXCLUDED.due_date, payment_status = EXCLUDED.payment_status",
+            "issued_at = EXCLUDED.issued_at, paid_at = EXCLUDED.paid_at, due_date = EXCLUDED.due_date, payment_status = EXCLUDED.payment_status " +
+            "WHERE invoices.status <> 3",
             p =>
             {
                 p.Add(new NpgsqlParameter("InvoiceId",   invoice.InvoiceId.Value));
@@ -78,7 +91,7 @@ public sealed class PostgresInvoiceStore : IInvoiceStore
             "UPDATE invoices SET status = @Status, " +
             "issued_at = CASE WHEN @Status = 1 THEN NOW() ELSE issued_at END, " +
             "paid_at = CASE WHEN @Status = 2 THEN NOW() ELSE paid_at END " +
-            "WHERE tenant_id = @TenantId AND invoice_id = @InvoiceId",
+            "WHERE tenant_id = @TenantId AND invoice_id = @InvoiceId AND status <> 3",
             p =>
             {
                 p.Add(new NpgsqlParameter("TenantId",  tenantId.Value));

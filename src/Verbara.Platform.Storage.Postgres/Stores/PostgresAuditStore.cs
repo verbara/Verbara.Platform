@@ -13,7 +13,8 @@ internal sealed class PostgresAuditStore : IAuditStore
 
     public PostgresAuditStore(NpgsqlDataSource dataSource) => _dataSource = dataSource;
 
-    // Shared with PostgresContactAuditWriter, which runs the same insert inside its transaction.
+    // Shared with PostgresContactAuditWriter and PostgresTenantBillingSettlementWriter, which run the same insert
+    // inside their transaction.
     internal const string InsertSql =
         "INSERT INTO audit_entries (entry_id, tenant_id, action, entity_type, entity_id, " +
         "performed_by, details, occurred_at, impersonator_id, " +

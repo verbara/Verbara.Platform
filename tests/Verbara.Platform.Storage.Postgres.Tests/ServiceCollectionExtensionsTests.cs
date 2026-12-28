@@ -31,6 +31,17 @@ public sealed class ServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public void AddPostgresStorage_ShouldRegisterThePostgresBillingSettlementWriter()
+    {
+        var services = new ServiceCollection();
+        services.AddPostgresStorage(FakeConnectionString);
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<Verbara.Platform.Billing.ITenantBillingSettlementWriter>()
+            .Should().BeOfType<Verbara.Platform.Storage.Postgres.Stores.PostgresTenantBillingSettlementWriter>();
+    }
+
+    [Fact]
     public void AddPostgresStorage_ShouldRegisterAllStoreInterfaces()
     {
         var services = new ServiceCollection();
