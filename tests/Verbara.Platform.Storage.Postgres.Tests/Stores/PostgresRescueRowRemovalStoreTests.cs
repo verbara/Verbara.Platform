@@ -44,10 +44,9 @@ public sealed class PostgresRescueRowRemovalRaceTests : IClassFixture<Conversati
     // The bridge's window between its load and its save. Zero here: the race is whatever scheduling gives.
     private static readonly TimeSpan BridgeWindow = TimeSpan.Zero;
 
-    // VoiceRescue:RowSettle in the test: longer than any bridge window, so the repeat lands after the bridge's saves.
-    private static readonly TimeSpan RowSettle = TimeSpan.FromMilliseconds(300);
-
-    // The settle repeat of design D11 (the processor that removed the row removes it once more after RowSettle).
+    // The settle repeat of design D11 (the processor that removed the row removes it once more after VoiceRescue:RowSettle).
+    // The design's premise is that every bridge save has landed by then, so here the repeat waits for the bridge itself: a
+    // fixed wait let a save on a loaded host land after the repeat, which is a RowSettle too short, not this race.
     private static readonly bool SettleRepeat = true;
 
     private readonly ConversationClockFixture _fixture;
@@ -59,9 +58,12 @@ public sealed class PostgresRescueRowRemovalRaceTests : IClassFixture<Conversati
         _output = output;
     }
 
-    /// <summary>The observer's removal on an observed failure, then its settle repeat; returns (first, repeat).</summary>
+    /// <summary>
+    /// The observer's removal on an observed failure, racing the bridge's saves, then its settle repeat once
+    /// <paramref name="bridgeDone"/>; returns (first, repeat).
+    /// </summary>
     private static async Task<(bool First, bool Repeat)> ObserverRemovesAsync(
-        PostgresConversationStore observer, Conversation row, Task bridgeLoaded)
+        PostgresConversationStore observer, Conversation row, Task bridgeLoaded, Task bridgeDone)
     {
         await bridgeLoaded;
         var first = await observer.TryRemoveRescueRowAsync(
@@ -69,7 +71,7 @@ public sealed class PostgresRescueRowRemovalRaceTests : IClassFixture<Conversati
             requireUnlinked: false, CancellationToken.None);
         if (!SettleRepeat)
             return (first, false);
-        await Task.Delay(RowSettle); // fence-allow: SETTLE — the settle repeat of design D11 is time-based (VoiceRescue:RowSettle); this is the behaviour under test
+        await bridgeDone;
         var repeat = await observer.TryRemoveRescueRowAsync(
             RescueRowRemovalStoreContract.Tenant, row.ConversationId, RescueRowRemovalStoreContract.ObserverStates,
             requireUnlinked: false, CancellationToken.None);
@@ -100,14 +102,14 @@ public sealed class PostgresRescueRowRemovalRaceTests : IClassFixture<Conversati
                 await Task.Delay(BridgeWindow); // fence-allow: SIMULATED-WORK — the bridge's window between its load and its save (zero here; the widened-window control sets it)
                 await RescueRowRemovalStoreContract.BridgeEndSaveAsync(bridgePod, mine);
             });
-            var observer = Task.Run(() => ObserverRemovesAsync(observerPod, row, loaded.Task));
+            var observer = Task.Run(() => ObserverRemovesAsync(observerPod, row, loaded.Task, bridge));
             await Task.WhenAll(bridge, observer);
 
             var (first, repeat) = await observer;
             first.Should().BeTrue($"the observer removes the row of the failed dial (round {round})");
             if (repeat) recreated++;
             (await observerPod.GetByIdAsync(RescueRowRemovalStoreContract.Tenant, row.ConversationId, CancellationToken.None))
-                .Should().BeNull($"no rescue row is left after RowSettle (round {round})");
+                .Should().BeNull($"no rescue row is left after the settle repeat (round {round})");
         }
 
         // Not asserted (scheduling decides it); recorded so a run shows how often the save re-created the row.
@@ -144,14 +146,14 @@ public sealed class PostgresRescueRowRemovalRaceTests : IClassFixture<Conversati
                 atEnd.VoiceLinkedId.Should().NotBeNull("a row the link re-created is linked, never Queued and unlinked");
                 await RescueRowRemovalStoreContract.BridgeEndSaveAsync(bridgePod, atEnd);
             });
-            var observer = Task.Run(() => ObserverRemovesAsync(observerPod, row, loaded.Task));
+            var observer = Task.Run(() => ObserverRemovesAsync(observerPod, row, loaded.Task, bridge));
             await Task.WhenAll(bridge, observer);
 
             var (first, repeat) = await observer;
             first.Should().BeTrue($"the observer removes the row of the failed dial (round {round})");
             if (repeat) recreated++;
             (await observerPod.GetByIdAsync(RescueRowRemovalStoreContract.Tenant, row.ConversationId, CancellationToken.None))
-                .Should().BeNull($"no rescue row is left after RowSettle (round {round})");
+                .Should().BeNull($"no rescue row is left after the settle repeat (round {round})");
         }
 
         _output.WriteLine($"link race: the bridge's saves re-created the row in {recreated}/{Rounds} rounds");
