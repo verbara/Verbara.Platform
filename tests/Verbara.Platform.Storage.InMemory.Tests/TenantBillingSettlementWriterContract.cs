@@ -189,6 +189,23 @@ public abstract class TenantBillingSettlementWriterContract
         await ShouldBeSettledAsync(billing);
     }
 
+    // The pay route finds an invoice through its record, so a closed one must still be found (design D5).
+    [Fact]
+    public async Task GetByInvoiceAsync_ShouldFindTheRecord_WhenTheSettlementClosedIt()
+    {
+        var tenant = BillingRows.NewTenant();
+        var invoice = BillingRows.Invoice(tenant, InvoiceStatus.Issued, PaymentStatus.Overdue);
+        var record = BillingRows.Record(tenant, invoice.InvoiceId);
+        await Invoices.SaveAsync(invoice, default);
+        await Dunning.UpsertAsync(record, default);
+
+        await SettleAsync(NewWriter(), tenant);
+
+        (await Dunning.GetActiveAsync(tenant.Value, default)).Should().BeNull("the settlement closed it");
+        (await Dunning.GetByInvoiceAsync(record.InvoiceId, default)).Should().BeEquivalentTo(BillingRows.Record(
+            tenant, invoice.InvoiceId, isActive: false, resolvedAt: ClosedAt, id: record.DunningId));
+    }
+
     [Theory]
     [InlineData(1, true)]
     [InlineData(1, false)]

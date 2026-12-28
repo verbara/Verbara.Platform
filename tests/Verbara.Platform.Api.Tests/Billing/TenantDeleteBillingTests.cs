@@ -9,9 +9,9 @@ using Verbara.Sdk.Pro.MultiTenant;
 namespace Verbara.Platform.Api.Tests.Billing;
 
 /// <summary>
-/// tenant-delete-settles-billing task 2.1 (design D1, D2, D6): <c>DELETE /management/tenants/{id}</c> voids the tenant's
-/// open invoices, closes its active dunning records and audits each closure; a refused delete of a live tenant does none
-/// of it; deleting again finishes what is open.
+/// tenant-delete-settles-billing tasks 2.1 and 2.3 (design D1, D2, D5, D6): <c>DELETE /management/tenants/{id}</c>
+/// voids the tenant's open invoices, closes its active dunning records and audits each closure; a refused delete of a
+/// live tenant does none of it; deleting again finishes what is open; a settled invoice is not paid.
 /// </summary>
 public sealed class TenantDeleteBillingTests(TenantDeleteBillingHost host) : IClassFixture<TenantDeleteBillingHost>
 {
@@ -314,6 +314,28 @@ public sealed class TenantDeleteBillingTests(TenantDeleteBillingHost host) : ICl
 
         host.Faults.CancelledInsideStatusWrite.Should().BeTrue("the route's own token was cancelled");
         await AssertSettledAsync(acme, invoice, record);
+    }
+
+    // ─── A deleted tenant's invoice is not paid (task 2.3) ───────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task PayInvoice_ShouldAnswer409AndLeaveItSettled_WhenTheDeleteVoidedIt()
+    {
+        var acme = await SeedTenantAsync("acme");
+        var (invoice, record) = await SeedOpenBillingAsync(acme);
+        await DeleteAsync(acme, HttpStatusCode.NoContent);
+        var closed = await RecordAsync(record);
+
+        using var response = await host.Client.PostAsync(
+            $"/api/v1/management/invoices/{invoice.InvoiceId.Value}/pay?tenantId={acme}", content: null);
+
+        var body = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict, body);
+        body.Should().Be("""{"error":"tenant-deleted"}""");
+        await AssertSettledAsync(acme, invoice, record);
+        (await RecordAsync(record)).Should().BeEquivalentTo(closed, "the refused payment does not move the close time");
+        (await StatusAsync(acme)).Should().Be(TenantStatus.Deleted);
+        (await EntriesAsync(acme, BillingAuditEventTypes.InvoicePaid)).Should().BeEmpty();
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────────────────────────────────────────────
