@@ -40,7 +40,7 @@ namespace Verbara.Platform.Api.Services;
 /// transition, and only its winner acts. Per original and sweep, in order: an attempt in flight is never called again
 /// (its entry is re-registered from the durable record, and at its deadline the attempt is decided by the outcome this pod
 /// observed and could not write yet, else by
-/// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync(RescueDialEntry, RescueDialOutcome?, CancellationToken)"/>); the grace; the take step (the first sweep after the
+/// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync(RescueDialEntry, RescueDialOutcome?, Func{RescueDecidedOutcome?}, CancellationToken)"/>); the grace; the take step (the first sweep after the
 /// grace that finds the drop worthy sets <c>callbackRescueTaken</c>, records the drop instant and starts a rescue row's count
 /// at 0, rescue-callback-follow-ups design D1, D5; an unworthy drop is cleared and never taken); the
 /// tenant cap (1 + <c>voice_callback_max_retries</c>, never more than <see cref="CallbackRescueOutcomeApplier.MaxCallbackAttempts"/>);
@@ -516,8 +516,11 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         }
 
         // Not decided yet (nobody answered the leg, or it is up and its row could not be linked): the entry stays, and the
-        // next sweep asks again.
-        if (await _applier.ApplyDeadlineAsync(entry, decided?.Outcome, ct).ConfigureAwait(false) != RescueOutcomeStep.NotReturned)
+        // next sweep asks again. The outcome can be decided while Asterisk is asked, so it is read again before a leg that is
+        // gone counts as no outcome.
+        var step = await _applier.ApplyDeadlineAsync(
+            entry, decided?.Outcome, () => _registry.TryGetDecided(entry.ActionId, _clock.GetUtcNow()), ct).ConfigureAwait(false);
+        if (step != RescueOutcomeStep.NotReturned)
             _registry.Forget(entry.ActionId);
     }
 

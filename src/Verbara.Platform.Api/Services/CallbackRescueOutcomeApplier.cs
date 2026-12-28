@@ -187,7 +187,8 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     /// Otherwise it is a <c>no_outcome</c> failure, escalated, and only when this transition won is a still <c>Queued</c>,
     /// unlinked row removed.
     /// </summary>
-    public Task<RescueOutcomeStep> ApplyDeadlineAsync(RescueDialEntry entry, CancellationToken ct) => ApplyDeadlineAsync(entry, expired: null, ct);
+    public Task<RescueOutcomeStep> ApplyDeadlineAsync(RescueDialEntry entry, CancellationToken ct) =>
+        ApplyDeadlineAsync(entry, expired: null, decidedSince: null, ct);
 
     /// <summary>
     /// The same decision when this pod still holds <paramref name="expired"/>, an outcome it observed and could not apply
@@ -196,7 +197,16 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
     /// the call: nothing is asked about it, the attempt is escalated, and its row is removed as
     /// <see cref="ApplyOutcomeAsync"/> does, linked or not, once the transition returned.
     /// </summary>
-    public async Task<RescueOutcomeStep> ApplyDeadlineAsync(RescueDialEntry entry, RescueDialOutcome? expired, CancellationToken ct)
+    /// <param name="entry">The attempt in flight.</param>
+    /// <param name="expired">The expired outcome this pod held when the sweep looked.</param>
+    /// <param name="decidedSince">
+    /// What this pod holds of the attempt's outcome when it is called: read again once the leg is found gone, because a leg that
+    /// ends while Asterisk is asked has its outcome decided meanwhile. That outcome is applied instead of <c>no_outcome</c>, under
+    /// the same expectation as its own delivery, so only one of them wins. One decided later still is missed (design, Risks).
+    /// </param>
+    /// <param name="ct">The sweep's cancellation.</param>
+    public async Task<RescueOutcomeStep> ApplyDeadlineAsync(
+        RescueDialEntry entry, RescueDialOutcome? expired, Func<RescueDecidedOutcome?>? decidedSince, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(entry);
         var row = await _conversations.GetByIdAsync(entry.Tenant, entry.RescueId, ct).ConfigureAwait(false);
@@ -207,6 +217,14 @@ internal sealed partial class CallbackRescueOutcomeApplier : IRescueDialOutcomeS
         var state = row is null || observedFailure
             ? RescueCallState.Gone
             : await _calls.GetCallStateAsync(row.VoiceLinkedId, entry.ChannelId, ct).ConfigureAwait(false);
+        if (state == RescueCallState.Gone && !observedFailure && decidedSince?.Invoke() is { } late)
+        {
+            if (!late.Expired)
+                return await ApplyOutcomeAsync(late.Outcome, ct).ConfigureAwait(false);
+            expired = late.Outcome;
+            observedFailure = expired is { Class: not RescueDialOutcomeClass.Answered };
+        }
+
         var keepRow = false;
         if (state == RescueCallState.Unanswered)
         {

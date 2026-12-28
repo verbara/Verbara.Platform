@@ -644,6 +644,110 @@ public sealed class RescueOutcomeSurvivalTests
         (await call.RowAsync()).Should().BeNull();
     }
 
+    // Verify round 2, finding 1: the leg ends while a sweep asks Asterisk about it, so its outcome is decided after the sweep
+    // looked for one and before "No such channel" comes back.
+
+    [Theory]
+    [InlineData(0)]                                           // the outcome's own write already scheduled the second call
+    [InlineData(1)]                                           // that write failed, so only the sweep can still apply it
+    public async Task Deadline_ShouldApplyTheBusyOnce_WhenItIsDecidedDuringTheQuery(int failedWrites)
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Ringing");
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+        call.LegEndsDuringTheNextQuery(() =>
+        {
+            call.Store.BeforeRescueStep = Blips(failedWrites);
+            return call.ReplayBusyAsync();
+        });
+
+        await call.Rig.RunAsync(TimeSpan.FromSeconds(70));
+
+        await call.AssertBusyAppliedOnceAndCalledAgainAsync();
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldApplyTheBusyOnce_WhenItsDeliveryIsStillWritingAfterTheQuery()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Ringing");
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+        var deliveryAtItsWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sweepDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var steps = 0;
+        call.Store.BeforeRescueStep = () =>
+        {
+            if (Interlocked.Increment(ref steps) != 1)
+                return;
+            deliveryAtItsWrite.SetResult();
+            sweepDone.Task.GetAwaiter().GetResult();
+        };
+        call.LegEndsDuringTheNextQuery(async () =>
+        {
+            await call.Rig.Connection.ReplayAsync(RescueCapture.Load("probe-busy.v1.json").For(call.Rig.Dials[0]));
+            await deliveryAtItsWrite.Task;
+        });
+
+        await call.Rig.Worker.SweepOnceAsync(CancellationToken.None);
+        sweepDone.SetResult();
+        await call.Rig.SettleAsync();
+        steps.Should().Be(2, "the delivery and the sweep both wrote the same outcome");
+        await call.Rig.RunAsync(TimeSpan.FromSeconds(70));
+
+        await call.AssertBusyAppliedOnceAndCalledAgainAsync();
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldResolveAnswered_WhenTheAnswerIsDecidedDuringTheQueryAndItsWriteFailed()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Ringing");
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+        call.LegEndsDuringTheNextQuery(() =>
+        {
+            call.Store.BeforeRescueStep = Blips(1);
+            return call.ReplayAnswerAsync();
+        });
+
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+
+        await call.AssertAnsweredOnceAsync("the observed answer is applied, not no_outcome");
+        call.Rig.Dials.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldNameTheObservedAnswer_WhenItIsDecidedDuringTheQueryPastTheStaleBound()
+    {
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Ringing");
+        await call.RunToLastSweepBeforeTheStaleBoundAsync();
+        call.LegEndsDuringTheNextQuery(call.ReplayAnswerAsync);
+
+        await call.Rig.RunAsync(RescueReplayRig.SweepInterval);
+
+        (await call.AssertEscalatedOnceAsync()).Should().Contain("observed_outcome", "answered", "an expired outcome is named, never applied");
+        await call.AssertSettledForGoodAsync();
+    }
+
+    [Fact]
+    public async Task Deadline_ShouldEscalateNoOutcomeWithNoSecondCall_WhenTheBusyIsDecidedOnlyAfterTheSweepThatFoundNoChannel()
+    {
+        // The accepted limit (design, Risks): Asterisk already dropped the leg and this replica has not heard its outcome yet.
+        using var call = await DialedRescue.CreateAsync();
+        call.LegIs("Ringing");
+        await call.RunToFirstSweepAfterTheDeadlineAsync();
+        call.LegEnded();
+
+        await call.Rig.Worker.SweepOnceAsync(CancellationToken.None);
+        await call.ReplayBusyAsync();
+        await call.Rig.RunAsync(TimeSpan.FromSeconds(70));
+
+        await call.AssertEscalatedOnceAsync();
+        call.Rig.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "no_outcome");
+        (await call.RowAsync()).Should().BeNull();
+        await call.AssertSettledForGoodAsync();
+    }
+
     [Fact]
     public async Task Outcome_ShouldLinkAndResolveOnce_WhenTheCustomerAnswersAfterAnUndecidedDeadline()
     {
@@ -916,6 +1020,17 @@ internal sealed class DialedRescue : IDisposable
     /// <summary>Asterisk knows no channel by the dialed leg's id (the replay connection's default answer).</summary>
     public void LegEnded() => Rig.Connection.OnGetVar = null;
 
+    /// <summary>
+    /// The leg ends while Asterisk is asked about it: <paramref name="during"/> runs to its end inside the next query, which
+    /// then answers "No such channel", as every later one does.
+    /// </summary>
+    public void LegEndsDuringTheNextQuery(Func<Task> during) => Rig.Connection.OnGetVar = _ =>
+    {
+        LegEnded();
+        Task.Run(during).GetAwaiter().GetResult();            // off the test's synchronization context
+        return null;
+    };
+
     /// <summary>This pod holds a session of the call that has not ended, by default one that reached the queue.</summary>
     public void HoldLiveSession(CallSessionState state = CallSessionState.Queued)
     {
@@ -979,6 +1094,17 @@ internal sealed class DialedRescue : IDisposable
         row.VoiceLinkedId.Should().Be(Entry.ChannelId);
         Store.RescueLinks.Should().Be(1, "the row is linked once");
         _logs.Records.Count(r => r.EventId.Id == RowLinkedEventId).Should().Be(_linkedByTheBridge ? 0 : 1, "one 9192 for a link the outcome wrote");
+    }
+
+    /// <summary>One <c>failed</c> of class busy and nothing else audited, the busy call's row removed, and one second call.</summary>
+    public async Task AssertBusyAppliedOnceAndCalledAgainAsync()
+    {
+        Rig.AuditsOf("conversation.callback.escalated").Should().BeEmpty("the busy was observed, so the attempt has an outcome");
+        Rig.AuditsOf("conversation.callback.failed").Should().ContainSingle().Which.Should().Contain("outcome_class", "busy");
+        Rig.AuditsOf("conversation.callback.enqueued").Should().BeEmpty();
+        Rig.Dials.Should().HaveCount(2, "a busy line is called a second time, once");
+        Rig.Observer.IsTracking(Entry.ActionId).Should().BeFalse("the outcome was applied");
+        (await RowAsync()).Should().BeNull();
     }
 
     /// <summary>One <c>escalated</c> with reason <c>no_outcome</c>, the original stuck and never resolved; returns that audit.</summary>
