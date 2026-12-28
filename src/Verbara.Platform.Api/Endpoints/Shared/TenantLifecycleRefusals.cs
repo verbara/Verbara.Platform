@@ -8,10 +8,12 @@ namespace Verbara.Platform.Api.Endpoints.Shared;
 internal static class TenantLifecycleRefusals
 {
     /// <summary>
-    /// 409: the request would move a <c>Deleted</c> tenant to another status. Answered by
+    /// 409: the request would move a <c>Deleted</c> tenant to another status or open an invoice for it. Answered by
     /// <c>POST /management/tenants/{id}/activate</c>, <c>POST /management/tenants/{id}/suspend</c>,
     /// <c>PUT /management/tenants/{id}</c>, <c>POST /partner/customers/{customerId}/activate</c>,
-    /// <c>POST /partner/customers/{customerId}/suspend</c>, <c>POST /management/invoices/{invoiceId}/pay</c> and
+    /// <c>POST /partner/customers/{customerId}/suspend</c>, <c>POST /management/invoices/generate</c>,
+    /// <c>POST /management/invoices/{id}/issue</c>, <c>POST /management/invoices/{invoiceId}/pay</c>,
+    /// <c>POST /partner/customers/{customerId}/invoices/generate</c> and
     /// <c>POST /setup</c> (a customer id that names a deleted tenant).
     /// </summary>
     public const string Deleted = "tenant-deleted";

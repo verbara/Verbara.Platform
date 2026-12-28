@@ -35,7 +35,9 @@ internal static class PartnerBillingEndpoints
             .RequireAuthorization("partner:billing:manage")
             .Produces<PartnerGenerateInvoiceResponse>(StatusCodes.Status201Created)
             .Produces<CurrencyInvalidRefusal>(StatusCodes.Status400BadRequest)
-            .Produces<CurrencyMismatchRefusal>(StatusCodes.Status400BadRequest);
+            .Produces<CurrencyMismatchRefusal>(StatusCodes.Status400BadRequest)
+            // 409 tenant-deleted: a Deleted customer gets no new open invoice (tenant-delete-settles-billing).
+            .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
         group.MapGet("/customers/{customerId}/usage", GetCustomerUsage)
             .RequireAuthorization("partner:billing:view");
 
@@ -191,6 +193,9 @@ internal static class PartnerBillingEndpoints
         var customer = await tenantStore.GetAsync(customerId, ct);
         if (customer is null || customer.ParentTenantId != callerTenantId)
             return Results.NotFound();
+
+        if (customer.Status == TenantStatus.Deleted)
+            return Results.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
 
         var now = clock.UtcNow;
         var periodStart = from.ToUtcInstant() ?? new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
