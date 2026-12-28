@@ -171,10 +171,13 @@ public sealed class CallbackRescueOutcomeApplierTests
         (await rig.RowAsync(entry))!.State.Should().Be(rowState, "a row an agent took is never removed, whoever calls");
     }
 
-    [Fact]
-    public async Task ApplyOutcomeAsync_ShouldRemoveTheRowAgainAfterRowSettle_WhenASaveReCreatedItAfterTheRemoval()
+    [Theory]
+    [InlineData(5)]                                           // the default
+    [InlineData(1)]                                           // the bounds of the setting: the delay is the configured one
+    [InlineData(30)]
+    public async Task ApplyOutcomeAsync_ShouldRemoveTheRowAgainAfterRowSettle_WhenASaveReCreatedItAfterTheRemoval(int rowSettleSeconds)
     {
-        using var rig = new OutcomeApplierRig();
+        using var rig = new OutcomeApplierRig(rowSettle: TimeSpan.FromSeconds(rowSettleSeconds));
         var entry = await rig.SeedAttemptAsync(rowLinkedId: "linked");
         var loadedByTheBridge = ProbeConversationStore.Copy(await rig.RowAsync(entry))!;
 
@@ -187,7 +190,8 @@ public sealed class CallbackRescueOutcomeApplierTests
         rig.Time.Advance(rig.Rescue.RowSettle - TimeSpan.FromMilliseconds(1));
         await rig.Applier.WhenIdleAsync();
         (await rig.RowAsync(entry)).Should().NotBeNull("the repeat waits for VoiceRescue:RowSettle");
-        await rig.PassRowSettleAsync();
+        rig.Time.Advance(TimeSpan.FromMilliseconds(1));
+        await rig.Applier.WhenIdleAsync();
 
         (await rig.RowAsync(entry)).Should().BeNull("the settle repeat removes what the bridge re-created");
     }

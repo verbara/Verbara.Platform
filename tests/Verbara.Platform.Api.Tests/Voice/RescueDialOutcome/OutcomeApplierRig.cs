@@ -26,8 +26,11 @@ internal sealed class OutcomeApplierRig : IDisposable
     public static readonly DateTimeOffset Start = new(2026, 12, 22, 10, 0, 0, TimeSpan.Zero);
 
     public OutcomeApplierRig(
-        IConversationStore? store = null, DateTimeOffset? start = null, ILogger<CallbackRescueOutcomeApplier>? logger = null)
+        IConversationStore? store = null, DateTimeOffset? start = null, ILogger<CallbackRescueOutcomeApplier>? logger = null,
+        TimeSpan? rowSettle = null)
     {
+        if (rowSettle is { } settle)
+            Rescue.RowSettle = settle;
         Store = store ?? new InMemoryConversationStore();
         Time = new FakeTimeProvider(start ?? Start);
         Applier = new CallbackRescueOutcomeApplier(
