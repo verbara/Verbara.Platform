@@ -29,7 +29,7 @@ namespace Verbara.Platform.Api.Tests.Services;
 /// the dial with the outcome observer before it is sent, and classes the executor's result as accepted, unsent, uncertain
 /// or refused by design D8's table.
 /// </summary>
-public sealed class CallbackOriginatorTests
+public sealed class CallbackOriginatorTests : IDisposable
 {
     private const string Tenant = "t1";
     private const string DefaultTrunk = "pstn-default";
@@ -71,6 +71,16 @@ public sealed class CallbackOriginatorTests
     private static readonly DateTimeOffset StartedAt = DateTimeOffset.UnixEpoch + TimeSpan.FromMinutes(1);
     private static readonly DateTimeOffset Deadline = RescueDialEntry.DeadlineFor(StartedAt, TimeSpan.FromSeconds(30));
 
+    private readonly List<LoggerFactory> _loggers = [];
+
+    public void Dispose() => _loggers.ForEach(factory => factory.Dispose());
+
+    private ILogger<CallbackOriginator> LoggerInto(LogRecordCapture logs)
+    {
+        _loggers.Add(new LoggerFactory([logs]));
+        return _loggers[^1].CreateLogger<CallbackOriginator>();
+    }
+
     private CallbackOriginator CreateService(
         FakeRouteStore? routes = null,
         string? defaultTrunk = DefaultTrunk,
@@ -78,7 +88,7 @@ public sealed class CallbackOriginatorTests
         LogRecordCapture? logs = null) =>
         new(_conversations, _queues, _tenants, _contacts, executor ?? _executor, Resolver(routes, _trunks, defaultTrunk),
             _registry, _clock,
-            logs is null ? NullLogger<CallbackOriginator>.Instance : new LoggerFactory([logs]).CreateLogger<CallbackOriginator>());
+            logs is null ? NullLogger<CallbackOriginator>.Instance : LoggerInto(logs));
 
     private string DialId => "rescue-" + _rescueId.Value;
 

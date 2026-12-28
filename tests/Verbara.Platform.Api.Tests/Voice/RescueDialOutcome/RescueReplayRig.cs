@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -267,12 +266,9 @@ internal sealed class RescueReplayRig : IDisposable
     {
         var session = new CallSession(sessionId, linkedId, PrimaryNode, CallDirection.Inbound);
         if (state != CallSessionState.Created)
-            SetState(session, state);                         // the session manager's own write; its setter is internal to the Sdk
+            typeof(CallSession).GetProperty(nameof(CallSession.State))!.SetValue(session, state); // the session manager's own write; its setter is internal to the Sdk
         return session;
     }
-
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_State")]
-    private static extern void SetState(CallSession session, CallSessionState state);
 
     /// <summary>
     /// Yields between steps. <see cref="FakeTimeProvider.Advance"/> runs due timer callbacks on the calling thread, so

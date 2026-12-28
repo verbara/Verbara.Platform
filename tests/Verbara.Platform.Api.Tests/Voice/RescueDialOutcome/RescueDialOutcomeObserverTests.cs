@@ -480,7 +480,9 @@ public sealed class RescueDialOutcomeObserverTests : IDisposable
         _h.Sink.OnDelivery = _ =>
         {
             deliveredAt.Add((_h.Time.GetUtcNow() - start).TotalSeconds);
-            return throws ? throw new InvalidOperationException("the store is down") : false;
+            if (throws)
+                throw new InvalidOperationException("the store is down");
+            return false;
         };
         var entry = _h.Register();
 

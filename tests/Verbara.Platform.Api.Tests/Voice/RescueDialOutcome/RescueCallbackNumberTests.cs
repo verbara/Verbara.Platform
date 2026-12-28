@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using FluentAssertions.Execution;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute.ReturnsExtensions;
 using NSubstitute;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.Sse;
@@ -435,7 +436,7 @@ internal sealed class RescueCallWorld : IDisposable
     /// </summary>
     public async Task<Conversation> EnterCsatStepWithNoSessionAsync(string linkedId)
     {
-        _sessions.GetByLinkedId(linkedId).Returns((CallSession?)null);
+        _sessions.GetByLinkedId(linkedId).ReturnsNull();
         var id = await SeedAsync(ConversationState.Active, OutboundNumber, c => c.VoiceLinkedId = linkedId, pending: false);
 
         await _bridge.EnterCsatStepAsync(Rig.Tenant.Value, linkedId, TrunkLeg, CancellationToken.None);

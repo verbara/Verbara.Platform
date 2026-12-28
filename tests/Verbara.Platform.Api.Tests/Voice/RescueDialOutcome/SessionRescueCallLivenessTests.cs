@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute.ReturnsExtensions;
 using NSubstitute;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.Logging;
@@ -38,7 +39,7 @@ public sealed class SessionRescueCallLivenessTests : IDisposable
     public SessionRescueCallLivenessTests()
     {
         _loggers = new LoggerFactory([_logs]);
-        _sessions.GetByLinkedId(Arg.Any<string>()).Returns((CallSession?)null);
+        _sessions.GetByLinkedId(Arg.Any<string>()).ReturnsNull();
         _sut = new SessionRescueCallLiveness(_sessions, _pool, _time, _loggers.CreateLogger<SessionRescueCallLiveness>());
     }
 

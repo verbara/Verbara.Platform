@@ -174,11 +174,12 @@ public abstract class RescueCancelLookupStoreContract
         // higher id, so an order by id alone picks the wrong one.
         var store = await NewStoreAsync();
         var (contact, original) = await SeedChainAsync(store);
-        var (state, configure) = kind switch
+        var state = kind == RescueReturnKind.Returned ? ConversationState.Active : ConversationState.WrapUp;
+        Action<Conversation>? configure = kind switch
         {
-            RescueReturnKind.Returned => (ConversationState.Active, (Action<Conversation>?)null),
-            RescueReturnKind.Pending => (ConversationState.WrapUp, OrdinaryDrop),
-            _ => (ConversationState.WrapUp, TakenDrop),
+            RescueReturnKind.Returned => null,
+            RescueReturnKind.Pending => OrdinaryDrop,
+            _ => TakenDrop,
         };
         await SeedAsync(store, NewConversation(
             contact, state, createdAt: Dropped + TimeSpan.FromSeconds(10), configure: configure, id: "conv-z-older"));
