@@ -37,8 +37,6 @@
   <ItemGroup>
     <!-- The widened-window decorator of the queue enumeration, driven through the wrap-up refresh. -->
     <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\DeleteAfterFirstPageQueueStore.cs" Link="DeleteAfterFirstPageQueueStore.cs" />
-    <!-- rescue-callback-follow-ups 1.2: the red-first marker; task 3.1 deletes it. -->
-    <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\RedFirstFactAttribute.cs" Link="RedFirstFactAttribute.cs" />
   </ItemGroup>
 
   <ItemGroup>
