@@ -59,8 +59,9 @@ docker cp "$(docker compose -f docker/docker-compose.full.yml ps -aq platform-ap
 The Api stays stopped until the `up`, so no upload is missed. If `docker cp` answers that it could not find
 `/app/media`, nothing was uploaded.
 
-**Copy them into the bucket** once the store runs. From `./media-out`, on the full stack (for production, use its
-compose file):
+**Copy them into the bucket** once the store runs. If you set `MINIO_ROOT_USER`, write that name in place of `minioadmin`
+in the two commands below; with the wrong one `mcli` stops with `The Access Key Id you provided does not exist` and copies
+nothing. From `./media-out`, on the full stack (for production, use its compose file):
 
 ```sh
 docker run --rm -e PW='<MINIO_ROOT_PASSWORD>' -v "$PWD/media-out":/src/media:ro \
