@@ -23,8 +23,10 @@ internal sealed class PostgresDunningStore : IDunningStore
 
     public async Task<DunningRecord?> GetActiveAsync(string tenantId, CancellationToken ct = default)
     {
-        var row = await _dataSource.QuerySingleOrDefaultAsync(
-            $"SELECT {SelectColumns} FROM dunning_records WHERE tenant_id = @TenantId AND is_active = TRUE",
+        // One active record per overdue invoice, so there may be several.
+        var row = await _dataSource.QueryFirstOrDefaultAsync(
+            $"SELECT {SelectColumns} FROM dunning_records WHERE tenant_id = @TenantId AND is_active = TRUE " +
+            "ORDER BY is_paused, started_at, dunning_id COLLATE \"C\" LIMIT 1",
             p => p.Add(new NpgsqlParameter("TenantId", tenantId)),
             DunningRecordRow.Map, ct);
 
@@ -79,6 +81,29 @@ internal sealed class PostgresDunningStore : IDunningStore
                 p.Add(new NpgsqlParameter("IsActive",     record.IsActive));
             },
             ct);
+    }
+
+    public async Task<IReadOnlyList<DunningPauseChange>> SetPausedAsync(
+        string tenantId, bool isPaused, CancellationToken ct = default)
+    {
+        // The rows are locked in one order before the write, so two calls for one tenant cannot deadlock; was_paused is
+        // the flag as read under that lock.
+        var rows = await _dataSource.QueryListAsync(
+            "WITH open_records AS (" +
+            "  SELECT dunning_id AS open_id, is_paused AS was_paused FROM dunning_records " +
+            "  WHERE tenant_id = @TenantId AND is_active = TRUE ORDER BY dunning_id FOR UPDATE), " +
+            "changed AS (" +
+            "  UPDATE dunning_records SET is_paused = @IsPaused, updated_at = NOW() FROM open_records " +
+            $"  WHERE dunning_id = open_id RETURNING {SelectColumns}, was_paused) " +
+            $"SELECT {SelectColumns}, was_paused FROM changed ORDER BY started_at, dunning_id COLLATE \"C\"",
+            p =>
+            {
+                p.Add(new NpgsqlParameter("TenantId", tenantId));
+                p.Add(new NpgsqlParameter("IsPaused", isPaused));
+            },
+            r => new DunningPauseChange(DunningRecordRow.Map(r).ToModel(), r.GetBoolean("was_paused")), ct);
+
+        return rows.ToList();
     }
 
     private sealed class DunningRecordRow

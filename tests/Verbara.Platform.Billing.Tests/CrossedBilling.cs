@@ -75,6 +75,9 @@ internal sealed class CrossedBilling : IInvoiceStore, IDunningStore
         return _invoices.SaveAsync(invoice, ct);
     }
 
+    public Task<IReadOnlyList<DunningPauseChange>> SetPausedAsync(
+        string tenantId, bool isPaused, CancellationToken ct = default) => _dunning.SetPausedAsync(tenantId, isPaused, ct);
+
     public Task UpsertAsync(DunningRecord record, CancellationToken ct = default)
     {
         RecordWrites.Add(record.CurrentStage);

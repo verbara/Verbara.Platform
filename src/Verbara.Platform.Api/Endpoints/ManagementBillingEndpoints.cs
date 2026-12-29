@@ -468,16 +468,7 @@ internal static class ManagementBillingEndpoints
         var record = await dunningStore.GetActiveAsync(id, ct);
         return record is null
             ? TypedResults.NotFound()
-            : TypedResults.Ok(new DunningRecordDto(
-                record.DunningId,
-                record.TenantId,
-                record.InvoiceId,
-                record.CurrentStage.ToString(),
-                record.StartedAt,
-                record.EscalatedAt,
-                record.ResolvedAt,
-                record.IsPaused,
-                record.IsActive));
+            : TypedResults.Ok(MapDunningToDto(record));
     }
 
     private static async Task<Results<Ok<DunningRecordDto>, NotFound, Conflict<DunningPartnerCustomerRefusal>>> PauseDunning(
@@ -491,40 +482,13 @@ internal static class ManagementBillingEndpoints
         if (await PartnerCustomerRefusalAsync(id, tenantStore, ct) is { } refusal)
             return TypedResults.Conflict(refusal);
 
-        var record = await dunningStore.GetActiveAsync(id, ct);
-        if (record is null)
-            return TypedResults.NotFound();
-
-        var wasPaused = record.IsPaused;
-        record.IsPaused = !record.IsPaused;
-        await dunningStore.UpsertAsync(record, ct);
-
-        // BILL-001: emit audit on dunning pause toggle.
-        await audit.RecordAsync(
-            new TenantId(id),
-            category: "billing",
-            action: BillingAuditEventTypes.DunningPaused,
-            severity: "warning",
-            actorId: ResolveActor(context),
-            actorType: "user",
-            targetId: id,
-            targetType: "tenant",
-            changes: AuditChanges.Of(
-                before: new DunningAudit(IsPaused: wasPaused),
-                after: new DunningAudit(IsPaused: record.IsPaused), ApiJsonContext.Default.DunningAudit),
-            metadata: BuildMetadataWithDunning(context, id, record.DunningId),
-            ct: ct);
-
-        return TypedResults.Ok(new DunningRecordDto(
-            record.DunningId,
-            record.TenantId,
-            record.InvoiceId,
-            record.CurrentStage.ToString(),
-            record.StartedAt,
-            record.EscalatedAt,
-            record.ResolvedAt,
-            record.IsPaused,
-            record.IsActive));
+        // A toggle over all of the tenant's active records: while one still runs they are all paused, and when every one
+        // is paused (GetActiveAsync then answers a paused one) they all run again.
+        var leading = await dunningStore.GetActiveAsync(id, ct);
+        return leading is null
+            ? TypedResults.NotFound()
+            : await SetDunningPausedAsync(
+                context, id, !leading.IsPaused, BillingAuditEventTypes.DunningPaused, "warning", dunningStore, audit, ct);
     }
 
     /// <summary>
@@ -545,39 +509,42 @@ internal static class ManagementBillingEndpoints
         if (await PartnerCustomerRefusalAsync(id, tenantStore, ct) is { } refusal)
             return TypedResults.Conflict(refusal);
 
-        var record = await dunningStore.GetActiveAsync(id, ct);
-        if (record is null)
+        return await SetDunningPausedAsync(
+            context, id, isPaused: false, BillingAuditEventTypes.DunningResumed, "info", dunningStore, audit, ct);
+    }
+
+    /// <summary>
+    /// Pauses or resumes every active dunning record of the tenant, one per overdue invoice, with one audit entry each.
+    /// Pausing only one would leave the others escalating to the tenant's suspension.
+    /// </summary>
+    private static async Task<Results<Ok<DunningRecordDto>, NotFound, Conflict<DunningPartnerCustomerRefusal>>> SetDunningPausedAsync(
+        HttpContext context, string id, bool isPaused, string action, string severity,
+        IDunningStore dunningStore, IAuditService audit, CancellationToken ct)
+    {
+        var changes = await dunningStore.SetPausedAsync(id, isPaused, ct);
+        if (changes.Count == 0)
             return TypedResults.NotFound();
 
-        var wasPaused = record.IsPaused;
-        record.IsPaused = false;
-        await dunningStore.UpsertAsync(record, ct);
+        // BILL-001: emit audit on dunning pause and resume.
+        foreach (var (record, wasPaused) in changes)
+        {
+            await audit.RecordAsync(
+                new TenantId(id),
+                category: "billing",
+                action: action,
+                severity: severity,
+                actorId: ResolveActor(context),
+                actorType: "user",
+                targetId: id,
+                targetType: "tenant",
+                changes: AuditChanges.Of(
+                    before: new DunningAudit(IsPaused: wasPaused),
+                    after: new DunningAudit(IsPaused: record.IsPaused), ApiJsonContext.Default.DunningAudit),
+                metadata: BuildMetadataWithDunning(context, id, record.DunningId),
+                ct: ct);
+        }
 
-        await audit.RecordAsync(
-            new TenantId(id),
-            category: "billing",
-            action: BillingAuditEventTypes.DunningResumed,
-            severity: "info",
-            actorId: ResolveActor(context),
-            actorType: "user",
-            targetId: id,
-            targetType: "tenant",
-            changes: AuditChanges.Of(
-                before: new DunningAudit(IsPaused: wasPaused),
-                after: new DunningAudit(IsPaused: record.IsPaused), ApiJsonContext.Default.DunningAudit),
-            metadata: BuildMetadataWithDunning(context, id, record.DunningId),
-            ct: ct);
-
-        return TypedResults.Ok(new DunningRecordDto(
-            record.DunningId,
-            record.TenantId,
-            record.InvoiceId,
-            record.CurrentStage.ToString(),
-            record.StartedAt,
-            record.EscalatedAt,
-            record.ResolvedAt,
-            record.IsPaused,
-            record.IsActive));
+        return TypedResults.Ok(MapDunningToDto(changes[0].Record));
     }
 
     private static async Task<Results<Ok<MessageResponse>, BadRequest<ErrorResponse>, NotFound, Conflict<ErrorResponse>>> PayInvoice(
@@ -724,6 +691,10 @@ internal static class ManagementBillingEndpoints
     }
 
     // ─── Mapping Helpers ─────────────────────────────────────────────────────────
+
+    private static DunningRecordDto MapDunningToDto(DunningRecord record) => new(
+        record.DunningId, record.TenantId, record.InvoiceId, record.CurrentStage.ToString(),
+        record.StartedAt, record.EscalatedAt, record.ResolvedAt, record.IsPaused, record.IsActive);
 
     private static RateCardDto MapRateCardToDto(RateCard rc) => new(
         rc.RateCardId.Value, rc.TenantId.Value, rc.Name, rc.Currency,

@@ -9,7 +9,10 @@ internal sealed class InMemoryDunningStore : IDunningStore
     private readonly ConcurrentDictionary<string, DunningRecord> _store = new();
 
     public Task<DunningRecord?> GetActiveAsync(string tenantId, CancellationToken ct = default) =>
-        Task.FromResult(CopyOrNull(_store.Values.FirstOrDefault(r => r.TenantId == tenantId && r.IsActive)));
+        Task.FromResult(CopyOrNull(_store.Values
+            .Where(r => r.TenantId == tenantId && r.IsActive)
+            .OrderBy(r => r.IsPaused).ThenBy(r => r.StartedAt).ThenBy(r => r.DunningId, StringComparer.Ordinal)
+            .FirstOrDefault()));
 
     public Task<DunningRecord?> GetByInvoiceAsync(string invoiceId, CancellationToken ct = default) =>
         Task.FromResult(CopyOrNull(_store.Values.FirstOrDefault(r => r.InvoiceId == invoiceId)));
@@ -26,6 +29,28 @@ internal sealed class InMemoryDunningStore : IDunningStore
         // A closed record stays as it is, as PostgresDunningStore's conflict branch leaves it.
         _store.AddOrUpdate(record.DunningId, copy, (_, stored) => stored.IsActive ? copy : stored);
         return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<DunningPauseChange>> SetPausedAsync(
+        string tenantId, bool isPaused, CancellationToken ct = default)
+    {
+        var changes = new List<DunningPauseChange>();
+        foreach (var id in _store.Values.Where(r => r.TenantId == tenantId).Select(r => r.DunningId))
+        {
+            while (_store.TryGetValue(id, out var stored) && stored.IsActive)
+            {
+                var after = Copy(stored);
+                after.IsPaused = isPaused;
+                if (!_store.TryUpdate(id, after, stored))
+                    continue;
+                changes.Add(new DunningPauseChange(Copy(after), stored.IsPaused));
+                break;
+            }
+        }
+
+        return Task.FromResult<IReadOnlyList<DunningPauseChange>>(changes
+            .OrderBy(c => c.Record.StartedAt).ThenBy(c => c.Record.DunningId, StringComparer.Ordinal)
+            .ToList());
     }
 
     /// <summary>
