@@ -1,0 +1,94 @@
+{
+  "_comment": "rescue-callback-follow-ups task 0.8 (audit round 8, F1; M-wire): what Asterisk answered to GetVar CHANNEL(state) with Channel = the dialed leg's pre-assigned channel id while nobody had answered it, by what the carrier had sent, plus one answer after the 200 and two after the hangup. 'frame' is verbatim as the lab's AMI client split it, without the blank line that ends an AMI message; 'line' is its line in the source file. Substituted at replay, and only this: the value of ActionID. Captured after the code they test was first written.",
+  "source": "verbara-lab platform/voice-second-connection/results/2026-12-28-14fae0c4 (skeptic CONFIRMADO, commit ba7549fe9), getvar-frames.jsonl sha256 f0edd5fd7f01f92d51152bd168247300211d0fade34229841beef84379036fce; Asterisk 22.9.0 sha256:6a084172c927633ff0590d9182c0691f891d6a719d707fb9417c7bcae19708a6",
+  "frames": [
+    {
+      "arm": "noresponse",
+      "moment": "unanswered",
+      "sipReceived": "nothing (carrier paused)",
+      "line": 28,
+      "actionId": "q-unanswered1-dialed-getvar-6",
+      "frame": "Response: Success\r\nActionID: q-unanswered1-dialed-getvar-6\r\nVariable: CHANNEL(state)\r\nValue: Down"
+    },
+    {
+      "arm": "trying",
+      "moment": "unanswered",
+      "sipReceived": "100",
+      "line": 12,
+      "actionId": "q-unanswered1-dialed-getvar-3",
+      "frame": "Response: Success\r\nActionID: q-unanswered1-dialed-getvar-3\r\nVariable: CHANNEL(state)\r\nValue: Down"
+    },
+    {
+      "arm": "ringing",
+      "moment": "unanswered",
+      "sipReceived": "100, 180",
+      "line": 23,
+      "actionId": "q-unanswered1-dialed-getvar-5",
+      "frame": "Response: Success\r\nActionID: q-unanswered1-dialed-getvar-5\r\nVariable: CHANNEL(state)\r\nValue: Ringing"
+    },
+    {
+      "arm": "early183",
+      "moment": "unanswered",
+      "sipReceived": "100, 183 with SDP, RTP flowing",
+      "line": 33,
+      "actionId": "q-unanswered1-dialed-getvar-7",
+      "frame": "Response: Success\r\nActionID: q-unanswered1-dialed-getvar-7\r\nVariable: CHANNEL(state)\r\nValue: Down"
+    },
+    {
+      "arm": "ring183",
+      "moment": "unanswered",
+      "sipReceived": "100, 180, 183 with SDP, RTP flowing",
+      "line": 7,
+      "actionId": "q-unanswered1-dialed-getvar-2",
+      "frame": "Response: Success\r\nActionID: q-unanswered1-dialed-getvar-2\r\nVariable: CHANNEL(state)\r\nValue: Ringing"
+    },
+    {
+      "arm": "answered",
+      "moment": "unanswered",
+      "sipReceived": "100, 180",
+      "line": 38,
+      "actionId": "q-unanswered1-dialed-getvar-8",
+      "frame": "Response: Success\r\nActionID: q-unanswered1-dialed-getvar-8\r\nVariable: CHANNEL(state)\r\nValue: Ringing"
+    },
+    {
+      "arm": "busy",
+      "moment": "unanswered",
+      "sipReceived": "100, 180 (the 486 comes later)",
+      "line": 3,
+      "actionId": "q-poll-probe-1-1",
+      "frame": "Response: Success\r\nActionID: q-poll-probe-1-1\r\nVariable: CHANNEL(state)\r\nValue: Ringing"
+    },
+    {
+      "arm": "noanswer",
+      "moment": "unanswered",
+      "sipReceived": "100, 180 (dut gives up at 30 s)",
+      "line": 19,
+      "actionId": "q-poll-probe-4-1",
+      "frame": "Response: Success\r\nActionID: q-poll-probe-4-1\r\nVariable: CHANNEL(state)\r\nValue: Ringing"
+    },
+    {
+      "arm": "answered",
+      "moment": "up",
+      "sipReceived": "100, 180, 200",
+      "line": 40,
+      "actionId": "q-up1-dialed-getvar-8",
+      "frame": "Response: Success\r\nActionID: q-up1-dialed-getvar-8\r\nVariable: CHANNEL(state)\r\nValue: Up"
+    },
+    {
+      "arm": "early183",
+      "moment": "gone",
+      "sipReceived": "n/a: 1 s after the Hangup",
+      "line": 36,
+      "actionId": "q-gone-dialed-getvar-7",
+      "frame": "Response: Error\r\nActionID: q-gone-dialed-getvar-7\r\nMessage: No such channel"
+    },
+    {
+      "arm": "busy",
+      "moment": "gone",
+      "sipReceived": "n/a: 1 s after the Hangup",
+      "line": 1,
+      "actionId": "q-gone-dialed-getvar-1",
+      "frame": "Response: Error\r\nActionID: q-gone-dialed-getvar-1\r\nMessage: No such channel"
+    }
+  ]
+}

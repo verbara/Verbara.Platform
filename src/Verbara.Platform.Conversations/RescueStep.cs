@@ -1,3 +1,5 @@
+using Verbara.Platform.Core;
+
 namespace Verbara.Platform.Conversations;
 
 /// <summary>
@@ -10,13 +12,23 @@ public static class CallbackRescueKeys
     /// <summary><c>"true"</c> while the rescue evaluates or owns the original (stamped by the voice bridge on a drop).</summary>
     public const string PendingCallbackEval = "pendingCallbackEval";
 
+    /// <summary>
+    /// <c>"true"</c> when the agent's leg of the dropped call ended abnormally, <c>"false"</c> when it ended normally
+    /// (stamped by the voice bridge together with <see cref="PendingCallbackEval"/>).
+    /// </summary>
+    public const string AgentLegAbnormal = "agentLegAbnormal";
+
     /// <summary><c>"true"</c> once the rescue escalated the original to the supervisor.</summary>
     public const string CallbackStuck = "callbackStuck";
 
     /// <summary><c>"true"</c> once the worker found the drop worth a rescue (design D10's take step).</summary>
     public const string CallbackRescueTaken = "callbackRescueTaken";
 
-    /// <summary>The number of rescue calls counted so far, invariant-culture digits; absent before the first call (read as 0).</summary>
+    /// <summary>
+    /// The number of rescue calls counted so far for this drop, invariant-culture digits; absent before the first call (read as
+    /// 0). A rescue row is saved with the attempt number of its own call, which belongs to the earlier drop: the take step of
+    /// the row's own drop resets it to 0 (rescue-callback-follow-ups, design D5).
+    /// </summary>
     public const string CallbackAttempts = "callbackAttempts";
 
     /// <summary>The id of the rescue conversation of the attempt in flight (design D2).</summary>
@@ -43,12 +55,27 @@ public static class CallbackRescueKeys
     /// <summary>When the rescue evaluation started (the drop, or the supervisor re-arm), round-trip format; the grace counts from it.</summary>
     public const string EvalSince = "callbackEvalSince";
 
+    /// <summary>
+    /// The instant of the drop the rescue is for, round-trip format, written by the take step (or, for an original an earlier
+    /// image took or escalated, by its re-arm); unlike <see cref="EvalSince"/>, a re-arm keeps it. A
+    /// conversation of the contact created before it is not the customer being back (rescue-callback-follow-ups, design D1).
+    /// When absent, <see cref="EvalSince"/> stands in.
+    /// </summary>
+    public const string DroppedAt = "callbackDroppedAt";
+
+    /// <summary>
+    /// On a rescue row, the normalized number its rescue call dialed (written by the originator before the Originate): the only
+    /// number a drop of that call is called back on. The caller id its leg announces is the tenant's own, not the customer's
+    /// (rescue-callback-follow-ups, design D12).
+    /// </summary>
+    public const string RescueDialedNumber = "rescueDialedNumber";
+
     /// <summary><c>"true"</c> once an answered rescue call reached the origin queue (design D3's answered row).</summary>
     public const string Enqueued = "callbackEnqueued";
 
     /// <summary>
     /// <c>"true"</c> once the rescue was cancelled because the customer was already back in another open conversation
-    /// (design D7).
+    /// (design D7), or because a newer drop of the customer superseded it (rescue-callback-follow-ups, design D2).
     /// </summary>
     public const string Cancelled = "callbackCancelled";
 
@@ -183,6 +210,28 @@ public sealed record RescueStepChange
 }
 
 /// <summary>
+/// What <see cref="IConversationStore.FindOpenOutsideRescueChainAsync"/> found for the contact of a dropped original
+/// (rescue-callback-follow-ups, design D1, D2). The values are in precedence order, lowest first, and the stores order by
+/// them.
+/// </summary>
+public enum RescueReturnKind
+{
+    /// <summary>The customer is back in another conversation: the rescue is cancelled.</summary>
+    Returned = 0,
+
+    /// <summary>A newer wrap-up of the customer, ordinary or after an abnormal drop, is not decided yet: the rescue waits.</summary>
+    Pending = 1,
+
+    /// <summary>The rescue took or escalated a newer drop of the customer: the older rescue is cancelled in its favour.</summary>
+    Superseded = 2,
+}
+
+/// <summary>The conversation that decides a rescue before its next call, and how it decides it.</summary>
+/// <param name="ConversationId">The other conversation of the contact.</param>
+/// <param name="Kind">What that conversation means for the rescue.</param>
+public sealed record RescueReturnLookup(EntityId ConversationId, RescueReturnKind Kind);
+
+/// <summary>
 /// The rescue conversation a rescue call is placed for (rescue-callback-follows-the-dial-outcome, design D11's removal
 /// rule): its marker and the states <see cref="IConversationStore.TryRemoveRescueRowAsync"/> may remove it in.
 /// </summary>
@@ -199,6 +248,14 @@ public static class CallbackRescueRow
     /// rows of one rescue chain are the ones whose value is that original's id.
     /// </summary>
     public const string RescuedFromKey = "rescuedFrom";
+
+    /// <summary>Whether <paramref name="conversation"/> is a rescue row, whatever its state.</summary>
+    public static bool IsRescueRow(Conversation conversation)
+    {
+        ArgumentNullException.ThrowIfNull(conversation);
+        return conversation.Metadata.TryGetValue(DirectionKey, out var direction)
+            && string.Equals(direction, Direction, StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// The only states a rescue row may be removed in: never offered to an agent (<c>Queued</c>), or left without one

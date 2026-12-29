@@ -24,6 +24,7 @@ public sealed class VoiceRescueOptionsTests
         options.RescueWindow.Should().Be(TimeSpan.FromMinutes(10));
         options.HangupCauseWait.Should().Be(TimeSpan.FromSeconds(2));
         options.RowSettle.Should().Be(TimeSpan.FromSeconds(5));
+        options.OutcomeApplyRetryDelays.Should().Equal(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -35,6 +36,7 @@ public sealed class VoiceRescueOptionsTests
         VoiceRescueOptionsSetup.RescueWindowKey.Should().Be("VoiceRescue:RescueWindow");
         VoiceRescueOptionsSetup.HangupCauseWaitKey.Should().Be("VoiceRescue:HangupCauseWait");
         VoiceRescueOptionsSetup.RowSettleKey.Should().Be("VoiceRescue:RowSettle");
+        VoiceRescueOptionsSetup.OutcomeApplyRetryDelaysKey.Should().Be("VoiceRescue:OutcomeApplyRetryDelays");
     }
 
     [Fact]
@@ -50,6 +52,8 @@ public sealed class VoiceRescueOptionsTests
             ["VoiceRescue:RescueWindow"] = "00:20:00",
             ["VoiceRescue:HangupCauseWait"] = "00:00:10",
             ["VoiceRescue:RowSettle"] = "00:00:01",
+            ["VoiceRescue:OutcomeApplyRetryDelays:0"] = "00:00:00.5",
+            ["VoiceRescue:OutcomeApplyRetryDelays:1"] = "00:00:30",
         }), options);
 
         options.RetryDelays.Should().Equal(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(30));
@@ -57,6 +61,7 @@ public sealed class VoiceRescueOptionsTests
         options.RescueWindow.Should().Be(TimeSpan.FromMinutes(20));
         options.HangupCauseWait.Should().Be(TimeSpan.FromSeconds(10));
         options.RowSettle.Should().Be(TimeSpan.FromSeconds(1));
+        options.OutcomeApplyRetryDelays.Should().Equal(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30));
     }
 
     [Fact]
@@ -69,9 +74,11 @@ public sealed class VoiceRescueOptionsTests
             ["VoiceRescue:RetryDelays:0"] = "",
             ["VoiceRescue:RetryDelays:1"] = " ",
             ["VoiceRescue:HangupCauseWait"] = "",
+            ["VoiceRescue:OutcomeApplyRetryDelays:0"] = "",
         }), options);
 
         options.RetryDelays.Should().Equal(VoiceRescueOptions.DefaultRetryDelays);
+        options.OutcomeApplyRetryDelays.Should().Equal(VoiceRescueOptions.DefaultOutcomeApplyRetryDelays);
         options.HangupCauseWait.Should().Be(TimeSpan.FromSeconds(2));
     }
 
@@ -92,6 +99,9 @@ public sealed class VoiceRescueOptionsTests
     [InlineData("VoiceRescue:HangupCauseWait", "00:00:11")]
     [InlineData("VoiceRescue:HangupCauseWait", "2")] // a bare number reads as days, so it is refused, not taken as 2 s
     [InlineData("VoiceRescue:RowSettle", "00:00:31")]
+    [InlineData("VoiceRescue:OutcomeApplyRetryDelays:0", "00:00:00.499")]
+    [InlineData("VoiceRescue:OutcomeApplyRetryDelays:0", "00:00:30.001")]
+    [InlineData("VoiceRescue:OutcomeApplyRetryDelays:0", "1")] // 1 day, as for RetryDelays
     public void Validator_ShouldFailNamingTheKey_WhenAValueIsOutOfRange(string key, string value)
     {
         var settings = new Dictionary<string, string?> { [key] = value };
@@ -128,6 +138,8 @@ public sealed class VoiceRescueOptionsTests
     [InlineData("VoiceRescue:RetryDelays:1", "5m")]
     [InlineData("VoiceRescue:RowSettle", "five seconds")]
     [InlineData("VoiceRescue:RetryDelays", "00:01:00,00:05:00")]
+    [InlineData("VoiceRescue:OutcomeApplyRetryDelays:0", "1s")]
+    [InlineData("VoiceRescue:OutcomeApplyRetryDelays", "00:00:01,00:00:03")]
     public void Validator_ShouldFailNamingTheKeyAndValue_WhenAValueIsUnparsable(string key, string value)
     {
         var settings = new Dictionary<string, string?> { [key] = value };
@@ -142,6 +154,34 @@ public sealed class VoiceRescueOptionsTests
             "a typo must not silently keep the default");
     }
 
+    [Theory]
+    [InlineData(1, "00:00:00.5")]
+    [InlineData(3, "00:00:30")]
+    public void Validator_ShouldAcceptTheOutcomeApplyDelays_WhenTheCountAndTheValuesAreAtTheirBounds(int count, string value)
+    {
+        Validate(OutcomeApplyDelays(count, value)).Succeeded.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Validator_ShouldFailNamingTheKey_WhenThereAreFourOutcomeApplyDelays()
+    {
+        var result = Validate(OutcomeApplyDelays(4, "00:00:01"));
+
+        result.Failures.Should().ContainSingle().Which.Should().Contain("VoiceRescue:OutcomeApplyRetryDelays")
+            .And.Contain("1 to 3").And.Contain("got 4");
+    }
+
+    [Fact]
+    public void Validator_ShouldFailNamingTheKey_WhenTheOutcomeApplyDelaysAreEmpty()
+    {
+        var options = new VoiceRescueOptions { OutcomeApplyRetryDelays = [] };
+
+        var result = new VoiceRescueOptionsValidator(Section(new Dictionary<string, string?>())).Validate(Options.DefaultName, options);
+
+        result.Failures.Should().ContainSingle().Which.Should().Contain("VoiceRescue:OutcomeApplyRetryDelays")
+            .And.Contain("1 to 3").And.Contain("got 0");
+    }
+
     [Fact]
     public void Host_ShouldResolveTheDefaults_WhenTheSectionIsAbsent()
     {
@@ -154,6 +194,7 @@ public sealed class VoiceRescueOptionsTests
         options.RescueWindow.Should().Be(TimeSpan.FromMinutes(10));
         options.HangupCauseWait.Should().Be(TimeSpan.FromSeconds(2));
         options.RowSettle.Should().Be(TimeSpan.FromSeconds(5));
+        options.OutcomeApplyRetryDelays.Should().Equal(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -176,6 +217,7 @@ public sealed class VoiceRescueOptionsTests
     [Theory]
     [InlineData("VoiceRescue:HangupCauseWait", "00:00:30")]
     [InlineData("VoiceRescue:RetryDelays:0", "00:00:10")]
+    [InlineData("VoiceRescue:OutcomeApplyRetryDelays:0", "00:00:31")]
     public void Host_ShouldFailStartupNamingTheKey_WhenAValueIsOutOfRange(string key, string value)
     {
         using var factory = Factory(new Dictionary<string, string?>
@@ -191,6 +233,9 @@ public sealed class VoiceRescueOptionsTests
             .Where(e => Flatten(e).Contains(key, StringComparison.Ordinal),
                 "the startup failure names the key so the deployer knows what to fix");
     }
+
+    private static Dictionary<string, string?> OutcomeApplyDelays(int count, string value) =>
+        Enumerable.Range(0, count).ToDictionary(i => $"VoiceRescue:OutcomeApplyRetryDelays:{i}", string? (_) => value);
 
     private static IConfiguration Section(IReadOnlyDictionary<string, string?> settings) =>
         new ConfigurationBuilder().AddInMemoryCollection(settings).Build().GetSection(VoiceRescueOptionsSetup.SectionName);

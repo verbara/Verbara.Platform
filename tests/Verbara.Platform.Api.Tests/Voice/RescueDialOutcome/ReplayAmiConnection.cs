@@ -20,6 +20,7 @@ internal sealed class ReplayAmiConnection : IAmiConnection
     private readonly Lock _gate = new();
     private readonly List<IObserver<ManagerEvent>> _observers = [];
     private readonly List<OriginateAction> _originates = [];
+    private readonly List<GetVarAction> _getVars = [];
     private int _actionSeq;
 
     /// <summary>The connection's state; a test sets it to take the primary voice connection down (task 2.8).</summary>
@@ -54,6 +55,22 @@ internal sealed class ReplayAmiConnection : IAmiConnection
     /// </summary>
     public Func<string, string?>? GetVarValue { get; set; }
 
+    /// <summary>
+    /// The answer to one <c>GetVar</c> (rescue-callback-follow-ups task 1.2: what Asterisk says about a dialed leg at the
+    /// deadline), or <see langword="null"/> to fall through to <see cref="GetVarValue"/> and the default error.
+    /// </summary>
+    public Func<GetVarAction, GetVarResponse?>? OnGetVar { get; set; }
+
+    /// <summary>Every <c>GetVar</c> sent on this connection, in order.</summary>
+    public IReadOnlyList<GetVarAction> GetVars
+    {
+        get
+        {
+            lock (_gate)
+                return [.. _getVars];
+        }
+    }
+
     public event Action? Reconnected
     {
         add { }
@@ -71,6 +88,8 @@ internal sealed class ReplayAmiConnection : IAmiConnection
             action.ActionId ??= string.Create(CultureInfo.InvariantCulture, $"replay_{++_actionSeq}");
             if (action is OriginateAction originate)
                 _originates.Add(originate);
+            if (action is GetVarAction getVar)
+                _getVars.Add(getVar);
         }
 
         if (action is OriginateAction sent)
@@ -91,6 +110,12 @@ internal sealed class ReplayAmiConnection : IAmiConnection
         where TResponse : ManagerResponse
     {
         var plain = await SendActionAsync(action, cancellationToken).ConfigureAwait(false);
+        if (typeof(TResponse) == typeof(GetVarResponse) && action is GetVarAction asked && OnGetVar?.Invoke(asked) is { } answer)
+        {
+            answer.ActionId = plain.ActionId;
+            return AsResponse<TResponse>(answer);
+        }
+
         if (typeof(TResponse) == typeof(GetVarResponse)
             && action is GetVarAction { Variable: { } variable } && GetVarValue?.Invoke(variable) is { } value)
             return AsResponse<TResponse>(new GetVarResponse { ActionId = plain.ActionId, Response = "Success", Value = value });

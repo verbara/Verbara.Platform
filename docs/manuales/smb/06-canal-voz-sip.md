@@ -337,7 +337,12 @@ rellamada sigue lo que hizo el teléfono del cliente:
   se pudo hacer en 10 minutos (Asterisk caído, circuito abierto): el supervisor la recibe en su vista de rescates
   trabados, con el motivo en `conversation.callback.escalated`. Desde ahí la vuelve a armar
   (`POST /api/v1/supervisor/conversations/{id}/retry-callback`) o la cierra.
-- **El cliente ya volvió** por otra conversación abierta, de cualquier canal: no se llama y la original se resuelve.
+- **El cliente ya volvió** por otra conversación abierta, de cualquier canal, que empezó después de la caída: no se
+  llama y la original se resuelve. Una conversación anterior a la caída no cuenta.
+- **Al cliente se le cayó otra llamada después**: el cliente recibe un solo rescate, el de la caída más nueva. Cuando el
+  rescate toma esa caída, la rellamada de la anterior se cancela con el motivo `superseded` en
+  `conversation.callback.cancelled` y su original se resuelve; hasta entonces espera. Si alguien cierra la más nueva antes,
+  se llama por la anterior.
 
 Mientras dura el rescate la conversación original queda en `WrapUp`: el timeout de wrap-up no la cierra, y tipificarla
 no termina el rescate; lo termina el rescate mismo o un cierre (el del agente o el del supervisor).
@@ -354,6 +359,11 @@ ON CONFLICT (tenant_id) DO UPDATE SET voice_callback_grace_seconds = EXCLUDED.vo
 INSERT INTO tenant_auth_config (tenant_id, voice_callback_max_retries) VALUES ('<tenant_id>', 1)
 ON CONFLICT (tenant_id) DO UPDATE SET voice_callback_max_retries = EXCLUDED.voice_callback_max_retries;
 ```
+
+Apagar la rellamada (`0`) no descarta lo que ya estaba escalado: esas originales siguen en la vista de rescates trabados
+hasta que alguien las cierre, y las que el rescate tenía en curso pasan ahí con el motivo `rescue_disabled`. Mientras
+está apagada, volver a armar una responde 409 y no cambia nada. Son clientes a los que nadie más va a llamar:
+contactalos y cerrá cada una.
 
 Un tenant de cobranza pone `voice_callback_max_retries` en `0` o `1`: bajo la Regulation F de EE. UU. una llamada que
 suena sin respuesta o llega al buzón de voz cuenta para el tope de llamadas, y un tono de ocupado no (no es consejo

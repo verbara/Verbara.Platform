@@ -42,4 +42,9 @@ internal sealed class RecordingRescueDialRegistry : IRescueDialRegistry
         Rebuilt.Add(entry);
         return true;
     }
+
+    /// <summary>It observes no outcome, so it never holds a decided one.</summary>
+    public RescueDecidedOutcome? TryGetDecided(string actionId, DateTimeOffset now) => null;
+
+    public IReadOnlyList<RescueDialEntry> ListUnappliedFailures() => [];
 }

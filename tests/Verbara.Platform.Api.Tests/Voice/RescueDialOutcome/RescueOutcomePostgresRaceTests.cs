@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.AgentAssist;
+using Verbara.Platform.Api.Tests.Sse;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
 using Verbara.Platform.Storage.Postgres;
@@ -57,6 +58,14 @@ public sealed class RescuePostgresFixture : IAsyncLifetime
         return name;
     }
 
+    /// <summary>A plain connection to <paramref name="database"/>, for a test that acts on the server itself.</summary>
+    public async Task<NpgsqlConnection> OpenAsync(string database)
+    {
+        var connection = new NpgsqlConnection(ConnectionStringFor(database) + ";Pooling=false");
+        await connection.OpenAsync();
+        return connection;
+    }
+
     /// <summary>A conversation store of its own (its own data source) over database <paramref name="database"/>.</summary>
     public IConversationStore StoreFor(string database)
     {
@@ -99,8 +108,8 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
             var failedBefore = Failed(observer, sweep);
 
             var (outcomeWon, deadlineWon) = await RaceAsync(
-                () => observer.Applier.ApplyOutcomeAsync(observer.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None),
-                () => sweep.Applier.ApplyDeadlineAsync(entry, CancellationToken.None));
+                () => WonAsync(observer, observer.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17)),
+                () => DeadlineWonAsync(sweep, entry));
 
             (outcomeWon ^ deadlineWon).Should().BeTrue($"exactly one processor decides the attempt (round {round})");
             (Failed(observer, sweep) - failedBefore).Should().Be(1, $"exactly one failed audit for the attempt (round {round})");
@@ -128,8 +137,8 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
             var failedBefore = Failed(first, second);
 
             var (a, b) = await RaceAsync(
-                () => first.Applier.ApplyOutcomeAsync(first.Outcome(entry, RescueDialOutcomeClass.NoAnswer, cause: 19), CancellationToken.None),
-                () => second.Applier.ApplyOutcomeAsync(second.Outcome(entry, RescueDialOutcomeClass.NoAnswer, cause: 19), CancellationToken.None));
+                () => WonAsync(first, first.Outcome(entry, RescueDialOutcomeClass.NoAnswer, cause: 19)),
+                () => WonAsync(second, second.Outcome(entry, RescueDialOutcomeClass.NoAnswer, cause: 19)));
 
             (a ^ b).Should().BeTrue($"one OriginateResponse is applied once (round {round})");
             (Failed(first, second) - failedBefore).Should().Be(1, $"round {round}");
@@ -156,10 +165,10 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
             var failedBefore = Failed(observer, sweep);
 
             var (deadlineWon, answeredWon) = await RaceAsync(
-                () => sweep.Applier.ApplyDeadlineAsync(entry, CancellationToken.None),
+                () => DeadlineWonAsync(sweep, entry),
                 async () =>
                 {
-                    var won = await observer.Applier.ApplyOutcomeAsync(observer.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None);
+                    var won = await WonAsync(observer, observer.Outcome(entry, RescueDialOutcomeClass.Answered));
                     // The answered call ends before an agent takes it: the bridge's CallEnded saves the row Abandoned.
                     var row = await bridgeStore.FindByVoiceLinkedIdAsync(OutcomeApplierRig.Tenant, entry.ChannelId, CancellationToken.None);
                     if (row is not null)
@@ -197,12 +206,12 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
         {
             // The deadline escalated the attempt (its linked row is kept), then the re-arm and the late outcome race.
             var entry = await supervisor.SeedAttemptAsync(rowLinkedId: $"leg-{Guid.NewGuid():N}");
-            (await supervisor.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().BeTrue();
+            (await DeadlineWonAsync(supervisor, entry)).Should().BeTrue();
             var auditsBefore = observer.AuditActions().Count;
 
             var (reArmed, outcomeWon) = await RaceAsync(
                 () => supervisor.ReArmAsync(entry),
-                () => observer.Applier.ApplyOutcomeAsync(observer.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None));
+                () => WonAsync(observer, observer.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17)));
 
             reArmed.Should().BeTrue($"the re-arm moves the stuck original back to pending (round {round})");
             outcomeWon.Should().BeFalse($"the escalation cleared the attempt, so a late outcome loses (round {round})");
@@ -243,12 +252,63 @@ public sealed class RescueOutcomePostgresRaceTests : IClassFixture<RescuePostgre
         }
     }
 
+    [Fact]
+    public async Task SweepOnceAsync_ShouldPlaceOnlyTheNewerRescue_WhenTwoSweepsEvaluateTwoDropsOfOneContactConcurrently()
+    {
+        // rescue-callback-follow-ups task 2.1 (design D2): each sweep starts with a different original, so the older one's
+        // check and the newer one's overlap. The order is one-directional: only the older rescue is cancelled, in the race when
+        // its check reads the newer drop taken, else by the next sweep (verify P3-5: an untaken newer drop only defers).
+        for (var round = 0; round < 5; round++)
+        {
+            var database = await _db.CreateDatabaseAsync();
+            var queue = EntityId.New();
+            var olderFirst = new ProbeConversationStore(_db.StoreFor(database), detached: false);
+            var newerFirst = new ProbeConversationStore(_db.StoreFor(database), detached: false);
+            using var first = new RescueReplayRig(olderFirst, queueId: queue);
+            using var second = new RescueReplayRig(newerFirst, queueId: queue);
+            var contact = EntityId.New();
+            var now = first.Time.GetUtcNow();
+            var older = await first.SeedDroppedOriginalAsync(contact, droppedAt: now - TimeSpan.FromMinutes(2));
+            var newer = await first.SeedDroppedOriginalAsync(contact, droppedAt: now, createdAt: now - TimeSpan.FromMinutes(1));
+            olderFirst.EvaluateFirst = older;
+            newerFirst.EvaluateFirst = newer;
+            first.Time.Advance(Grace);
+            second.Time.Advance(Grace);
+
+            await RaceAsync(
+                async () => { await first.Worker.SweepOnceAsync(CancellationToken.None); return true; },
+                async () => { await second.Worker.SweepOnceAsync(CancellationToken.None); return true; });
+            await first.SettleAsync();
+            await second.SettleAsync();
+            await first.RunAsync(RescueReplayRig.SweepInterval);
+
+            (first.Dials.Count + second.Dials.Count).Should().Be(1, $"only the newer drop's rescue call is placed (round {round})");
+            string[] cancelled =
+            [
+                .. first.AuditsOf("conversation.callback.cancelled").Concat(second.AuditsOf("conversation.callback.cancelled"))
+                    .Select(a => $"{a["reason"]} by {a["other_conversation"]}"),
+            ];
+            cancelled.Should().Equal([$"superseded by {newer.Value}"], $"only the older rescue is cancelled (round {round})");
+            (await first.GetAsync(older))!.State.Should().Be(ConversationState.Resolved);
+            (await first.GetAsync(newer))!.Metadata.Should().Contain(CallbackRescueKeys.PendingCallbackEval, "true")
+                .And.Contain(CallbackRescueKeys.CallbackAttempts, "1").And.ContainKey(CallbackRescueKeys.DialState);
+        }
+    }
+
     private static int Failed(params OutcomeApplierRig[] rigs) => rigs.Sum(r => r.AuditsOf("conversation.callback.failed").Count);
 
     private static int Enqueued(params OutcomeApplierRig[] rigs) => rigs.Sum(r => r.AuditsOf("conversation.callback.enqueued").Count);
 
+    /// <summary>Applies an observed outcome through <paramref name="rig"/>'s applier; returns whether its transition won.</summary>
+    private static async Task<bool> WonAsync(OutcomeApplierRig rig, Verbara.Platform.Api.Services.RescueDialOutcome outcome) =>
+        await rig.Applier.ApplyOutcomeAsync(outcome, CancellationToken.None) == RescueOutcomeStep.Won;
+
+    /// <summary>Applies the deadline rule through <paramref name="rig"/>'s applier; returns whether its transition won.</summary>
+    private static async Task<bool> DeadlineWonAsync(OutcomeApplierRig rig, RescueDialEntry entry) =>
+        await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None) == RescueOutcomeStep.Won;
+
     /// <summary>Starts both on the thread pool behind one gate and returns both results.</summary>
-    private static async Task<(bool First, bool Second)> RaceAsync(Func<Task<bool>> first, Func<Task<bool>> second)
+    internal static async Task<(bool First, bool Second)> RaceAsync(Func<Task<bool>> first, Func<Task<bool>> second)
     {
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var a = Task.Run(async () => { await start.Task; return await first(); });

@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.Conversations;
 using Verbara.Platform.Api.Tests.Sse;
@@ -73,7 +74,7 @@ public sealed class RescueSupervisorWritersPostgresTests : IClassFixture<RescueP
     private static string ReassignRoute(EntityId id) => $"/api/v1/supervisor/conversations/{id.Value}/reassign";
 
     /// <summary>A stuck original as the rescue escalates it: taken, attempts spent, marker and in-flight record gone.</summary>
-    private static Conversation SeedStuckOriginal(PostgresConversationApiFactory host) =>
+    private static Conversation SeedStuckOriginal(PostgresConversationApiFactory host, string evalSince = "2026-12-21T04:00:00.0000000+00:00") =>
         host.SeedConversation(
             ConversationOwner.ForAgent(EntityId.New()),
             ConversationState.WrapUp,
@@ -83,7 +84,7 @@ public sealed class RescueSupervisorWritersPostgresTests : IClassFixture<RescueP
                 ["callbackNumber"] = "+15550100",
                 [CallbackRescueKeys.CallbackRescueTaken] = "true",
                 [CallbackRescueKeys.CallbackAttempts] = "3",
-                [CallbackRescueKeys.EvalSince] = "2026-12-21T04:00:00.0000000+00:00",
+                [CallbackRescueKeys.EvalSince] = evalSince,
                 [CallbackRescueKeys.CallbackStuck] = "true",
             },
             ChannelType.Voice);
@@ -107,6 +108,7 @@ public sealed class RescueSupervisorWritersPostgresTests : IClassFixture<RescueP
         stored.Metadata.Should().Contain(CallbackRescueKeys.PendingCallbackEval, "true")
             .And.Contain(CallbackRescueKeys.CallbackAttempts, "0", "a re-armed rescue gets a fresh cap")
             .And.Contain(CallbackRescueKeys.CallbackRescueTaken, "true", "a re-armed original stays rescue-owned (design D10)")
+            .And.Contain(CallbackRescueKeys.DroppedAt, "2026-12-21T04:00:00.0000000+00:00", "the drop is not the re-arm")
             .And.Contain("callbackNumber", "+15550100", "the re-arm patches only the rescue keys")
             .And.NotContainKey(CallbackRescueKeys.CallbackStuck)
             .And.NotContainKey(CallbackRescueKeys.NextAttemptAt)
@@ -114,6 +116,20 @@ public sealed class RescueSupervisorWritersPostgresTests : IClassFixture<RescueP
         DateTimeOffset.Parse(stored.Metadata[CallbackRescueKeys.EvalSince], CultureInfo.InvariantCulture)
             .Should().BeOnOrAfter(before, "the re-armed call falls due at the re-arm + the grace");
         RetryRequestedAudits(host, original.ConversationId).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task RetryCallback_ShouldCountTheReArmAsTheDrop_WhenTheOriginalRecordsNoDropInstant()
+    {
+        await using var host = new PostgresConversationApiFactory(_db.StoreFor(await _db.CreateDatabaseAsync()));
+        var original = SeedStuckOriginal(host, evalSince: "");
+        using var client = host.ClientFor(host.NewUser(UserRole.Supervisor, "supervisor"));
+
+        var response = await client.PostAsJsonAsync(RetryCallbackRoute(original.ConversationId), new { });
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent, await response.Content.ReadAsStringAsync());
+        var stored = host.Load(original.ConversationId)!.Metadata;
+        stored[CallbackRescueKeys.DroppedAt].Should().Be(stored[CallbackRescueKeys.EvalSince], "the re-arm is the only instant known");
     }
 
     [Fact]
@@ -128,7 +144,7 @@ public sealed class RescueSupervisorWritersPostgresTests : IClassFixture<RescueP
         host.AfterTheFirstRead(original.ConversationId, async () =>
         {
             var loaded = (await other.GetByIdAsync(ConversationOwnershipApiFactory.Tenant, original.ConversationId, CancellationToken.None))!;
-            otherWon = await CallbackRescueReArm.TryReArmAsync(other, loaded, otherReArmAt, CancellationToken.None);
+            otherWon = await CallbackRescueReArm.TryReArmAsync(other, loaded, otherReArmAt, NullLogger.Instance, CancellationToken.None);
         });
         using var client = host.ClientFor(host.NewUser(UserRole.Supervisor, "supervisor"));
 

@@ -131,25 +131,47 @@ internal sealed class InMemoryConversationStore : IConversationStore
             c.Channel == channel &&
             !ConversationStateMachine.IsTerminal(c.State)));
 
-    public Task<EntityId?> FindOpenOutsideRescueChainAsync(
-        TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct)
+    public Task<RescueReturnLookup?> FindOpenOutsideRescueChainAsync(
+        TenantId tenantId, EntityId contactId, EntityId originalId, DateTimeOffset droppedAt, CancellationToken ct)
     {
-        // rescue-callback-follows-the-dial-outcome (design D7): mirrors the Postgres query (any channel; not terminal and
-        // not Resolved; neither the original nor a rescue row of its chain; the newest first).
+        // rescue-callback-follow-ups (design D1, D2): mirrors the Postgres statement (any channel; created at or after the
+        // drop; neither the original nor a rescue row of its chain; the kinds in precedence order, then the newest first).
         var found = _items.Values
             .Where(c => c.TenantId == tenantId
                 && c.ContactId == contactId
-                && !ConversationStateMachine.IsTerminal(c.State)
-                && c.State != ConversationState.Resolved
+                && c.CreatedAt >= droppedAt
                 && c.ConversationId != originalId
-                && !(c.Metadata.TryGetValue(CallbackRescueRow.RescuedFromKey, out var from)
-                    && string.Equals(from, originalId.Value, StringComparison.Ordinal)))
-            .OrderByDescending(c => c.CreatedAt)
-            .ThenByDescending(c => c.ConversationId.Value, StringComparer.Ordinal)
-            .Select(c => (EntityId?)c.ConversationId)
+                && !HasMetadata(c, CallbackRescueRow.RescuedFromKey, originalId.Value))
+            .Select(c => (Conversation: c, Kind: RescueReturnKindOf(c)))
+            .Where(x => x.Kind is not null)
+            .OrderBy(x => x.Kind)
+            .ThenByDescending(x => x.Conversation.CreatedAt)
+            .ThenByDescending(x => x.Conversation.ConversationId.Value, StringComparer.Ordinal)
+            .Select(x => new RescueReturnLookup(x.Conversation.ConversationId, x.Kind!.Value))
             .FirstOrDefault();
         return Task.FromResult(found);
     }
+
+    private static RescueReturnKind? RescueReturnKindOf(Conversation c)
+    {
+        // The rescue's decision on a newer drop stands whatever became of the row, Resolved and terminal included.
+        if (HasMetadata(c, CallbackRescueKeys.CallbackRescueTaken, "true") || HasMetadata(c, CallbackRescueKeys.CallbackStuck, "true"))
+            return RescueReturnKind.Superseded;
+        if (ConversationStateMachine.IsTerminal(c.State) || c.State == ConversationState.Resolved)
+            return null;
+        // Undecided however its agent's leg ended: a person can still close it before the rescue takes it.
+        if (HasMetadata(c, CallbackRescueKeys.PendingCallbackEval, "true"))
+            return RescueReturnKind.Pending;
+
+        // Another drop's rescue row counts only once an agent took it.
+        if (HasMetadata(c, CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction)
+            && c.State is ConversationState.Queued or ConversationState.Offered)
+            return null;
+        return RescueReturnKind.Returned;
+    }
+
+    private static bool HasMetadata(Conversation c, string key, string value) =>
+        c.Metadata.TryGetValue(key, out var stored) && string.Equals(stored, value, StringComparison.Ordinal);
 
     public Task<DateTimeOffset?> FindLastInboundAtAsync(
         TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct)
