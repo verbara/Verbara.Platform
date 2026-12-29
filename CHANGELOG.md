@@ -83,7 +83,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   409 `tenant-owns-agents`, but its billing is closed all the same; a deleted Partner with an active customer now answers
   204 instead of 400. Run the query again when a delete coincided with an invoice being generated or with a dunning
   sweep, which can leave a new open row. A payment or an issue sent at the same moment as the delete can answer 200 for
-  an invoice that is stored as `Void`; the stored invoice is the one that counts.
+  an invoice that is stored as `Void`; the stored invoice is the one that counts. (#847)
 - **Verbara.Sdk.Pro `2.35.0-pro` → `2.36.0-pro`**, the 21 `Verbara.Sdk.Pro.*` pins, and `Npgsql` `10.0.3` → `10.0.4`,
   the floor that Pro release packs. The Sdk pins stay at `2.11.0`. What reaches Platform:
   - Api replicas that start together on a pending Pro migration apply it once. Before, all but one could fail their
