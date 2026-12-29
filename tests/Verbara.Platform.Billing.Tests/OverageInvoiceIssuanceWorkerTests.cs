@@ -138,4 +138,39 @@ public class OverageInvoiceIssuanceWorkerTests
         ok.DueDate.Should().Be(now.AddDays(14));
         await invoiceStore.Received(1).SaveAsync(ok, Arg.Any<CancellationToken>());
     }
+
+    // ─── tenant-delete-settles-billing (task 2.4): the real in-memory stores, whose guard the worker writes through ─────
+
+    [Fact]
+    public async Task ProcessIssuanceCycle_ShouldLeaveItVoid_WhenTheDraftWasVoidedBeforeTheCycle()
+    {
+        var clock = Substitute.For<IClock>();
+        clock.UtcNow.Returns(PeriodEnd.AddDays(4));
+        var billing = new CrossedBilling("acme", PeriodEnd.AddDays(2));
+        var draft = MakeDraftInvoice("acme", PeriodEnd, overageQuantity: 350m);
+        await billing.SeedAsync(draft);
+        await billing.SettleAsync();
+
+        await Build(billing, clock).ProcessIssuanceCycleAsync(CancellationToken.None);
+
+        billing.InvoiceWrites.Should().BeEmpty("a voided invoice is not a draft to issue");
+        draft.Status = InvoiceStatus.Void;
+        (await billing.StoredAsync(draft)).Should().BeEquivalentTo(draft);
+    }
+
+    [Fact]
+    public async Task ProcessIssuanceCycle_ShouldLeaveItVoid_WhenTheDraftIsVoidedAfterTheCycleListedIt()
+    {
+        var clock = Substitute.For<IClock>();
+        clock.UtcNow.Returns(PeriodEnd.AddDays(4));
+        var billing = new CrossedBilling("acme", PeriodEnd.AddDays(4), SettleAfter.InvoiceList);
+        var draft = MakeDraftInvoice("acme", PeriodEnd, overageQuantity: 350m);
+        await billing.SeedAsync(draft);
+
+        await Build(billing, clock).ProcessIssuanceCycleAsync(CancellationToken.None);
+
+        billing.InvoiceWrites.Should().Equal((InvoiceStatus.Issued, PaymentStatus.Current));
+        draft.Status = InvoiceStatus.Void;
+        (await billing.StoredAsync(draft)).Should().BeEquivalentTo(draft);
+    }
 }

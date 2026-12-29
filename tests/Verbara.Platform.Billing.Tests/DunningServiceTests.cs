@@ -427,6 +427,70 @@ public class DunningServiceTests
         invoice.PaymentStatus.Should().Be(PaymentStatus.Overdue, "the invoice keeps its payment status");
         await handler.DidNotReceive().OnTenantSuspendedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
+
+    // ─── tenant-delete-settles-billing (task 2.4): a sweep that read before the delete changes no closed row ─────
+    // The tenant store still answers a live dc1, as for a cycle that cached it before the delete: the skip of a deleted
+    // tenant does not apply, and only the guard of the real in-memory stores keeps the rows closed.
+
+    [Fact]
+    public async Task ProcessDunningCycle_ShouldLeaveTheRecordClosed_WhenItIsClosedAfterTheSweepListedIt()
+    {
+        var clock = Substitute.For<IClock>();
+        clock.UtcNow.Returns(FixedNow);
+        var billing = new CrossedBilling("dc1", FixedNow, SettleAfter.ActiveRecordList);
+        var record = MakeActiveRecord("dc1", EntityId.New().Value, TenantStatus.Degraded, ageInDays: 15);
+        await billing.SeedAsync(record);
+
+        var (svc, _) = Build(billing, billing, HierarchyStore(), clock);
+        await svc.ProcessDunningCycleAsync(CancellationToken.None);
+
+        billing.RecordWrites.Should().Equal(TenantStatus.Suspended);
+        record.IsActive = false;
+        record.ResolvedAt = FixedNow;
+        (await billing.StoredAsync(record)).Should().BeEquivalentTo(record);
+    }
+
+    [Theory]
+    [InlineData(SettleAfter.ActiveRecordList, InvoiceStatus.Void)]
+    [InlineData(SettleAfter.InvoiceRead, InvoiceStatus.Issued)]
+    public async Task ProcessDunningCycle_ShouldLeaveTheInvoiceWrittenOff_WhenItIsVoidedDuringTheEscalation(
+        SettleAfter settleAfter, InvoiceStatus statusTheSweepRead)
+    {
+        var clock = Substitute.For<IClock>();
+        clock.UtcNow.Returns(FixedNow);
+        var billing = new CrossedBilling("dc1", FixedNow, settleAfter);
+        var invoice = MakeIssuedInvoice("dc1", FixedNow.AddDays(-15));
+        invoice.PaymentStatus = PaymentStatus.Overdue;
+        await billing.SeedAsync(invoice);
+        await billing.SeedAsync(MakeActiveRecord("dc1", invoice.InvoiceId.Value, TenantStatus.Degraded, ageInDays: 15));
+
+        var (svc, _) = Build(billing, billing, HierarchyStore(), clock);
+        await svc.ProcessDunningCycleAsync(CancellationToken.None);
+
+        billing.InvoiceWrites.Should().Equal((statusTheSweepRead, PaymentStatus.Delinquent));
+        invoice.Status = InvoiceStatus.Void;
+        invoice.PaymentStatus = PaymentStatus.WrittenOff;
+        (await billing.StoredAsync(invoice)).Should().BeEquivalentTo(invoice);
+    }
+
+    [Fact]
+    public async Task ProcessDunningCycle_ShouldLeaveTheInvoiceWrittenOff_WhenItIsVoidedAfterTheSweepListedItAsOverdue()
+    {
+        var clock = Substitute.For<IClock>();
+        clock.UtcNow.Returns(FixedNow);
+        var billing = new CrossedBilling("dc1", FixedNow, SettleAfter.InvoiceList);
+        var invoice = MakeIssuedInvoice("dc1", FixedNow.AddDays(-3));
+        await billing.SeedAsync(invoice);
+
+        var (svc, _) = Build(billing, billing, HierarchyStore(), clock);
+        await svc.ProcessDunningCycleAsync(CancellationToken.None);
+
+        // The record this sweep inserts after the delete is the accepted case of design Q4, so it is not asserted.
+        billing.InvoiceWrites.Should().Equal((InvoiceStatus.Issued, PaymentStatus.Overdue));
+        invoice.Status = InvoiceStatus.Void;
+        invoice.PaymentStatus = PaymentStatus.WrittenOff;
+        (await billing.StoredAsync(invoice)).Should().BeEquivalentTo(invoice);
+    }
 }
 
 /// <summary>
