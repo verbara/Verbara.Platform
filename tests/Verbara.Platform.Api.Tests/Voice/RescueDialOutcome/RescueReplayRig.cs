@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -53,7 +55,9 @@ internal sealed class RescueReplayRig : IDisposable
 
     public RescueReplayRig(
         IConversationStore? store = null, string tenant = "m1", bool dialableTrunk = true, bool withTimeoutWorker = false,
-        EntityId? queueId = null, FakeTimeProvider? time = null, IAgentLivenessStore? liveness = null, IAgentStore? agents = null)
+        EntityId? queueId = null, FakeTimeProvider? time = null, IAgentLivenessStore? liveness = null, IAgentStore? agents = null,
+        ICallSessionManager? callSessions = null, ILogger<CallbackRescueOutcomeApplier>? applierLogger = null,
+        string outboundCallerId = "+5716019990000")
     {
         // Task 2.8: a test that drives the host's endpoints too passes the host's clock, and the agent stores the
         // worthiness check reads (an agent alive and online makes a clean drop unworthy).
@@ -69,7 +73,7 @@ internal sealed class RescueReplayRig : IDisposable
         _queues.ListAsync(Arg.Any<TenantId>(), Arg.Any<PagedQuery>(), Arg.Any<CancellationToken>())
             .Returns(new PagedResult<Queue>([], 0, 1, 500));
         _tenants.GetAsync(tenant, Arg.Any<CancellationToken>())
-            .Returns(new Tenant { TenantId = tenant, Name = "M1", Options = new TenantOptions { OutboundCallerId = "+5716019990000" } });
+            .Returns(new Tenant { TenantId = tenant, Name = "M1", Options = new TenantOptions { OutboundCallerId = outboundCallerId } });
         Contacts.ResolveAsync(Arg.Any<TenantId>(), Arg.Any<ChannelAddress>(), Arg.Any<CancellationToken>())
             .Returns(new Contact { ContactId = EntityId.New(), TenantId = Tenant, CreatedAt = Time.GetUtcNow() });
 
@@ -82,9 +86,14 @@ internal sealed class RescueReplayRig : IDisposable
         Executor = executor;
         // Task 2.2: the send step registers each dial with the outcome observer before it sends. Task 2.3: the observer's
         // sink is the outcome applier, which also decides the deadline and the escalations for the worker.
+        // rescue-callback-follow-ups task 1.2: with this pod's sessions given, the deadline uses the production liveness over
+        // the same primary connection, instead of the settable one.
+        IRescueCallLiveness calls = callSessions is null
+            ? CallLiveness
+            : new SessionRescueCallLiveness(callSessions, Pool, Time, NullLogger<SessionRescueCallLiveness>.Instance);
         Applier = new CallbackRescueOutcomeApplier(
-            Store, AuthConfig, Audit, EventBus, CallLiveness, Options.Create(Rescue), Time,
-            NullLogger<CallbackRescueOutcomeApplier>.Instance);
+            Store, AuthConfig, Audit, EventBus, calls, Options.Create(Rescue), Time,
+            applierLogger ?? NullLogger<CallbackRescueOutcomeApplier>.Instance);
         Observer = new RescueDialOutcomeObserver(
             Pool, Applier, Options.Create(Rescue), Time, NullLogger<RescueDialOutcomeObserver>.Instance);
         Originator = new CallbackOriginator(
@@ -120,6 +129,9 @@ internal sealed class RescueReplayRig : IDisposable
     public IClock Clock { get; }
 
     public TenantId Tenant { get; }
+
+    /// <summary>The origin queue of every seeded drop.</summary>
+    public EntityId QueueId => _queueId;
 
     public IConversationStore Store { get; }
 
@@ -157,20 +169,22 @@ internal sealed class RescueReplayRig : IDisposable
     /// <summary>
     /// The original as the bridge parks it when the agent's leg dies mid-call (<c>VoiceConversationBridge</c>, the save
     /// that moves it to WrapUp): owned by the agent, <c>pendingCallbackEval</c>, an abnormal agent leg, the customer's
-    /// number and origin queue, and <c>UpdatedAt</c> = the drop, which the wrap-up timeout reads.
+    /// number and origin queue, and <c>UpdatedAt</c> = the drop, which the wrap-up timeout reads. The drop is now, of a call
+    /// of a new contact that started 2 min earlier, unless the arguments say otherwise.
     /// </summary>
-    public async Task<EntityId> SeedDroppedOriginalAsync()
+    public async Task<EntityId> SeedDroppedOriginalAsync(
+        EntityId? contactId = null, DateTimeOffset? droppedAt = null, DateTimeOffset? createdAt = null, Action<Conversation>? mutate = null)
     {
-        var now = Time.GetUtcNow();
+        var now = droppedAt ?? Time.GetUtcNow();
         var original = new Conversation
         {
             ConversationId = EntityId.New(),
             TenantId = Tenant,
-            ContactId = EntityId.New(),
+            ContactId = contactId ?? EntityId.New(),
             Channel = ChannelType.Voice,
             State = ConversationState.WrapUp,
             Owner = ConversationOwner.ForAgent(EntityId.New()),
-            CreatedAt = now - TimeSpan.FromMinutes(2),
+            CreatedAt = createdAt ?? now - TimeSpan.FromMinutes(2),
             UpdatedAt = now,
         };
         original.SetMetadata("pendingCallbackEval", "true");
@@ -178,6 +192,7 @@ internal sealed class RescueReplayRig : IDisposable
         original.SetMetadata("callbackEvalSince", now.ToString("O", CultureInfo.InvariantCulture));
         original.SetMetadata("callbackNumber", CustomerNumber);
         original.SetMetadata("originQueueId", _queueId.Value);
+        mutate?.Invoke(original);
         await Store.SaveAsync(original, CancellationToken.None);
         return original.ConversationId;
     }
@@ -238,14 +253,22 @@ internal sealed class RescueReplayRig : IDisposable
 
     /// <summary>
     /// A voice bridge over the rig's store and pool, for the call-start link (<c>GetVar VERBARA_OUTBOUND_ID</c>, which the
-    /// replay connection answers empty).
+    /// replay connection answers empty). A test that drives a whole call through it passes the contacts and queues the
+    /// bridge reads when the call drops (rescue-callback-follow-ups task 1.2).
     /// </summary>
-    public VoiceConversationBridge CreateBridge(ICallSessionManager sessions, IConversationStore? store = null) =>
-        new(sessions, Pool, store ?? Store, Contacts, Substitute.For<IContactStore>(), Substitute.For<IAgentStore>(), _queues,
+    public VoiceConversationBridge CreateBridge(
+        ICallSessionManager sessions, IConversationStore? store = null, IContactStore? contactStore = null, IQueueStore? queues = null) =>
+        new(sessions, Pool, store ?? Store, Contacts, contactStore ?? Substitute.For<IContactStore>(), Substitute.For<IAgentStore>(), queues ?? _queues,
             Substitute.For<IAgentCapacityService>(), EventBus, Leader, Clock, NullLogger<VoiceConversationBridge>.Instance, Time);
 
-    public static CallSession Session(string sessionId, string linkedId) =>
-        new(sessionId, linkedId, PrimaryNode, CallDirection.Inbound);
+    /// <summary>A session of this pod, <c>Created</c> as a new one is, or moved to <paramref name="state"/>.</summary>
+    public static CallSession Session(string sessionId, string linkedId, CallSessionState state = CallSessionState.Created)
+    {
+        var session = new CallSession(sessionId, linkedId, PrimaryNode, CallDirection.Inbound);
+        if (state != CallSessionState.Created)
+            typeof(CallSession).GetProperty(nameof(CallSession.State))!.SetValue(session, state); // the session manager's own write; its setter is internal to the Sdk
+        return session;
+    }
 
     /// <summary>
     /// Yields between steps. <see cref="FakeTimeProvider.Advance"/> runs due timer callbacks on the calling thread, so
@@ -279,25 +302,16 @@ internal sealed class RescueReplayRig : IDisposable
     }
 }
 
-/// <summary>A settable <see cref="IRescueCallLiveness"/>: the linked ids whose call is still up.</summary>
+/// <summary>
+/// A settable <see cref="IRescueCallLiveness"/>: the state of each linked id's call, <see cref="RescueCallState.Gone"/> until
+/// a test says otherwise. An unlinked row is asked by its dialed leg's channel id.
+/// </summary>
 internal sealed class FakeRescueCallLiveness : IRescueCallLiveness
 {
-    private readonly HashSet<string> _up = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, RescueCallState> _states = new(StringComparer.Ordinal);
 
-    public void SetUp(string linkedId, bool up)
-    {
-        lock (_up)
-        {
-            if (up)
-                _up.Add(linkedId);
-            else
-                _up.Remove(linkedId);
-        }
-    }
+    public void Set(string linkedId, RescueCallState state) => _states[linkedId] = state;
 
-    public bool IsCallUp(string linkedId)
-    {
-        lock (_up)
-            return _up.Contains(linkedId);
-    }
+    public Task<RescueCallState> GetCallStateAsync(string? linkedId, string channelId, CancellationToken ct) =>
+        Task.FromResult(_states.GetValueOrDefault(string.IsNullOrEmpty(linkedId) ? channelId : linkedId));
 }

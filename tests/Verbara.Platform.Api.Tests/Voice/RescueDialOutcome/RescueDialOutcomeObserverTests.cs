@@ -468,6 +468,103 @@ public sealed class RescueDialOutcomeObserverTests : IDisposable
         _h.Sink.Outcomes.Should().ContainSingle().Which.Entry.ActionId.Should().Be(second.ActionId);
     }
 
+    // ---- rescue-callback-follow-ups task 2.2 (design D4): a decided outcome is kept until its transition returned ----
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Deliver_ShouldRepeatAfterEachDelayAndThenKeepTheEntry_WhenTheTransitionNeverReturns(bool throws)
+    {
+        var deliveredAt = new List<double>();
+        var start = _h.Time.GetUtcNow();
+        _h.Sink.OnDelivery = _ =>
+        {
+            deliveredAt.Add((_h.Time.GetUtcNow() - start).TotalSeconds);
+            if (throws)
+                throw new InvalidOperationException("the store is down");
+            return false;
+        };
+        var entry = _h.Register();
+
+        await _h.SendAsync(Harness.Response(entry.ActionId, "Failure", 5, entry.ChannelId));
+        for (var second = 0; second < 120; second++)
+            await _h.AdvanceAsync(TimeSpan.FromSeconds(1));
+
+        deliveredAt.Should().Equal([0, 1, 4, 14], "one delivery and one after each of 1 s, 3 s and 10 s");
+        _h.Observer.IsTracking(entry.ActionId).Should().BeTrue("the deadline sweep still has to apply it");
+        _h.Observer.TryGetDecided(entry.ActionId, _h.Time.GetUtcNow())!.Outcome.Class.Should().Be(RescueDialOutcomeClass.Busy);
+    }
+
+    [Fact]
+    public async Task Handle_ShouldIgnoreTheEvents_WhenTheOutcomeIsDecidedAndNotApplied()
+    {
+        var deliveries = 0;
+        _h.Sink.OnDelivery = _ => { deliveries++; return false; };
+        var entry = _h.Register();
+        await _h.SendAsync(Harness.Response(entry.ActionId, "Failure", 5, entry.ChannelId));
+
+        await _h.SendAsync(
+            Harness.Response(entry.ActionId, "Success", 4, entry.ChannelId), Harness.Hangup(entry.ChannelId, 21));
+
+        deliveries.Should().Be(1, "a duplicate response delivers nothing");
+        var decided = _h.Observer.TryGetDecided(entry.ActionId, _h.Time.GetUtcNow())!.Outcome;
+        decided.Class.Should().Be(RescueDialOutcomeClass.Busy, "the first response decided the dial");
+        decided.Cause.Should().BeNull();
+        _h.Observer.Register(entry).Should().BeFalse("the entry is kept, so the sweep's rebuild does not reset it");
+    }
+
+    [Fact]
+    public async Task TryGetDecided_ShouldMarkTheOutcomeExpiredAndKeepIt_WhenTheStaleBoundPassedWithNoRegistration()
+    {
+        _h.Sink.OnDelivery = static _ => false;
+        var entry = _h.Register();
+        _h.Observer.TryGetDecided(entry.ActionId, _h.Time.GetUtcNow()).Should().BeNull("no outcome arrived yet");
+        await _h.SendAsync(Harness.Response(entry.ActionId, "Success", 4, entry.ChannelId));
+        var bound = entry.Deadline + RescueDialOutcomeObserver.StaleAfterDeadline;
+
+        _h.Observer.TryGetDecided(entry.ActionId, bound)!.Expired.Should().BeFalse("the bound itself still applies");
+        for (var read = 0; read < 2; read++)
+        {
+            var decided = _h.Observer.TryGetDecided(entry.ActionId, bound + TimeSpan.FromTicks(1));
+            decided.Should().NotBeNull("reading it never removes it");
+            decided!.Expired.Should().BeTrue();
+            decided.Outcome.Class.Should().Be(RescueDialOutcomeClass.Answered);
+        }
+
+        _h.Observer.Forget(entry.ActionId);
+        _h.Observer.TryGetDecided(entry.ActionId, bound).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Deliver_ShouldStop_WhenTheStaleBoundPassedBeforeTheNextRedelivery()
+    {
+        var deliveries = 0;
+        _h.Sink.OnDelivery = _ => { deliveries++; return false; };
+        var entry = _h.Register();
+        await _h.AdvanceAsync(entry.Deadline + RescueDialOutcomeObserver.StaleAfterDeadline - _h.Time.GetUtcNow() - TimeSpan.FromSeconds(2));
+        await _h.SendAsync(Harness.Response(entry.ActionId, "Failure", 5, entry.ChannelId));
+
+        for (var second = 0; second < 20; second++)
+            await _h.AdvanceAsync(TimeSpan.FromSeconds(1));
+
+        deliveries.Should().Be(2, "the re-delivery at 1 s is inside the bound, the one at 4 s is past it");
+        _h.Observer.IsTracking(entry.ActionId).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Forget_ShouldCancelTheNextRedelivery_WhenTheDeadlineSettledTheAttempt()
+    {
+        var deliveries = 0;
+        _h.Sink.OnDelivery = _ => { deliveries++; return false; };
+        var entry = _h.Register();
+        await _h.SendAsync(Harness.Response(entry.ActionId, "Failure", 5, entry.ChannelId));
+
+        _h.Observer.Forget(entry.ActionId);
+        await _h.AdvanceAsync(TimeSpan.FromSeconds(20));
+
+        deliveries.Should().Be(1);
+    }
+
     // ---- spec voice-callback-rescue: "The failure cause is read from the dialed leg" -------------------------------
 
     [Fact]
@@ -623,12 +720,20 @@ public sealed class RescueDialOutcomeObserverTests : IDisposable
 
         public IReadOnlyList<DialOutcome> Outcomes => [.. _outcomes];
 
-        public Task OnOutcomeAsync(DialOutcome outcome, CancellationToken ct)
+        /// <summary>
+        /// When set, decides each delivery before it is recorded: whether the transition returned, or a throw
+        /// (rescue-callback-follow-ups task 2.2).
+        /// </summary>
+        public Func<DialOutcome, bool>? OnDelivery { get; set; }
+
+        public Task<bool> OnOutcomeAsync(DialOutcome outcome, CancellationToken ct)
         {
             if (Interlocked.Exchange(ref _throwOnce, 0) == 1)
                 throw new InvalidOperationException("the store is down");
-            _outcomes.Enqueue(outcome);
-            return Task.CompletedTask;
+            var returned = OnDelivery?.Invoke(outcome) ?? true;
+            if (returned)
+                _outcomes.Enqueue(outcome);
+            return Task.FromResult(returned);
         }
     }
 }

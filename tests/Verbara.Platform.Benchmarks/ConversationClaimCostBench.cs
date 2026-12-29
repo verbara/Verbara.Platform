@@ -50,6 +50,12 @@
 //                        the rescue worker's per-due-call SELECT. Absent at A: bound once by name in GlobalSetup, and at A
 //                        the operation returns a completed task (the "no statement" baseline).
 // Their control is AUDIENCE_COST_CONTROL=true (B only): AudienceCostControlStore.cs also doubles both calls.
+//
+// rescue-callback-follow-ups task 1.6: the lookup gained the drop instant and returns the conversation with its kind, so
+// GlobalSetup checks the shape it finds, prints it and binds it: absent (v2.45.0), old (Task<EntityId?>) or new
+// (Task<RescueReturnLookup?>). This file also compiles at v2.45.0 (the ABAB copies it into A), so it names neither the new
+// result type nor the new signature. The new shape costs one projection await and one getter call more per op; no
+// reflection runs per op.
 
 using BenchmarkDotNet.Attributes;
 using Microsoft.Extensions.DependencyInjection;
@@ -75,8 +81,12 @@ public class ConversationClaimCostBench
     private const string MigrationPrefix = "Verbara.Platform.Storage.Postgres.Migrations.";
     private const string Phone = "+15550100001";
     private const string WorkContact = "bench-work-contact";
+    private const string LookupName = "FindOpenOutsideRescueChainAsync";
 
     private static readonly EntityId Agent = EntityId.From("bench-agent");
+
+    // Before the seeded conversation, so the lookup's drop-instant rule leaves no row out by itself.
+    private static readonly DateTimeOffset DroppedAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     private static readonly TenantId Tenant = new("bench-tenant");
     private static readonly ChannelAddress From = new(ChannelType.WhatsApp, Phone);
@@ -194,18 +204,60 @@ public class ConversationClaimCostBench
         if (work != 2)
             throw new InvalidOperationException($"CountActiveWork counted {work} rows, not the 2 the setup owns to bench-agent.");
 
-        // RescueCancelLookup: present only at B; at A the operation is the empty baseline.
-        var find = typeof(IConversationStore).GetMethod("FindOpenOutsideRescueChainAsync");
-        _findOutsideChain = find?.CreateDelegate<Func<TenantId, EntityId, EntityId, CancellationToken, Task<EntityId?>>>(_conversationStore);
-        Console.WriteLine(_findOutsideChain is null
-            ? "// RescueCancelLookup: FindOpenOutsideRescueChainAsync absent (A), the operation is a completed task."
-            : "// RescueCancelLookup: FindOpenOutsideRescueChainAsync bound (B).");
+        // RescueCancelLookup: where the method is absent the operation is the empty baseline.
+        (_findOutsideChain, var lookupShape) = BindRescueCancelLookup(_conversationStore);
+        Console.WriteLine($"// RescueCancelLookup: {LookupName} shape: {lookupShape}.");
         if (_findOutsideChain is not null)
         {
             var back = await RescueCancelLookup().ConfigureAwait(false);
             if (back is not null)
                 throw new InvalidOperationException($"RescueCancelLookup found {back}, not null: the seeded contact has no conversation outside the chain.");
         }
+    }
+
+    /// <summary>Binds the lookup by the shape the measured tree declares; an unknown shape stops the setup.</summary>
+    private static (Func<TenantId, EntityId, EntityId, CancellationToken, Task<EntityId?>>? Find, string Shape) BindRescueCancelLookup(
+        IConversationStore store)
+    {
+        var find = typeof(IConversationStore).GetMethod(LookupName);
+        if (find is null)
+            return (null, "absent (the operation is a completed task)");
+
+        var parameters = find.GetParameters().Select(p => p.ParameterType).ToArray();
+        if (find.ReturnType == typeof(Task<EntityId?>)
+            && parameters.SequenceEqual([typeof(TenantId), typeof(EntityId), typeof(EntityId), typeof(CancellationToken)]))
+        {
+            return (find.CreateDelegate<Func<TenantId, EntityId, EntityId, CancellationToken, Task<EntityId?>>>(store),
+                "old (Task<EntityId?>, no drop instant)");
+        }
+
+        if (find.ReturnType.IsGenericType
+            && find.ReturnType.GetGenericTypeDefinition() == typeof(Task<>)
+            && find.ReturnType.GetGenericArguments()[0] is { IsClass: true, Name: "RescueReturnLookup" } result
+            && parameters.SequenceEqual(
+                [typeof(TenantId), typeof(EntityId), typeof(EntityId), typeof(DateTimeOffset), typeof(CancellationToken)]))
+        {
+            var bind = typeof(ConversationClaimCostBench)
+                .GetMethod(nameof(BindLookupWithResult), BindingFlags.Static | BindingFlags.NonPublic)!
+                .MakeGenericMethod(result);
+            return ((Func<TenantId, EntityId, EntityId, CancellationToken, Task<EntityId?>>)bind.Invoke(null, [find, store])!,
+                "new (Task<RescueReturnLookup?>, with the drop instant)");
+        }
+
+        throw new InvalidOperationException(
+            $"{LookupName} has an unknown shape: {find.ReturnType} ({string.Join(", ", parameters.Select(p => p.ToString()))}).");
+    }
+
+    private static Func<TenantId, EntityId, EntityId, CancellationToken, Task<EntityId?>> BindLookupWithResult<TResult>(
+        MethodInfo find, IConversationStore store)
+        where TResult : class
+    {
+        var call = find.CreateDelegate<Func<TenantId, EntityId, EntityId, DateTimeOffset, CancellationToken, Task<TResult?>>>(store);
+        var idOf = (typeof(TResult).GetProperty("ConversationId")?.GetMethod
+                ?? throw new InvalidOperationException($"{typeof(TResult)} has no ConversationId."))
+            .CreateDelegate<Func<TResult, EntityId>>();
+        return async (tenant, contact, original, ct) =>
+            await call(tenant, contact, original, DroppedAt, ct).ConfigureAwait(false) is { } found ? idOf(found) : null;
     }
 
     private static async Task InsertAgentWorkAsync(NpgsqlDataSource dataSource, string id, ConversationState state)

@@ -138,7 +138,8 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         var resolution = await _trunks.ResolveAsync(tenantId, dialNumber, ct).ConfigureAwait(false);
         if (resolution.Kind == DialableTrunkResolutionKind.NoTrunk)
         {
-            LogNoTrunk(dialNumber, rescuedFrom.Value);
+            var undialedLast4 = VoiceNumber.LastFour(dialNumber);
+            LogNoTrunk(undialedLast4, rescuedFrom.Value);
             return RescueDialResolution.Refused(RescueDialNotDialable.NoTrunk);
         }
 
@@ -173,6 +174,7 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         var tenantId = plan.Tenant;
         var rescuedFrom = plan.OriginalId;
         var dialNumber = plan.DialNumber;
+        var numberLast4 = VoiceNumber.LastFour(dialNumber);
 
         // The rescue id comes from the worker (design D1): it IS the conversation id the bridge links by
         // (VERBARA_OUTBOUND_ID), and "rescue-" + it is both the action id and the pre-assigned channel id. The row is
@@ -202,6 +204,9 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
         conversation.SetMetadata(CallbackRescueRow.DirectionKey, CallbackRescueRow.Direction);
         conversation.SetMetadata(CallbackRescueRow.RescuedFromKey, rescuedFrom.Value);
         conversation.SetMetadata(CallbackRescueKeys.CallbackAttempts, attempt.ToString(CultureInfo.InvariantCulture));
+        // The number this call dials: its leg announces the tenant's caller id, so nothing else on the call names the
+        // customer when it drops (rescue-callback-follow-ups, design D12).
+        conversation.SetMetadata(CallbackRescueKeys.RescueDialedNumber, dialNumber);
         await _conversations.SaveAsync(conversation, ct).ConfigureAwait(false);
 
         var action = new OriginateAction
@@ -251,13 +256,13 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
             // The outcome is unknown and the call may exist (an action-response timeout, the caller's cancellation, any
             // other throw: design D8): keep the row so the bridge can link it, and the entry so its outcome still routes.
             // The attempt stays counted until an outcome or its deadline.
-            LogOriginateThrew(rescueId.Value, dialNumber, ex.Message);
+            LogOriginateThrew(rescueId.Value, numberLast4, ex.Message);
             return new RescueDialSendResult(RescueDialSendState.Uncertain, Error: ex.Message);
         }
 
         if (result.Success)
         {
-            LogCallback(rescueId.Value, dialNumber, plan.AsteriskQueue, rescuedFrom.Value);
+            LogCallback(rescueId.Value, numberLast4, plan.AsteriskQueue, rescuedFrom.Value);
             return new RescueDialSendResult(RescueDialSendState.Accepted);
         }
 
@@ -268,19 +273,19 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
             if (state == RescueDialSendState.Unsent)
             {
                 // Definitely never sent: no call can exist (design D8), so the row and the entry go and the attempt is refunded.
-                LogOriginateUnsent(rescueId.Value, dialNumber, skip.ToString(), error);
+                LogOriginateUnsent(rescueId.Value, numberLast4, skip.ToString(), error);
                 _registry.Forget(dialId);
                 await RemoveRejectedAsync(tenantId, rescueId).ConfigureAwait(false);
                 return new RescueDialSendResult(RescueDialSendState.Unsent, skip, error);
             }
 
             // FailedAfterWrite, or a reason this table does not name: the call may exist.
-            LogOriginateUncertain(rescueId.Value, dialNumber, skip.ToString(), error);
+            LogOriginateUncertain(rescueId.Value, numberLast4, skip.ToString(), error);
             return new RescueDialSendResult(RescueDialSendState.Uncertain, skip, error);
         }
 
         // Asterisk refused the action (or the node is missing): no channel was created, nothing can have linked the row.
-        LogOriginateRejected(rescueId.Value, dialNumber, error);
+        LogOriginateRejected(rescueId.Value, numberLast4, error);
         _registry.Forget(dialId);
         await RemoveRejectedAsync(tenantId, rescueId).ConfigureAwait(false);
         return new RescueDialSendResult(RescueDialSendState.Refused, Error: error);
@@ -324,20 +329,20 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
     private partial void LogNoNumber(string rescuedFrom);
 
     [LoggerMessage(EventId = 9152, Level = LogLevel.Warning,
-        Message = "[VOICE-RESCUE] No trunk available to call back {Number} (rescue of {RescuedFrom}) — aborting")]
-    private partial void LogNoTrunk(string number, string rescuedFrom);
+        Message = "[VOICE-RESCUE] No trunk available to call back {NumberLast4} (rescue of {RescuedFrom}) — aborting")]
+    private partial void LogNoTrunk(string numberLast4, string rescuedFrom);
 
     [LoggerMessage(EventId = 9153, Level = LogLevel.Warning,
-        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({Number}) threw: {Reason}")]
-    private partial void LogOriginateThrew(string conversationId, string number, string reason);
+        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({NumberLast4}) threw: {Reason}")]
+    private partial void LogOriginateThrew(string conversationId, string numberLast4, string reason);
 
     [LoggerMessage(EventId = 9154, Level = LogLevel.Warning,
-        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({Number}) rejected: {Reason}")]
-    private partial void LogOriginateRejected(string conversationId, string number, string reason);
+        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({NumberLast4}) rejected: {Reason}")]
+    private partial void LogOriginateRejected(string conversationId, string numberLast4, string reason);
 
     [LoggerMessage(EventId = 9155, Level = LogLevel.Information,
-        Message = "[VOICE-RESCUE] Conversation {ConversationId}: calling back {Number} into queue {Queue} at front (rescue of {RescuedFrom})")]
-    private partial void LogCallback(string conversationId, string number, string queue, string rescuedFrom);
+        Message = "[VOICE-RESCUE] Conversation {ConversationId}: calling back {NumberLast4} into queue {Queue} at front (rescue of {RescuedFrom})")]
+    private partial void LogCallback(string conversationId, string numberLast4, string queue, string rescuedFrom);
 
     [LoggerMessage(EventId = 9156, Level = LogLevel.Warning,
         Message = "[VOICE-RESCUE] No dialable host on trunk {TrunkId} (rescue of {RescuedFrom}) — aborting callback")]
@@ -348,10 +353,10 @@ internal sealed partial class CallbackOriginator : ICallbackOriginator
     private partial void LogRejectedCleanupFailed(string conversationId, string reason);
 
     [LoggerMessage(EventId = 9158, Level = LogLevel.Warning,
-        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({Number}) never sent ({SkipReason}): {Reason}")]
-    private partial void LogOriginateUnsent(string conversationId, string number, string skipReason, string reason);
+        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({NumberLast4}) never sent ({SkipReason}): {Reason}")]
+    private partial void LogOriginateUnsent(string conversationId, string numberLast4, string skipReason, string reason);
 
     [LoggerMessage(EventId = 9159, Level = LogLevel.Warning,
-        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({Number}) may have been sent ({SkipReason}): {Reason}")]
-    private partial void LogOriginateUncertain(string conversationId, string number, string skipReason, string reason);
+        Message = "[VOICE-RESCUE] Originate for rescue conversation {ConversationId} ({NumberLast4}) may have been sent ({SkipReason}): {Reason}")]
+    private partial void LogOriginateUncertain(string conversationId, string numberLast4, string skipReason, string reason);
 }

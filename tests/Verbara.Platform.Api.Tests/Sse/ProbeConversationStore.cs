@@ -125,26 +125,77 @@ internal sealed class ProbeConversationStore(IConversationStore inner, bool deta
     public Task<IReadOnlyList<Conversation>> ListFailoverWorkByOwnerAsync(TenantId tenantId, EntityId agentId, CancellationToken ct) =>
         OutAll(inner.ListFailoverWorkByOwnerAsync(tenantId, agentId, ct));
 
-    public Task<IReadOnlyList<Conversation>> ListPendingCallbackEvalAsync(CancellationToken ct) =>
-        OutAll(inner.ListPendingCallbackEvalAsync(ct));
+    public async Task<IReadOnlyList<Conversation>> ListPendingCallbackEvalAsync(CancellationToken ct)
+    {
+        var rows = await OutAll(inner.ListPendingCallbackEvalAsync(ct));
+        return EvaluateFirst is { } first ? [.. rows.OrderBy(c => c.ConversationId == first ? 0 : 1)] : rows;
+    }
+
+    /// <summary>
+    /// When set, <see cref="ListPendingCallbackEvalAsync"/> lists this conversation first. No store orders that list, so a
+    /// rescue sweep may evaluate two originals in either order (rescue-callback-follow-ups task 2.1).
+    /// </summary>
+    public EntityId? EvaluateFirst { get; set; }
 
     public Task<IReadOnlyList<Conversation>> ListCallbackStuckAsync(TenantId tenantId, CancellationToken ct) =>
         OutAll(inner.ListCallbackStuckAsync(tenantId, ct));
 
-    public Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct) => inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
+    /// <summary>
+    /// Runs before every <see cref="TryApplyRescueStepAsync"/> reaches the store; it may throw, as a store blip does
+    /// (rescue-callback-follow-ups task 1.2).
+    /// </summary>
+    public Action? BeforeRescueStep { get; set; }
+
+    /// <summary>
+    /// Runs after every <see cref="TryApplyRescueStepAsync"/> the store returned from; when it throws, the step is committed
+    /// and its caller sees a failed write, as when the connection drops after the server committed.
+    /// </summary>
+    public Action? AfterRescueStep { get; set; }
+
+    /// <summary>Runs before every <see cref="TryLinkRescueRowAsync"/> reaches the store; it may throw, as a store blip does.</summary>
+    public Action? BeforeRescueLink { get; set; }
+
+    private int _rescueLinks;
+
+    /// <summary>How many <see cref="TryLinkRescueRowAsync"/> calls wrote a link.</summary>
+    public int RescueLinks => Volatile.Read(ref _rescueLinks);
+
+    public async Task<bool> TryApplyRescueStepAsync(TenantId tenantId, EntityId conversationId, RescueStepExpectation expected, RescueStepChange change, CancellationToken ct)
+    {
+        BeforeRescueStep?.Invoke();
+        var won = await inner.TryApplyRescueStepAsync(tenantId, conversationId, expected, change, ct);
+        AfterRescueStep?.Invoke();
+        return won;
+    }
 
     public Task<IReadOnlyList<Conversation>> ListInactiveAsync(TenantId tenantId, IReadOnlyCollection<ConversationState> states, DateTimeOffset cutoff, int limit, CancellationToken ct) =>
         OutAll(inner.ListInactiveAsync(tenantId, states, cutoff, limit, ct));
 
     public Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct) => inner.FindOpenBySessionAddressAsync(tenantId, contactId, sessionAddress, ct);
     public Task<int> CountOpenByContactAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) => inner.CountOpenByContactAsync(tenantId, contactId, channel, ct);
-    public Task<EntityId?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct) =>
-        inner.FindOpenOutsideRescueChainAsync(tenantId, contactId, originalId, ct);
+    public Task<RescueReturnLookup?> FindOpenOutsideRescueChainAsync(TenantId tenantId, EntityId contactId, EntityId originalId, DateTimeOffset droppedAt, CancellationToken ct) =>
+        inner.FindOpenOutsideRescueChainAsync(tenantId, contactId, originalId, droppedAt, ct);
     public Task<DateTimeOffset?> FindLastInboundAtAsync(TenantId tenantId, EntityId contactId, ChannelType channel, CancellationToken ct) => inner.FindLastInboundAtAsync(tenantId, contactId, channel, ct);
     public Task<int> DeleteByContactAsync(TenantId tenantId, EntityId contactId, CancellationToken ct) => inner.DeleteByContactAsync(tenantId, contactId, ct);
     public Task<bool> DeleteIfNoMessagesAsync(TenantId tenantId, EntityId conversationId, CancellationToken ct) => inner.DeleteIfNoMessagesAsync(tenantId, conversationId, ct);
-    public Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct) => inner.TryLinkRescueRowAsync(tenantId, rescueId, voiceLinkedId, ct);
-    public Task<bool> TryRemoveRescueRowAsync(TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct) => inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
+    public async Task<bool> TryLinkRescueRowAsync(TenantId tenantId, EntityId rescueId, string voiceLinkedId, CancellationToken ct)
+    {
+        BeforeRescueLink?.Invoke();
+        var linked = await inner.TryLinkRescueRowAsync(tenantId, rescueId, voiceLinkedId, ct);
+        if (linked)
+            Interlocked.Increment(ref _rescueLinks);
+        return linked;
+    }
+
+    /// <summary>Runs before every removal of a rescue row; it may throw, as a removal the store refuses does.</summary>
+    public Action? BeforeRescueRemoval { get; set; }
+
+    public Task<bool> TryRemoveRescueRowAsync(TenantId tenantId, EntityId rescueId, IReadOnlyCollection<ConversationState> allowedStates, bool requireUnlinked, CancellationToken ct)
+    {
+        BeforeRescueRemoval?.Invoke();
+        return inner.TryRemoveRescueRowAsync(tenantId, rescueId, allowedStates, requireUnlinked, ct);
+    }
+
     public Task<int> DeleteClosedBeforeAsync(TenantId tenantId, DateTimeOffset cutoff, CancellationToken ct) => inner.DeleteClosedBeforeAsync(tenantId, cutoff, ct);
     public Task<bool> TryConditionalCloseWrapUpAsync(TenantId tenantId, EntityId conversationId, DateTimeOffset now, CancellationToken ct) => inner.TryConditionalCloseWrapUpAsync(tenantId, conversationId, now, ct);
     public async Task<IReadOnlyList<Conversation>> ListExpiredWrapUpAsync(TenantId tenantId, DateTimeOffset idleBefore, int limit, CancellationToken ct)

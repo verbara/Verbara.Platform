@@ -9,6 +9,7 @@ using Verbara.Platform.Conversations;
 using Verbara.Platform.Conversations.Services;
 using Verbara.Platform.Conversations.Stores;
 using Verbara.Platform.Core;
+using Verbara.Platform.Identity;
 using Verbara.Platform.Queues;
 using Verbara.Platform.Queues.Licensing;
 using Verbara.Platform.Queues.Services;
@@ -610,8 +611,10 @@ internal static partial class SupervisorEndpoints
         string id,
         HttpContext context,
         [FromServices] IConversationStore conversationStore,
+        [FromServices] ITenantAuthConfigStore authConfigStore,
         [FromServices] IAuditService audit,
         [FromServices] IClock clock,
+        [FromServices] ILoggerFactory loggers,
         CancellationToken ct)
     {
         var tenantId = GetTenantId(context);
@@ -629,11 +632,17 @@ internal static partial class SupervisorEndpoints
             return Results.BadRequest(new ErrorResponse("Conversation is not a stuck voice rescue."));
         }
 
+        // While the tenant's rescue is off no call would follow a re-arm, so it is refused (rescue-callback-follow-ups design
+        // D8). This config is cached for 60 s: a re-arm that a stale entry lets through is escalated again by the worker.
+        if (CallbackRescueWorker.GraceSecondsOf(await authConfigStore.GetAsync(tenantId.Value, ct)) <= 0)
+            return Results.Conflict(new ErrorResponse("Voice rescue is switched off for this tenant."));
+
         // Re-arm the automatic rescue (rescue-callback-follows-the-dial-outcome task 2.6, design D11): one conditional
         // transition from stuck to pending, keyed by what was read above, never a whole-row save of the loaded copy. A
         // re-arm that lost (another supervisor re-armed it, or a human closed it, since the read) changes nothing and
         // records nothing.
-        if (!await CallbackRescueReArm.TryReArmAsync(conversationStore, conv, clock.UtcNow, ct))
+        if (!await CallbackRescueReArm.TryReArmAsync(
+                conversationStore, conv, clock.UtcNow, loggers.CreateLogger(typeof(SupervisorEndpoints).FullName!), ct))
             return Results.Conflict(new ErrorResponse("Conversation is no longer a stuck voice rescue."));
 
         // Best-effort audit (mirrors ReassignConversation's shape; a failed audit write must not

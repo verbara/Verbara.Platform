@@ -27,7 +27,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         var entry = await rig.SeedAttemptAsync(attempt: 2);
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None))
-            .Should().BeTrue();
+            .Should().Be(RescueOutcomeStep.Won);
 
         var original = (await rig.OriginalAsync(entry))!;
         original.State.Should().Be(ConversationState.Resolved);
@@ -66,7 +66,9 @@ public sealed class CallbackRescueOutcomeApplierTests
         await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None);
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None))
-            .Should().BeFalse();
+            .Should().Be(RescueOutcomeStep.Lost);
+        (await rig.Applier.OnOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None))
+            .Should().BeTrue("a lost transition returned, so the observer delivers nothing again");
 
         rig.AuditsOf("conversation.callback.enqueued").Should().ContainSingle("only the winner audits");
         rig.StateChanges.Should().ContainSingle("only the winner publishes");
@@ -88,7 +90,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         var failedAt = rig.Time.GetUtcNow();
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, outcomeClass, reason: 0, cause: cause), CancellationToken.None))
-            .Should().BeTrue();
+            .Should().Be(RescueOutcomeStep.Won);
 
         var failed = rig.AuditsOf("conversation.callback.failed").Should().ContainSingle().Subject;
         failed.Should().Contain("outcome_class", className).And.Contain("attempt", "1")
@@ -147,7 +149,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         var stale = entry with { ActionId = "rescue-an-older-attempt" };
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(stale, RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None))
-            .Should().BeFalse();
+            .Should().Be(RescueOutcomeStep.Lost);
 
         rig.AuditActions().Should().BeEmpty("only the winner audits");
         (await rig.OriginalAsync(entry))!.Metadata.Should().Contain(CallbackRescueKeys.DialState, CallbackRescueDialState.Accepted);
@@ -169,10 +171,13 @@ public sealed class CallbackRescueOutcomeApplierTests
         (await rig.RowAsync(entry))!.State.Should().Be(rowState, "a row an agent took is never removed, whoever calls");
     }
 
-    [Fact]
-    public async Task ApplyOutcomeAsync_ShouldRemoveTheRowAgainAfterRowSettle_WhenASaveReCreatedItAfterTheRemoval()
+    [Theory]
+    [InlineData(5)]                                           // the default
+    [InlineData(1)]                                           // the bounds of the setting: the delay is the configured one
+    [InlineData(30)]
+    public async Task ApplyOutcomeAsync_ShouldRemoveTheRowAgainAfterRowSettle_WhenASaveReCreatedItAfterTheRemoval(int rowSettleSeconds)
     {
-        using var rig = new OutcomeApplierRig();
+        using var rig = new OutcomeApplierRig(rowSettle: TimeSpan.FromSeconds(rowSettleSeconds));
         var entry = await rig.SeedAttemptAsync(rowLinkedId: "linked");
         var loadedByTheBridge = ProbeConversationStore.Copy(await rig.RowAsync(entry))!;
 
@@ -185,7 +190,8 @@ public sealed class CallbackRescueOutcomeApplierTests
         rig.Time.Advance(rig.Rescue.RowSettle - TimeSpan.FromMilliseconds(1));
         await rig.Applier.WhenIdleAsync();
         (await rig.RowAsync(entry)).Should().NotBeNull("the repeat waits for VoiceRescue:RowSettle");
-        await rig.PassRowSettleAsync();
+        rig.Time.Advance(TimeSpan.FromMilliseconds(1));
+        await rig.Applier.WhenIdleAsync();
 
         (await rig.RowAsync(entry)).Should().BeNull("the settle repeat removes what the bridge re-created");
     }
@@ -248,7 +254,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         using var rig = new OutcomeApplierRig();
         var entry = await rig.SeedAttemptAsync(rowState: rowState, rowLinkedId: LinkedLeg, rowTakenBy: EntityId.New());
 
-        (await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().BeTrue();
+        (await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().Be(RescueOutcomeStep.Won);
         await rig.PassRowSettleAsync();
 
         (await rig.RowAsync(entry))!.State.Should().Be(rowState, "the served rescue conversation is kept");
@@ -262,7 +268,7 @@ public sealed class CallbackRescueOutcomeApplierTests
     {
         using var rig = new OutcomeApplierRig();
         var entry = await rig.SeedAttemptAsync(rowLinkedId: LinkedLeg);
-        rig.CallLiveness.SetUp(LinkedLeg, up: true);
+        rig.CallLiveness.Set(LinkedLeg, RescueCallState.Answered);
 
         await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None);
 
@@ -278,7 +284,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         using var rig = new OutcomeApplierRig();
         var entry = await rig.SeedAttemptAsync(rowState: ConversationState.Abandoned, rowLinkedId: LinkedLeg);
 
-        (await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().BeTrue();
+        (await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().Be(RescueOutcomeStep.Won);
         await rig.PassRowSettleAsync();
 
         (await rig.RowAsync(entry))!.State.Should().Be(ConversationState.Abandoned, "a linked row may be a customer who answered");
@@ -307,7 +313,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         using var rig = new OutcomeApplierRig();
         var entry = await rig.SeedAttemptAsync();
 
-        (await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().BeTrue();
+        (await rig.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().Be(RescueOutcomeStep.Won);
 
         (await rig.RowAsync(entry)).Should().BeNull("the ghost of a leg the bridge never reached is removed");
         AssertNoOutcome(rig);
@@ -320,7 +326,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         var entry = await rig.SeedAttemptAsync();
         var stale = entry with { ActionId = "rescue-an-older-attempt" };
 
-        (await rig.Applier.ApplyDeadlineAsync(stale, CancellationToken.None)).Should().BeFalse();
+        (await rig.Applier.ApplyDeadlineAsync(stale, CancellationToken.None)).Should().Be(RescueOutcomeStep.Lost);
         await rig.PassRowSettleAsync();
 
         (await rig.RowAsync(entry))!.State.Should().Be(ConversationState.Queued, "a sweep that lost removes nothing");
@@ -348,13 +354,13 @@ public sealed class CallbackRescueOutcomeApplierTests
             row!.State.Should().Be(ConversationState.Queued);
             row.VoiceLinkedId.Should().BeNull("the sweep classes no_outcome from this read");
             observer.Applier.ApplyOutcomeAsync(observer.Outcome(entry, RescueDialOutcomeClass.Answered), CancellationToken.None)
-                .GetAwaiter().GetResult().Should().BeTrue();
+                .GetAwaiter().GetResult().Should().Be(RescueOutcomeStep.Won);
             var ended = ProbeConversationStore.Copy(inner.GetByIdAsync(OutcomeApplierRig.Tenant, entry.RescueId, CancellationToken.None).GetAwaiter().GetResult())!;
             ended.TransitionTo(ConversationState.Abandoned, observer.Time.GetUtcNow());
             inner.SaveAsync(ended, CancellationToken.None).GetAwaiter().GetResult();
         });
 
-        (await sweep.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().BeFalse();
+        (await sweep.Applier.ApplyDeadlineAsync(entry, CancellationToken.None)).Should().Be(RescueOutcomeStep.Lost);
         await sweep.PassRowSettleAsync();
 
         var row = (await inner.GetByIdAsync(OutcomeApplierRig.Tenant, entry.RescueId, CancellationToken.None))!;
@@ -380,7 +386,7 @@ public sealed class CallbackRescueOutcomeApplierTests
         var audits = rig.AuditActions().Count;
 
         (await rig.Applier.ApplyOutcomeAsync(rig.Outcome(entry, RescueDialOutcomeClass.Busy, cause: 17), CancellationToken.None))
-            .Should().BeFalse();
+            .Should().Be(RescueOutcomeStep.Lost);
 
         (await rig.OriginalAsync(entry))!.Metadata.Should().BeEquivalentTo(reArmed, "a late outcome changes nothing after the re-arm");
         rig.AuditActions().Should().HaveCount(audits);

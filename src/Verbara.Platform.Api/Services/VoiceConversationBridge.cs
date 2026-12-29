@@ -386,6 +386,14 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
             return;
         }
 
+        // A rescue call names its rescue row in its own linked id too, so a CallStarted read that missed never gives the call
+        // a second Conversation, on the contact of the caller id its leg announces (rescue-callback-follow-ups design D12).
+        if (RescueDialEntry.RescueIdOf(session.LinkedId) is { } rescueId)
+        {
+            await LinkNamedConversationAsync(tenantId, session, rescueId.Value).ConfigureAwait(false);
+            return;
+        }
+
         // The caller leg: the inbound trunk leg, or a campaign call's originated trunk leg. The tenant
         // resolution read TENANT_ID off it, and the reason and dialer vars ride alongside it.
         var callerChannel = session.Participants.FirstOrDefault(p => p.Role == ParticipantRole.Caller)?.Channel;
@@ -915,7 +923,7 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
         conversation.SetMetadata("agentLegAbnormal", abnormal ? "true" : "false");
         conversation.SetMetadata("callbackEvalSince", _clock.UtcNow.ToString("O", CultureInfo.InvariantCulture));
 
-        var number = await ResolveCallbackNumberAsync(tenantId, session, conversation.ContactId).ConfigureAwait(false);
+        var number = await ResolveCallbackNumberAsync(tenantId, session, conversation).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(number) && !SharedContactAddresses.IsShared(new ChannelAddress(ChannelType.Voice, number)))
             conversation.SetMetadata("callbackNumber", number);
         // else: leave callbackNumber absent (empty, "anonymous" or a withheld placeholder such as "<unknown>") — A6
@@ -946,14 +954,23 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
     }
 
     /// <summary>
-    /// Resolves the customer's callable number for a callback: a campaign call's dialed number when the queue
+    /// Resolves the customer's callable number for a callback. On a rescue call only the number the rescue dialed counts
+    /// (rescue-callback-follow-ups design D12): its leg announces the tenant's own caller id, and a contact resolved from that
+    /// is not the customer. So a rescue row gives its <c>rescueDialedNumber</c>, or nothing when an earlier image saved the row,
+    /// and any other conversation holding a rescue call's linked id gives nothing. That is read from the conversation, not from
+    /// <paramref name="session"/>, which may be null. For every other call: a campaign call's dialed number when the queue
     /// path stamped it (the caller id there is the campaign's own outbound number), else the live SIP
     /// <see cref="CallSession.CallerIdNum"/> when it's a real number, else the contact's stored Voice
     /// <see cref="ChannelAddress"/>. Best-effort — a contact-store fault must never throw out of the handler
     /// (StopHost), so it logs + returns null.
     /// </summary>
-    private async Task<string?> ResolveCallbackNumberAsync(TenantId tenantId, CallSession? session, EntityId contactId)
+    private async Task<string?> ResolveCallbackNumberAsync(TenantId tenantId, CallSession? session, Conversation conversation)
     {
+        if (CallbackRescueRow.IsRescueRow(conversation))
+            return conversation.Metadata.GetValueOrDefault(CallbackRescueKeys.RescueDialedNumber);
+        if (RescueDialEntry.RescueIdOf(conversation.VoiceLinkedId) is not null)
+            return null;
+
         if (session is not null && DialedNumberOf(session) is { } dialed)
             return dialed;
 
@@ -962,12 +979,12 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
 
         try
         {
-            var contact = await _contactStore.GetByIdAsync(tenantId, contactId, CancellationToken.None).ConfigureAwait(false);
+            var contact = await _contactStore.GetByIdAsync(tenantId, conversation.ContactId, CancellationToken.None).ConfigureAwait(false);
             return contact?.Addresses.FirstOrDefault(a => a.Channel == ChannelType.Voice)?.Address;
         }
         catch (Exception ex)
         {
-            LogContactLookupFailed(contactId.Value, ex.Message);
+            LogContactLookupFailed(conversation.ContactId.Value, ex.Message);
             return null;
         }
     }
@@ -1276,7 +1293,8 @@ internal sealed partial class VoiceConversationBridge : IHostedService, IDisposa
 
     /// <summary>
     /// Links the Conversation a call's leg named in <c>VERBARA_OUTBOUND_ID</c> at queue entry, when the <c>CallStarted</c>
-    /// link found no row (#759): stamps the call's linked id on it if unset. A missing row is logged and nothing is
+    /// link found no row (#759), or the rescue row a rescue call's linked id names, when the <c>CallStarted</c> read missed:
+    /// stamps the call's linked id on it if unset. A missing row is logged and nothing is
     /// created, so the call never gets a second Conversation.
     /// </summary>
     private async Task LinkNamedConversationAsync(TenantId tenantId, CallSession session, string outboundId)

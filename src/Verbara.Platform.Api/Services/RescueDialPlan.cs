@@ -135,11 +135,44 @@ internal interface IRescueDialRegistry
     /// the sweep's rebuild after a restart or a lease move. Returns whether a new entry was registered.
     /// </summary>
     bool RegisterFromRecord(TenantId tenant, EntityId originalId, IReadOnlyDictionary<string, string> metadata);
+
+    /// <summary>
+    /// The outcome observed for the action id that no transition has returned for yet, or <see langword="null"/>. Past the
+    /// deadline's stale bound at <paramref name="now"/> it is marked expired. The entry is never removed here: the caller
+    /// forgets it once it settled the attempt (rescue-callback-follow-ups, design D4).
+    /// </summary>
+    RescueDecidedOutcome? TryGetDecided(string actionId, DateTimeOffset now);
+
+    /// <summary>
+    /// Every observed failure (never an answer) that no transition has returned for yet, expired or not: the sweep cleans up
+    /// after the ones whose original it no longer lists (rescue-callback-follow-ups, audit round 7).
+    /// </summary>
+    IReadOnlyList<RescueDialEntry> ListUnappliedFailures();
 }
 
-/// <summary>Whether a call is still up on this pod's voice plane (design D2's deadline rule 1).</summary>
+/// <summary>What is known of a rescue call at its attempt's deadline (rescue-callback-follow-ups, design D6).</summary>
+internal enum RescueCallState
+{
+    /// <summary>There is no call, or it ended.</summary>
+    Gone = 0,
+
+    /// <summary>
+    /// No answer is proved: the dialed leg exists and nobody answered it yet, or Asterisk could not say and this pod holds a
+    /// session of the call that has not ended.
+    /// </summary>
+    Unanswered = 1,
+
+    /// <summary>The customer answered and the call is up.</summary>
+    Answered = 2,
+}
+
+/// <summary>What became of a rescue call, asked at an attempt's deadline (rescue-callback-follow-ups, design D6).</summary>
 internal interface IRescueCallLiveness
 {
-    /// <summary>True when a call session with this linked id exists and has not ended.</summary>
-    bool IsCallUp(string linkedId);
+    /// <summary>
+    /// The state of the call. <paramref name="linkedId"/> is the rescue row's linked id, <see langword="null"/> or empty
+    /// when the row is unlinked; <paramref name="channelId"/> is the dialed leg's pre-assigned channel id, which Asterisk is
+    /// asked about. A cancelled <paramref name="ct"/> throws: it is not an answer.
+    /// </summary>
+    Task<RescueCallState> GetCallStateAsync(string? linkedId, string channelId, CancellationToken ct);
 }

@@ -24,9 +24,9 @@ namespace Verbara.Platform.Api.Services;
 ///
 /// <para><b>Grace + cancel-on-return:</b> the per-tenant
 /// <see cref="TenantAuthConfig.VoiceCallbackGraceSeconds"/> (default 25) bounds how long after the
-/// drop we wait before calling back. <c>&lt;= 0</c> disables voice rescue for the tenant (the
-/// pending marker is simply cleared). The grace also gives a transient blip time to self-heal:
-/// only after it elapses does the worthiness check run.</para>
+/// drop we wait before calling back. <c>&lt;= 0</c> disables voice rescue for the tenant: a drop the rescue
+/// has not taken is simply unmarked, one it has taken is escalated with <c>rescue_disabled</c>. The grace also
+/// gives a transient blip time to self-heal: only after it elapses does the worthiness check run.</para>
 ///
 /// <para><b>Worthiness:</b> a callback fires only when the agent leg ended ABNORMALLY
 /// (<c>agentLegAbnormal == "true"</c>) OR — as a backstop for a "clean" hangup whose cause was
@@ -38,12 +38,16 @@ namespace Verbara.Platform.Api.Services;
 /// <para><b>One durable attempt per call (rescue-callback-follows-the-dial-outcome, design D2, D5, D8, D10, D11;
 /// Platform/ADR-0054):</b> every write to the original is a conditional <see cref="IConversationStore.TryApplyRescueStepAsync"/>
 /// transition, and only its winner acts. Per original and sweep, in order: an attempt in flight is never called again
-/// (its entry is re-registered from the durable record, and at its deadline the attempt is decided by
-/// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync"/>); the grace; the take step (the first sweep after the
-/// grace that finds the drop worthy sets <c>callbackRescueTaken</c>; an unworthy drop is cleared and never taken); the
+/// (its entry is re-registered from the durable record, and at its deadline the attempt is decided by the outcome this pod
+/// observed and could not write yet, else by
+/// <see cref="CallbackRescueOutcomeApplier.ApplyDeadlineAsync(RescueDialEntry, RescueDialOutcome?, Func{RescueDecidedOutcome?}, CancellationToken)"/>); the grace; the take step (the first sweep after the
+/// grace that finds the drop worthy sets <c>callbackRescueTaken</c>, records the drop instant and starts a rescue row's count
+/// at 0, rescue-callback-follow-ups design D1, D5; an unworthy drop is cleared and never taken); the
 /// tenant cap (1 + <c>voice_callback_max_retries</c>, never more than <see cref="CallbackRescueOutcomeApplier.MaxCallbackAttempts"/>);
-/// the due time (<c>callbackNextAttemptAt</c>, else the end of the grace); cancel-on-return (another open conversation of
-/// the contact besides the original and its rescue rows resolves the original with <c>callbackCancelled</c>, design D7);
+/// the due time (<c>callbackNextAttemptAt</c>, else the end of the grace); cancel-on-return (a
+/// conversation the contact started after the drop, or a newer drop of theirs, resolves the original with
+/// <c>callbackCancelled</c>; a newer wrap-up still in its grace defers the call; skipped with no usable number, whose
+/// contact many callers share; design D7 and rescue-callback-follow-ups design D1-D3);
 /// the <c>voice_unavailable</c> window (the due
 /// time + <see cref="VoiceRescueOptions.RescueWindow"/> passed with nothing sent); the connection pre-check (nothing is
 /// persisted while the primary AMI connection is down); the resolve step (a not-dialable rescue escalates with no attempt
@@ -69,6 +73,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
 
     /// <summary>The grace of a tenant with no auth-config row (the column default).</summary>
     private const int DefaultGraceSeconds = 25;
+
+    private static readonly IReadOnlyList<string> s_dueKeys = [CallbackRescueKeys.NextAttemptAt];
 
     private static readonly IReadOnlyList<string> s_clearKeys = [CallbackRescueKeys.PendingCallbackEval, CallbackRescueKeys.NextAttemptAt];
 
@@ -192,6 +198,37 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
                 LogEvaluateFailed(conv.ConversationId.Value, ex);
             }
         }
+
+        foreach (var failure in _registry.ListUnappliedFailures())
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                await CleanUpUnappliedFailureAsync(failure, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogEvaluateFailed(failure.OriginalId.Value, ex);
+            }
+        }
+    }
+
+    /// <summary>
+    /// An observed failure this pod holds because no write of it returned (rescue-callback-follow-ups, audit round 7): once a
+    /// person closed or resolved its original, the pending list no longer names it, so its rescue row is removed here. An
+    /// original still in WrapUp is left to its deadline, or, escalated, to the supervisor.
+    /// </summary>
+    private async Task CleanUpUnappliedFailureAsync(RescueDialEntry failure, CancellationToken ct)
+    {
+        var original = await _conversations.GetByIdAsync(failure.Tenant, failure.OriginalId, ct).ConfigureAwait(false);
+        if (original is { State: ConversationState.WrapUp })
+            return;
+        await _applier.RemoveFailedRowAsync(failure).ConfigureAwait(false);
+        _registry.Forget(failure.ActionId);
     }
 
     private async Task EvaluateAsync(
@@ -217,7 +254,20 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         var policy = await PolicyForAsync(tenantId, policies, ct).ConfigureAwait(false);
         if (policy.GraceSeconds <= 0)
         {
-            await ClearPendingAsync(conv, ct).ConfigureAwait(false);   // tenant disabled voice rescue
+            // The tenant switched voice rescue off (rescue-callback-follow-ups design D8): a customer the rescue owes a call,
+            // a re-armed original included, goes to the supervisor; a drop it has not taken is only unmarked.
+            if (IsTrue(conv, CallbackRescueKeys.CallbackRescueTaken))
+            {
+                var counted = ReadAttempts(conv);
+                await _applier.EscalateAsync(
+                    tenantId, conversationId, RescueStepExpectation.PendingWithNoAttemptInFlight(counted), counted, "rescue_disabled", ct)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await ClearPendingAsync(conv, ct, notTaken: true).ConfigureAwait(false);
+            }
+
             return;
         }
 
@@ -235,12 +285,14 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
             return;                                   // not ready yet
 
         // The take step (design D10): once, on the first sweep after the grace that finds the drop worthy. An unworthy
-        // drop (an ordinary wrap-up) is cleared and never taken; a refund, a schedule and the re-arm keep the mark.
-        if (!IsTrue(conv, CallbackRescueKeys.CallbackRescueTaken))
+        // drop (an ordinary wrap-up) is cleared and never taken; a refund, a schedule and the re-arm keep the mark. The clear
+        // expects an untaken row: another replica may have found the agent gone and taken the drop since this one read it.
+        var takenNow = !IsTrue(conv, CallbackRescueKeys.CallbackRescueTaken);
+        if (takenNow)
         {
             if (!await IsWorthyAsync(conv, ct).ConfigureAwait(false))
             {
-                await ClearPendingAsync(conv, ct).ConfigureAwait(false);   // clean end + agent present → no callback
+                await ClearPendingAsync(conv, ct, notTaken: true).ConfigureAwait(false);   // clean end + agent present → no callback
                 return;
             }
 
@@ -248,7 +300,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
                 return;                               // another processor changed the original first
         }
 
-        var attempts = ReadAttempts(conv);
+        // What a won take left differs from what was loaded: a rescue row counts from 0 and no earlier due time stands.
+        var attempts = takenNow && CallbackRescueRow.IsRescueRow(conv) ? 0 : ReadAttempts(conv);
         var noAttemptInFlight = RescueStepExpectation.PendingWithNoAttemptInFlight(attempts);
         if (attempts >= policy.Cap)
         {
@@ -260,20 +313,44 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         }
 
         // The due time of the next call (design D5): the retry delay after a failure, else the end of the grace.
-        var due = TryReadInstant(conv, CallbackRescueKeys.NextAttemptAt, out var nextAttemptAt) ? nextAttemptAt : graceEnd;
+        var due = !takenNow && TryReadInstant(conv, CallbackRescueKeys.NextAttemptAt, out var nextAttemptAt) ? nextAttemptAt : graceEnd;
         if (now < due)
             return;
 
-        // Cancel-on-return (design D7): before every call, the first one included, a customer who already has another
-        // open conversation (any channel) besides this original and its rescue rows is being served there, so the rescue
-        // places no call and resolves the original.
-        var back = await _conversations.FindOpenOutsideRescueChainAsync(tenantId, conv.ContactId, conversationId, ct)
-            .ConfigureAwait(false);
-        if (back is { } otherConversationId)
+        // Cancel-on-return (design D7; rescue-callback-follow-ups design D1-D3): before every call, the first one included,
+        // a customer back in a conversation started after the drop, or whose newer drop has its own rescue, gets no call
+        // from this one. Without a usable number no call will be placed and the contact may be shared by every
+        // withheld-number caller, so another conversation of it says nothing about this customer.
+        var number = UsableCallbackNumberOf(conv);
+        if (number is not null)
         {
-            await _applier.CancelAsync(tenantId, conversationId, noAttemptInFlight, attempts, otherConversationId, ct)
+            var droppedAt = TryReadInstant(conv, CallbackRescueKeys.DroppedAt, out var dropInstant) ? dropInstant : evalSince;
+            var other = await _conversations.FindOpenOutsideRescueChainAsync(tenantId, conv.ContactId, conversationId, droppedAt, ct)
                 .ConfigureAwait(false);
-            return;
+            if (other is { Kind: RescueReturnKind.Pending })
+            {
+                // Not decided yet: the next sweeps ask again. The due time restarts here, so the wait never counts toward
+                // the voice_unavailable window. A lost write means another processor changed the original first.
+                await _conversations.TryApplyRescueStepAsync(tenantId, conversationId, noAttemptInFlight, new RescueStepChange
+                {
+                    Set = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [CallbackRescueKeys.NextAttemptAt] = now.ToString("O", CultureInfo.InvariantCulture),
+                    },
+                }, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (other is not null)
+            {
+                await _applier.CancelAsync(
+                    tenantId, conversationId, noAttemptInFlight, attempts, other.ConversationId,
+                    other.Kind == RescueReturnKind.Superseded
+                        ? CallbackRescueOutcomeApplier.SupersededReason
+                        : CallbackRescueOutcomeApplier.ReturnedReason,
+                    ct).ConfigureAwait(false);
+                return;
+            }
         }
 
         // Local failures are bounded per due call (design D8): a call that has not reached the send within the window
@@ -293,9 +370,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         }
 
         // The resolve step (design D1, D2): every "cannot be dialed" answer is known before an attempt is persisted.
-        var number = Read(conv, "callbackNumber");
         var originQueueId = Read(conv, "originQueueId");
-        var resolution = string.IsNullOrWhiteSpace(number) || string.IsNullOrWhiteSpace(originQueueId)
+        var resolution = number is null || string.IsNullOrWhiteSpace(originQueueId)
             ? RescueDialResolution.Refused(RescueDialNotDialable.NoNumberOrQueue)
             : await _originator.ResolveRescueDialAsync(tenantId, conversationId, number, EntityId.From(originQueueId), ct)
                 .ConfigureAwait(false);
@@ -403,7 +479,9 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
 
     /// <summary>
     /// An attempt in flight (design D2): before its deadline, make sure this pod routes its events (a restart or a lease
-    /// move left no entry); at its deadline, decide it from the rescue row.
+    /// move left no entry); at its deadline, apply the outcome this pod observed and could not write yet, else decide it from
+    /// the rescue row (rescue-callback-follow-ups, design D4). The stale bound of that outcome is read before its
+    /// application starts (again after Asterisk is asked), and not while it runs. The entry is forgotten only once the attempt is settled.
     /// </summary>
     private async Task SettleAttemptInFlightAsync(Conversation conv, CancellationToken ct)
     {
@@ -422,21 +500,35 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
             return;
         }
 
-        if (_clock.GetUtcNow() < entry.Deadline)
+        var now = _clock.GetUtcNow();
+        if (now < entry.Deadline)
         {
             if (_registry.RegisterFromRecord(conv.TenantId, conv.ConversationId, conv.Metadata))
                 LogEntryRebuilt(conv.ConversationId.Value, entry.ActionId);
             return;
         }
 
-        await _applier.ApplyDeadlineAsync(entry, ct).ConfigureAwait(false);
-        _registry.Forget(entry.ActionId);
+        var decided = _registry.TryGetDecided(entry.ActionId, now);
+        if (decided is { Expired: false })
+        {
+            if (await _applier.ApplyOutcomeAsync(decided.Outcome, ct).ConfigureAwait(false) != RescueOutcomeStep.NotReturned)
+                _registry.Forget(entry.ActionId);
+            return;
+        }
+
+        // Not decided yet (nobody answered the leg, or it is up and its row could not be linked): the entry stays, and the
+        // next sweep asks again. The outcome can be decided while Asterisk is asked, so it is read again before a leg that is
+        // gone counts as no outcome.
+        var step = await _applier.ApplyDeadlineAsync(
+            entry, decided?.Outcome, () => _registry.TryGetDecided(entry.ActionId, _clock.GetUtcNow()), ct).ConfigureAwait(false);
+        if (step != RescueOutcomeStep.NotReturned)
+            _registry.Forget(entry.ActionId);
     }
 
     private async Task<bool> IsWorthyAsync(Conversation conv, CancellationToken ct)
     {
         // Worthiness: abnormal agent-leg cause OR the owning agent is confirmed gone (liveness backstop).
-        if (IsTrue(conv, "agentLegAbnormal"))
+        if (IsTrue(conv, CallbackRescueKeys.AgentLegAbnormal))
             return true;
         if (conv.Owner is not { Kind: ConversationOwnerKind.Agent, OwnerId: { } agentId })
             return false;
@@ -446,22 +538,34 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
         return agent?.State == AgentState.Offline;
     }
 
-    private Task<bool> TakeAsync(Conversation conv, CancellationToken ct) =>
-        _conversations.TryApplyRescueStepAsync(conv.TenantId, conv.ConversationId, new RescueStepExpectation
+    /// <summary>
+    /// The take step (design D10; rescue-callback-follow-ups design D1, D5): the original becomes rescue-owned, its drop
+    /// instant is kept apart from <c>callbackEvalSince</c>, which a re-arm re-stamps, and no earlier due time stands. A rescue
+    /// row carries the attempt number of the drop it was dialed for, so its own drop counts from 0; on any other row a stored
+    /// count is of calls an earlier image already placed for this same drop, so it stays.
+    /// </summary>
+    private Task<bool> TakeAsync(Conversation conv, CancellationToken ct)
+    {
+        var set = new Dictionary<string, string>(StringComparer.Ordinal) { [CallbackRescueKeys.CallbackRescueTaken] = "true" };
+        if (CallbackRescueRow.IsRescueRow(conv))
+            set[CallbackRescueKeys.CallbackAttempts] = "0";
+        if (string.IsNullOrWhiteSpace(Read(conv, CallbackRescueKeys.DroppedAt)))
+            set[CallbackRescueKeys.DroppedAt] = Read(conv, CallbackRescueKeys.EvalSince)!;   // parsed by the grace check above
+
+        return _conversations.TryApplyRescueStepAsync(conv.TenantId, conv.ConversationId, new RescueStepExpectation
         {
             Ownership = RescueOwnership.Pending,
             NotTaken = true,
             DialActionId = string.Empty,
             DialStates = [string.Empty],
-        }, new RescueStepChange
-        {
-            Set = new Dictionary<string, string>(StringComparer.Ordinal) { [CallbackRescueKeys.CallbackRescueTaken] = "true" },
-        }, ct);
+        }, new RescueStepChange { Set = set, Remove = s_dueKeys }, ct);
+    }
 
     /// <summary>Clears the marker of an original the rescue does not act on (disabled tenant, unworthy drop, corrupt grace).</summary>
-    private Task<bool> ClearPendingAsync(Conversation conv, CancellationToken ct) =>
+    /// <remarks>With <paramref name="notTaken"/>, an original another processor took since it was read keeps its mark.</remarks>
+    private Task<bool> ClearPendingAsync(Conversation conv, CancellationToken ct, bool notTaken = false) =>
         _conversations.TryApplyRescueStepAsync(
-            conv.TenantId, conv.ConversationId, RescueStepExpectation.PendingWithNoAttemptInFlight(),
+            conv.TenantId, conv.ConversationId, RescueStepExpectation.PendingWithNoAttemptInFlight() with { NotTaken = notTaken },
             new RescueStepChange { Remove = s_clearKeys }, ct);
 
     private async Task<TenantRescuePolicy> PolicyForAsync(
@@ -471,10 +575,39 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
             return policy;
         var cfg = await _authConfigStore.GetAsync(tenantId.Value, ct).ConfigureAwait(false);
         policy = new TenantRescuePolicy(
-            cfg?.VoiceCallbackGraceSeconds ?? DefaultGraceSeconds,
+            GraceSecondsOf(cfg),
             CallbackRescueOutcomeApplier.CapFor(cfg?.VoiceCallbackMaxRetries ?? CallbackRescueOutcomeApplier.DefaultMaxRetries));
         policies[tenantId.Value] = policy;
         return policy;
+    }
+
+    /// <summary>A tenant's rescue grace in seconds, the column default without a config row; 0 or less = the rescue is off.</summary>
+    internal static int GraceSecondsOf(TenantAuthConfig? config) => config?.VoiceCallbackGraceSeconds ?? DefaultGraceSeconds;
+
+    /// <summary>
+    /// The number a rescue of <paramref name="conv"/> may call, or <see langword="null"/> when none is known to be the
+    /// customer's or it is the address of a shared contact. Read by the cancel check and by the resolve step, so both decide
+    /// on the same number (rescue-callback-follow-ups, design D3).
+    /// </summary>
+    private static string? UsableCallbackNumberOf(Conversation conv)
+    {
+        var number = StampedNumberOf(conv);
+        return !string.IsNullOrWhiteSpace(number) && !SharedContactAddresses.IsShared(new ChannelAddress(ChannelType.Voice, number))
+            ? number
+            : null;
+    }
+
+    /// <summary>
+    /// The number the row gives for the customer (design D12). On the two rows of a rescue call <c>callbackNumber</c> is not
+    /// it, whatever it holds: an earlier image stamped it from the caller id the leg announced. A rescue row is called back on
+    /// the number its own call dialed (none, when an earlier image saved the row); another conversation that holds a rescue
+    /// call's linked id has none.
+    /// </summary>
+    private static string? StampedNumberOf(Conversation conv)
+    {
+        if (CallbackRescueRow.IsRescueRow(conv))
+            return Read(conv, CallbackRescueKeys.RescueDialedNumber);
+        return RescueDialEntry.RescueIdOf(conv.VoiceLinkedId) is null ? Read(conv, "callbackNumber") : null;
     }
 
     private static string? Read(Conversation conv, string key) =>
@@ -485,7 +618,8 @@ internal sealed partial class CallbackRescueWorker : BackgroundService
     private static int ReadAttempts(Conversation conv) =>
         int.TryParse(Read(conv, CallbackRescueKeys.CallbackAttempts), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
-    private static bool TryReadInstant(Conversation conv, string key, out DateTimeOffset value)
+    /// <summary>Reads an instant the rescue keeps on an original; false when the key is absent or holds no instant.</summary>
+    internal static bool TryReadInstant(Conversation conv, string key, out DateTimeOffset value)
     {
         value = default;
         if (!DateTimeOffset.TryParse(Read(conv, key), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))

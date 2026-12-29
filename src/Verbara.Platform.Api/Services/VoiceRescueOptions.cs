@@ -32,8 +32,19 @@ public sealed class VoiceRescueOptions
     /// </summary>
     public TimeSpan RowSettle { get; set; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// The delays between the re-deliveries of an observed dial outcome whose write on the original did not return
+    /// (rescue-callback-follow-ups design D4): one to three, each 0.5 s to 30 s. Their number is the number of
+    /// re-deliveries; from the attempt's deadline until its stale bound each sweep applies the outcome too, even if some are left.
+    /// </summary>
+    public IReadOnlyList<TimeSpan> OutcomeApplyRetryDelays { get; set; } = DefaultOutcomeApplyRetryDelays;
+
     /// <summary>The design's spacing: 1 min before call 2, 5 min before call 3.</summary>
     public static IReadOnlyList<TimeSpan> DefaultRetryDelays { get; } = [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5)];
+
+    /// <summary>The design's re-delivery delays: 1 s, 3 s and 10 s.</summary>
+    public static IReadOnlyList<TimeSpan> DefaultOutcomeApplyRetryDelays { get; } =
+        [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(10)];
 
     public const int RetryDelayCount = 2;
     public static readonly TimeSpan MinRetryDelay = TimeSpan.FromSeconds(30);
@@ -46,4 +57,8 @@ public sealed class VoiceRescueOptions
     public static readonly TimeSpan MaxHangupCauseWait = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan MinRowSettle = TimeSpan.FromSeconds(1);
     public static readonly TimeSpan MaxRowSettle = TimeSpan.FromSeconds(30);
+    public const int MinOutcomeApplyRetryDelayCount = 1;
+    public const int MaxOutcomeApplyRetryDelayCount = 3;
+    public static readonly TimeSpan MinOutcomeApplyRetryDelay = TimeSpan.FromMilliseconds(500);
+    public static readonly TimeSpan MaxOutcomeApplyRetryDelay = TimeSpan.FromSeconds(30);
 }

@@ -30,7 +30,11 @@ internal static class CallbackRescueServiceCollectionExtensions
         // rescue-callback-follows-the-dial-outcome (design D1, D2, D11): the observer reads each rescue dial's outcome from
         // the primary AMI connection, subscribing on its first dial (nothing at host start), and hands it to the outcome
         // applier, which also decides the deadline and the escalations for the worker.
-        services.AddSingleton<IRescueCallLiveness>(sp => new SessionRescueCallLiveness(sp.GetRequiredService<ICallSessionManager>()));
+        services.AddSingleton<IRescueCallLiveness>(sp => new SessionRescueCallLiveness(
+            sp.GetRequiredService<ICallSessionManager>(),
+            sp.GetRequiredService<VerbaraServerPool>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<SessionRescueCallLiveness>>()));
         services.AddSingleton(sp => new CallbackRescueOutcomeApplier(
             sp.GetRequiredService<IConversationStore>(),
             sp.GetRequiredService<ITenantAuthConfigStore>(),

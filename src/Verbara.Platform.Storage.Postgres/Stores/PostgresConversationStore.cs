@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Npgsql;
 using NpgsqlTypes;
@@ -326,29 +327,58 @@ internal sealed class PostgresConversationStore : IConversationStore
     private static readonly int[] s_notBeingServedStateValues =
         [.. s_terminalStateValues, (int)ConversationState.Resolved];
 
-    public async Task<EntityId?> FindOpenOutsideRescueChainAsync(
-        TenantId tenantId, EntityId contactId, EntityId originalId, CancellationToken ct)
+    // rescue-callback-follow-ups (design D1): another drop's rescue row in one of these waits for an agent.
+    private static readonly int[] s_awaitingAgentStateValues = [(int)ConversationState.Queued, (int)ConversationState.Offered];
+
+    /// <summary>
+    /// The statement of <see cref="FindOpenOutsideRescueChainAsync"/> (rescue-callback-follow-ups, design D1, D2), exposed so
+    /// its plan can be read. Any channel; the original and the rescue rows of its chain are left out. The CASE names each
+    /// row's <see cref="RescueReturnKind"/>, whose values are the precedence, and NULL for a row that decides nothing: taken or
+    /// stuck is rescue-owned in any state, and every later branch needs an open row, a wrap-up still in its grace being undecided
+    /// however its agent's leg ended. An absent key reads as ''. Served by idx_conversations_contact (tenant_id, contact_id,
+    /// state).
+    /// </summary>
+    internal static readonly string FindOpenOutsideRescueChainSql = string.Create(CultureInfo.InvariantCulture,
+        $"""
+        SELECT conversation_id, kind FROM (
+          SELECT conversation_id, created_at, CASE
+            WHEN COALESCE(metadata->>'{CallbackRescueKeys.CallbackRescueTaken}', '') = 'true'
+              OR COALESCE(metadata->>'{CallbackRescueKeys.CallbackStuck}', '') = 'true' THEN {(int)RescueReturnKind.Superseded}
+            WHEN state = ANY(@NotServedStates) THEN NULL
+            WHEN COALESCE(metadata->>'{CallbackRescueKeys.PendingCallbackEval}', '') = 'true' THEN {(int)RescueReturnKind.Pending}
+            WHEN COALESCE(metadata->>'{CallbackRescueRow.DirectionKey}', '') = '{CallbackRescueRow.Direction}'
+              AND state = ANY(@AwaitingAgentStates) THEN NULL
+            ELSE {(int)RescueReturnKind.Returned} END AS kind
+          FROM conversations
+          WHERE tenant_id = @TenantId AND contact_id = @ContactId
+            AND created_at >= @DroppedAt
+            AND conversation_id <> @OriginalId
+            AND COALESCE(metadata->>'{CallbackRescueRow.RescuedFromKey}', '') <> @OriginalId
+        ) decided
+        WHERE kind IS NOT NULL
+        ORDER BY kind, created_at DESC, conversation_id DESC
+        LIMIT 1
+        """);
+
+    /// <summary>Binds <see cref="FindOpenOutsideRescueChainSql"/>'s parameters.</summary>
+    internal static void BindFindOpenOutsideRescueChain(
+        NpgsqlParameterCollection p, TenantId tenantId, EntityId contactId, EntityId originalId, DateTimeOffset droppedAt)
     {
-        // Any channel; the original and the rescue rows of its chain (metadata rescuedFrom = the original) are not the
-        // customer being back. Served by idx_conversations_contact (tenant_id, contact_id, state).
-        var found = await _dataSource.ExecuteScalarAsync<string?>(
-            "SELECT conversation_id FROM conversations " +
-            "WHERE tenant_id = @TenantId AND contact_id = @ContactId " +
-            "  AND state <> ALL(@NotServedStates) " +
-            "  AND conversation_id <> @OriginalId " +
-            $"  AND COALESCE(metadata->>'{CallbackRescueRow.RescuedFromKey}', '') <> @OriginalId " +
-            "ORDER BY created_at DESC, conversation_id DESC " +
-            "LIMIT 1",
-            p =>
-            {
-                p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
-                p.Add(new NpgsqlParameter("ContactId", NpgsqlDbType.Text) { Value = contactId.Value });
-                p.Add(new NpgsqlParameter("OriginalId", NpgsqlDbType.Text) { Value = originalId.Value });
-                p.Add(new NpgsqlParameter("NotServedStates", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = s_notBeingServedStateValues });
-            },
-            ct);
-        return found is null ? null : EntityId.From(found);
+        p.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId.Value });
+        p.Add(new NpgsqlParameter("ContactId", NpgsqlDbType.Text) { Value = contactId.Value });
+        p.Add(new NpgsqlParameter("OriginalId", NpgsqlDbType.Text) { Value = originalId.Value });
+        p.Add(new NpgsqlParameter("DroppedAt", NpgsqlDbType.TimestampTz) { Value = droppedAt.UtcDateTime });
+        p.Add(new NpgsqlParameter("NotServedStates", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = s_notBeingServedStateValues });
+        p.Add(new NpgsqlParameter("AwaitingAgentStates", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = s_awaitingAgentStateValues });
     }
+
+    public Task<RescueReturnLookup?> FindOpenOutsideRescueChainAsync(
+        TenantId tenantId, EntityId contactId, EntityId originalId, DateTimeOffset droppedAt, CancellationToken ct) =>
+        _dataSource.QueryFirstOrDefaultAsync(
+            FindOpenOutsideRescueChainSql,
+            p => BindFindOpenOutsideRescueChain(p, tenantId, contactId, originalId, droppedAt),
+            static r => new RescueReturnLookup(EntityId.From(r.GetString("conversation_id")), (RescueReturnKind)r.GetInt32("kind")),
+            ct);
 
     public async Task<Conversation?> FindOpenBySessionAddressAsync(TenantId tenantId, EntityId contactId, ChannelAddress sessionAddress, CancellationToken ct)
     {
