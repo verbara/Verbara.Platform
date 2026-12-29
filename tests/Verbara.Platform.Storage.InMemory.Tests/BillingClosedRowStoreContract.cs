@@ -7,7 +7,8 @@ namespace Verbara.Platform.Storage.TestSupport;
 /// <summary>
 /// tenant-delete-settles-billing tasks 1.3 and 1.4 (design D4, D5), run against both implementations: a stored
 /// <c>Void</c> invoice and a stored inactive dunning record keep every column whatever is written over them, a live one
-/// still moves, and a closed record is still found by its invoice.
+/// still moves, and a closed record is still found by its invoice. Also dunning-routes-with-several-overdue-invoices: the
+/// leading record of a tenant that has several, and the pause of all of them.
 /// </summary>
 /// <remarks>Linked into Verbara.Platform.Storage.Postgres.Tests.</remarks>
 public abstract class BillingClosedRowStoreContract
@@ -117,6 +118,63 @@ public abstract class BillingClosedRowStoreContract
 
         (await Dunning.GetByInvoiceAsync(closed.InvoiceId, default)).Should().BeEquivalentTo(closed);
     }
+
+    [Fact]
+    public async Task GetActiveAsync_ShouldReturnTheOldestUnpausedRecord_WhenTheTenantHasSeveral()
+    {
+        // Written in an order that is neither the start's nor the id's.
+        await Dunning.UpsertAsync(ActiveRecord("c", day: 2), default);
+        await Dunning.UpsertAsync(ActiveRecord("b", day: 1), default);
+        await Dunning.UpsertAsync(ActiveRecord("a", day: 1), default);
+        await Dunning.UpsertAsync(ActiveRecord("paused", day: 0, isPaused: true), default);
+
+        (await Dunning.GetActiveAsync(_tenant.Value, default))!.DunningId.Should().Be(Id("a"));
+
+        await Dunning.SetPausedAsync(_tenant.Value, true, default);
+        (await Dunning.GetActiveAsync(_tenant.Value, default))!.DunningId.Should().Be(Id("paused"), "all are paused now");
+    }
+
+    [Fact]
+    public async Task SetPausedAsync_ShouldWriteOnlyTheFlagOfTheTenantsActiveRecords_WhenThereAreSeveral()
+    {
+        var other = BillingRows.NewTenant();
+        var foreign = BillingRows.Record(other, EntityId.New());
+        var closed = BillingRows.Record(_tenant, EntityId.New(), isActive: false, resolvedAt: ResolvedAt);
+        await Dunning.UpsertAsync(foreign, default);
+        await Dunning.UpsertAsync(closed, default);
+        await Dunning.UpsertAsync(ActiveRecord("late", day: 2, isPaused: true), default);
+        await Dunning.UpsertAsync(ActiveRecord("early", day: 1), default);
+
+        var changes = await Dunning.SetPausedAsync(_tenant.Value, true, default);
+
+        changes.Select(c => (c.Record.DunningId, c.WasPaused)).Should().Equal((Id("early"), false), (Id("late"), true));
+        changes[0].Record.Should().BeEquivalentTo(ActiveRecord("early", day: 1, isPaused: true));
+        (await Dunning.GetByInvoiceAsync(changes[0].Record.InvoiceId, default)).Should().BeEquivalentTo(changes[0].Record);
+
+        (await Dunning.SetPausedAsync(_tenant.Value, false, default)).Should().OnlyContain(c => c.WasPaused && !c.Record.IsPaused);
+        (await Dunning.GetByInvoiceAsync(closed.InvoiceId, default)).Should().BeEquivalentTo(closed);
+        (await Dunning.GetByInvoiceAsync(foreign.InvoiceId, default)).Should().BeEquivalentTo(foreign);
+    }
+
+    [Fact]
+    public async Task SetPausedAsync_ShouldReturnNothing_WhenTheTenantHasNoActiveRecord()
+    {
+        await Dunning.UpsertAsync(BillingRows.Record(_tenant, EntityId.New(), isActive: false, resolvedAt: ResolvedAt), default);
+
+        (await Dunning.SetPausedAsync(_tenant.Value, true, default)).Should().BeEmpty();
+    }
+
+    private string Id(string name) => $"{name}-{_tenant.Value}";
+
+    private DunningRecord ActiveRecord(string name, int day, bool isPaused = false) => new()
+    {
+        DunningId = Id(name),
+        TenantId = _tenant.Value,
+        InvoiceId = $"invoice-{Id(name)}",
+        CurrentStage = TenantStatus.Warning,
+        StartedAt = BillingRows.T0.AddDays(day),
+        IsPaused = isPaused,
+    };
 
     private async Task ShouldBeVoidAsync(EntityId id) =>
         (await Invoices.GetByIdAsync(_tenant, id, default)).Should().BeEquivalentTo(
