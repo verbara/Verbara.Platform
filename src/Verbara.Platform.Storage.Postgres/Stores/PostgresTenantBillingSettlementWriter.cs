@@ -66,10 +66,11 @@ internal sealed class PostgresTenantBillingSettlementWriter : ITenantBillingSett
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            closed.Add(new ClosedDunningRecord(
-                reader.GetString("dunning_id"),
-                reader.GetString("invoice_id"),
-                Enum.Parse<TenantStatus>(reader.GetString("current_stage"))));
+            var dunningId = reader.GetString("dunning_id");
+            // Not Enum.Parse: its ArgumentException would blame the request (400) for a bad stored row.
+            if (!Enum.TryParse<TenantStatus>(reader.GetString("current_stage"), out var stage))
+                throw new InvalidDataException($"Dunning record '{dunningId}' has an unknown current_stage.");
+            closed.Add(new ClosedDunningRecord(dunningId, reader.GetString("invoice_id"), stage));
         }
 
         return closed;
