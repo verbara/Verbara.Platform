@@ -641,8 +641,8 @@ internal static class ManagementBillingEndpoints
         var invoiceStatusBefore = invoice.Status;
         var tenantStatusBefore = (await tenantStore.GetAsync(dunningRecord.TenantId, ct))?.Status;
 
-        // deleted-tenant-stays-deleted: a Deleted tenant is terminal, so its invoice is not marked paid, its record
-        // stays open and nothing is audited — all before the first write.
+        // deleted-tenant-stays-deleted: a Deleted tenant is terminal, so its invoice and record are left as they are
+        // and nothing is audited — all before the first write.
         if (tenantStatusBefore == TenantStatus.Deleted)
             return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
 
