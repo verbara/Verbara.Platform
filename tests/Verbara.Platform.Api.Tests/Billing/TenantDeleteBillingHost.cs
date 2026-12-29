@@ -77,7 +77,7 @@ public sealed class TenantDeleteBillingHost : IDisposable
         private string? _entryAction;
         private int _writer;
 
-        /// <summary>Set by the test that cancels the request inside the status write.</summary>
+        /// <summary>Set by a test that cancels the request inside the status write or, without one, inside the settlement.</summary>
         public CancellationTokenSource? RequestToken { get; set; }
 
         /// <summary>Whether the route's own token was cancelled once the status write returned.</summary>
@@ -93,6 +93,7 @@ public sealed class TenantDeleteBillingHost : IDisposable
         {
             if (Interlocked.Exchange(ref _writer, 0) == 1)
                 throw new IOException("settlement failed");
+            RequestToken?.Cancel();
         }
 
         public void OnEntry(AuditEntry entry)

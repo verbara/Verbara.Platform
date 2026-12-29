@@ -316,6 +316,26 @@ public sealed class TenantDeleteBillingTests(TenantDeleteBillingHost host) : ICl
         await AssertSettledAsync(acme, invoice, record);
     }
 
+    [Fact]
+    public async Task DeleteTenant_ShouldFinishTheSettlement_WhenTheTenantIsAlreadyDeletedAndTheRequestIsCancelledInsideIt()
+    {
+        var acme = await SeedTenantAsync("acme", status: TenantStatus.Deleted);
+        var (invoice, record) = await SeedOpenBillingAsync(acme);
+        using var source = new CancellationTokenSource();
+        host.Faults.RequestToken = source;
+        try
+        {
+            using var response = await host.Client.DeleteAsync($"/api/v1/management/tenants/{acme}");
+        }
+        finally
+        {
+            host.Faults.RequestToken = null;
+        }
+
+        source.IsCancellationRequested.Should().BeTrue("the settlement was reached");
+        await AssertSettledAsync(acme, invoice, record);
+    }
+
     // ─── A deleted tenant's invoice is not paid (task 2.3) ───────────────────────────────────────────────────────
 
     [Fact]
