@@ -86,24 +86,34 @@ internal sealed class PostgresDunningStore : IDunningStore
     public async Task<IReadOnlyList<DunningPauseChange>> SetPausedAsync(
         string tenantId, bool isPaused, CancellationToken ct = default)
     {
-        // The rows are locked in one order before the write, so two calls for one tenant cannot deadlock; was_paused is
-        // the flag as read under that lock.
-        var rows = await _dataSource.QueryListAsync(
-            "WITH open_records AS (" +
-            "  SELECT dunning_id AS open_id, is_paused AS was_paused FROM dunning_records " +
-            "  WHERE tenant_id = @TenantId AND is_active = TRUE ORDER BY dunning_id FOR UPDATE), " +
-            "changed AS (" +
-            "  UPDATE dunning_records SET is_paused = @IsPaused, updated_at = NOW() FROM open_records " +
-            $"  WHERE dunning_id = open_id RETURNING {SelectColumns}, was_paused) " +
-            $"SELECT {SelectColumns}, was_paused FROM changed ORDER BY started_at, dunning_id COLLATE \"C\"",
-            p =>
-            {
-                p.Add(new NpgsqlParameter("TenantId", tenantId));
-                p.Add(new NpgsqlParameter("IsPaused", isPaused));
-            },
-            r => new DunningPauseChange(DunningRecordRow.Map(r).ToModel(), r.GetBoolean("was_paused")), ct);
+        // One statement per record, so each holds one row lock: CloseActiveSql locks a tenant's records in no fixed order,
+        // and a pause that held several could deadlock with a tenant delete. A record closed meanwhile is left out.
+        var ids = await _dataSource.QueryListAsync(
+            "SELECT dunning_id FROM dunning_records WHERE tenant_id = @TenantId AND is_active = TRUE " +
+            "ORDER BY started_at, dunning_id COLLATE \"C\"",
+            p => p.Add(new NpgsqlParameter("TenantId", tenantId)),
+            r => r.GetString("dunning_id"), ct);
 
-        return rows.ToList();
+        var changes = new List<DunningPauseChange>();
+        foreach (var id in ids)
+        {
+            var change = await _dataSource.QuerySingleOrDefaultAsync(
+                "WITH open_record AS (" +
+                "  SELECT dunning_id AS open_id, is_paused AS was_paused FROM dunning_records " +
+                "  WHERE dunning_id = @DunningId AND is_active = TRUE FOR UPDATE) " +
+                "UPDATE dunning_records SET is_paused = @IsPaused, updated_at = NOW() FROM open_record " +
+                $"WHERE dunning_id = open_id RETURNING {SelectColumns}, was_paused",
+                p =>
+                {
+                    p.Add(new NpgsqlParameter("DunningId", id));
+                    p.Add(new NpgsqlParameter("IsPaused", isPaused));
+                },
+                r => new DunningPauseChange(DunningRecordRow.Map(r).ToModel(), r.GetBoolean("was_paused")), ct);
+            if (change is not null)
+                changes.Add(change);
+        }
+
+        return changes;
     }
 
     private sealed class DunningRecordRow

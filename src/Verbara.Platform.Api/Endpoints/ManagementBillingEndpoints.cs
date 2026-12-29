@@ -521,7 +521,9 @@ internal static class ManagementBillingEndpoints
         HttpContext context, string id, bool isPaused, string action, string severity,
         IDunningStore dunningStore, IAuditService audit, CancellationToken ct)
     {
-        var changes = await dunningStore.SetPausedAsync(id, isPaused, ct);
+        // Not the request's token from here on: a caller who leaves would leave records paused without their entries.
+        ct.ThrowIfCancellationRequested();
+        var changes = await dunningStore.SetPausedAsync(id, isPaused, CancellationToken.None);
         if (changes.Count == 0)
             return TypedResults.NotFound();
 
@@ -541,7 +543,7 @@ internal static class ManagementBillingEndpoints
                     before: new DunningAudit(IsPaused: wasPaused),
                     after: new DunningAudit(IsPaused: record.IsPaused), ApiJsonContext.Default.DunningAudit),
                 metadata: BuildMetadataWithDunning(context, id, record.DunningId),
-                ct: ct);
+                ct: CancellationToken.None);
         }
 
         return TypedResults.Ok(MapDunningToDto(changes[0].Record));

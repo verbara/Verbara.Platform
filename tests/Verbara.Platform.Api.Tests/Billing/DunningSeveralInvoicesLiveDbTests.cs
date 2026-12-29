@@ -130,7 +130,7 @@ public sealed class DunningSeveralInvoicesLiveDbTests(ConversationClockReconcile
         return factory;
     }
 
-    // Started less than the Degraded threshold ago: the host's own sweep has nothing to escalate.
+    // The factory does not run the host's sweep, so only the routes change these records.
     private static Task SeedAsync(
         IServiceProvider services, string tenant, string id, int daysAgo, bool isPaused = false, bool isActive = true) =>
         services.GetRequiredService<IDunningStore>().UpsertAsync(new DunningRecord
