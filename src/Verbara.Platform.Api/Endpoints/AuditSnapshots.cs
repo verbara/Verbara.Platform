@@ -28,13 +28,14 @@ internal sealed record ApiKeyAudit(
 /// <summary>A billing rate card.</summary>
 internal sealed record RateCardAudit(string Name, string Currency, bool IsDefault, int? RateCount = null);
 
-/// <summary>An invoice: its generation, or its status alone.</summary>
+/// <summary>An invoice: its generation, its status alone, or its status and payment status when a tenant delete voids it.</summary>
 internal sealed record InvoiceAudit(
     DateTimeOffset? PeriodStart = null,
     DateTimeOffset? PeriodEnd = null,
     string? Currency = null,
     decimal? Total = null,
-    string? Status = null);
+    string? Status = null,
+    string? PaymentStatus = null);
 
 /// <summary>A tenant's quota.</summary>
 internal sealed record TenantQuotaAudit(
@@ -48,6 +49,9 @@ internal sealed record TenantQuotaAudit(
 
 /// <summary>A dunning record's pause.</summary>
 internal sealed record DunningAudit(bool IsPaused);
+
+/// <summary>A dunning record a tenant delete closes: whether it is open, and the stage it keeps.</summary>
+internal sealed record DunningCloseAudit(bool IsActive, string CurrentStage);
 
 /// <summary>The statuses a recorded payment restores, under the member names the event has always carried.</summary>
 internal sealed record PaymentRecoveryAudit(

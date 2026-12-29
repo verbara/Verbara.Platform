@@ -865,6 +865,7 @@ builder.Services.AddSingleton<ITenantLifecycleHandler>(sp => sp.GetRequiredServi
 // tenant-id audit it reads is registered by AddRealtimeSyncingStores, whose queue decorator reads it too.
 builder.Services.AddSingleton<FlaggedTenantRealtimeRemoval>();
 builder.Services.AddSingleton<ITenantLifecycleDispatcher, TenantLifecycleDispatcher>();
+builder.Services.AddSingleton<TenantBillingSettlement>();  // tenant-delete-settles-billing (D2): the delete route
 
 // ─── MFA Policy Evaluator ────────────────────────────────────────────────────
 builder.Services.AddSingleton<Verbara.Platform.Identity.Mfa.IMfaPolicyEvaluator,

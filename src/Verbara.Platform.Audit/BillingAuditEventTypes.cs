@@ -25,6 +25,9 @@ public static class BillingAuditEventTypes
     /// <c>PREPUB-2026-05-09-BILL-002</c>.</summary>
     public const string InvoicePayAttempted = "billing.invoice.pay_attempted";
 
+    /// <summary>A <c>Draft</c> or <c>Issued</c> invoice was voided because its tenant was deleted. Severity: warning.</summary>
+    public const string InvoiceVoided = "billing.invoice.voided";
+
     // Quotas + dunning
     public const string TenantQuotaUpdated = "billing.tenant_quota.updated";
     public const string DunningPaused = "billing.dunning.paused";
@@ -33,4 +36,7 @@ public static class BillingAuditEventTypes
     /// declared here for symmetry. Existing emissions use the literal string
     /// today and continue to work — this constant is the going-forward shape.</summary>
     public const string DunningResumed = "billing.dunning.resumed";
+
+    /// <summary>An active dunning record was closed because its tenant was deleted. Severity: warning.</summary>
+    public const string DunningClosed = "billing.dunning.closed";
 }

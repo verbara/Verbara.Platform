@@ -22,6 +22,16 @@ internal sealed class InMemoryAuditStore : IAuditStore
         return Task.CompletedTask;
     }
 
+    /// <summary>Appends the <paramref name="entries"/> of one tenant in one step: a reader sees all of them or none.</summary>
+    internal void Append(TenantId tenantId, IReadOnlyList<AuditEntry> entries)
+    {
+        var list = _entries.GetOrAdd(tenantId, _ => []);
+        lock (list)
+        {
+            list.AddRange(entries);
+        }
+    }
+
     public Task<long> CountByActorAsync(TenantId tenantId, string actorId, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actorId);

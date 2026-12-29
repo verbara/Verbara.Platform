@@ -358,6 +358,7 @@ internal static class ManagementTenantEndpoints
         [FromServices] IAgentStore agents,
         [FromServices] IAuditService audit,
         [FromServices] ITenantLifecycleDispatcher lifecycle,
+        [FromServices] TenantBillingSettlement settlement,
         CancellationToken ct)
     {
         var tenant = await store.GetAsync(id, ct);
@@ -365,11 +366,23 @@ internal static class ManagementTenantEndpoints
         if (tenant.Type == TenantType.Platform)
             return Results.BadRequest(new ErrorResponse("Cannot delete the Platform tenant."));
 
+        var actorId = context.User.FindFirst("sub")?.Value ?? "system";
+        var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var endpoint = context.Request.Path.Value ?? "";
+        var caller = new BillingSettlementCaller(actorId, ip, endpoint);
+
+        // tenant-delete-settles-billing (D2): decided once, before any write (the in-memory store returns its own object).
+        // A tenant already Deleted is settled before the refusal below, so deleting again always closes what is open.
+        // CancellationToken.None: a client that disconnects does not leave a Deleted tenant unsettled.
+        var alreadyDeleted = tenant.Status == TenantStatus.Deleted;
+        if (alreadyDeleted)
+            await settlement.SettleAsync(new TenantId(id), caller, CancellationToken.None);
+
         // licensed-agent-metering (D4, Q3b) — the licensed-agent count does not consult tenant status,
         // and a deleted tenant can no longer be reached through the API to clean up its agents. So a
-        // tenant that still owns agent rows is refused before anything changes: no status write, no
-        // lifecycle handler, no tenant.deleted audit. A dunning-driven move to PendingDeletion does not
-        // pass through here and is not covered.
+        // tenant that still owns agent rows is refused: no status write, no lifecycle handler, no
+        // tenant.deleted audit, and no billing change unless it was already Deleted (settled above). A
+        // dunning-driven move to PendingDeletion does not pass through here and is not covered.
         var ownedAgents = await agents.ListAsync(new TenantId(id), new AgentQuery { Page = 1, PageSize = 1 }, ct);
         if (ownedAgents.TotalCount > 0)
         {
@@ -380,18 +393,24 @@ internal static class ManagementTenantEndpoints
                 type: "https://verbara.platform/errors/tenant-owns-agents");
         }
 
-        // UpdateStatusAsync throws if active children exist
-        await store.UpdateStatusAsync(id, TenantStatus.Deleted, ct);
+        if (!alreadyDeleted)
+        {
+            // UpdateStatusAsync throws if active children exist
+            await store.UpdateStatusAsync(id, TenantStatus.Deleted, ct);
+            await settlement.SettleAsync(new TenantId(id), caller, CancellationToken.None);
+        }
+
+        // A repeated delete runs these again: after a failed settlement they have not run yet.
         await lifecycle.DeletedAsync(id, ct);
         await audit.RecordAsync(
             new TenantId(id), category: "admin", action: "tenant.deleted", severity: "critical",
-            actorId: context.User.FindFirst("sub")?.Value ?? "system", actorType: "user",
+            actorId: actorId, actorType: "user",
             targetId: id, targetType: "tenant",
             changes: AuditChanges.Of(before: new TenantAudit(TenantId: tenant.TenantId, Name: tenant.Name, Status: tenant.Status.ToString()), after: null, ApiJsonContext.Default.TenantAudit),
             metadata: new Dictionary<string, string>
             {
-                ["ip"] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-                ["endpoint"] = context.Request.Path.Value ?? "",
+                ["ip"] = ip,
+                ["endpoint"] = endpoint,
             },
             ct: ct);
         return Results.NoContent();

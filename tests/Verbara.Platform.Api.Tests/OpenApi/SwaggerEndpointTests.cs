@@ -68,6 +68,23 @@ public sealed class SwaggerEndpointTests
             .Should().NotContain(name => name.StartsWith("DateRange", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("/api/v{version}/management/invoices/generate", "201")]
+    [InlineData("/api/v{version}/management/invoices/{id}/issue", "200")]
+    [InlineData("/api/v{version}/partner/customers/{customerId}/invoices/generate", "201")]
+    public async Task OpenApiJson_ShouldDocumentTheTenantDeletedRefusal_WhenTheRouteOpensAnInvoice(string path, string success)
+    {
+        await using var factory = new OpenApiEnabledFactory();
+        var client = factory.CreateClient();
+
+        var document = JsonNode.Parse(await client.GetStringAsync(OpenApiDocumentPath))!;
+
+        var responses = document["paths"]![path]!["post"]!["responses"]!.AsObject();
+        responses.Select(r => r.Key).Should().Contain([success, "409"]);
+        responses["409"]!["content"]!["application/json"]!["schema"]!["$ref"]!.GetValue<string>()
+            .Should().Be("#/components/schemas/ErrorResponse");
+    }
+
     [Fact]
     public async Task OpenApiJson_ShouldBe404_WhenOpenApiNotEnabled()
     {

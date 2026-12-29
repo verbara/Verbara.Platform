@@ -28,9 +28,13 @@ internal static class ManagementBillingEndpoints
         // Invoices
         var inv = app.MapGroup("/management/invoices").RequireAuthorization("PlatformAdminOnly");
         inv.MapGet("/", ListInvoices);
-        inv.MapPost("/generate", GenerateInvoice);
+        // 409 tenant-deleted: a Deleted tenant gets no new open invoice (tenant-delete-settles-billing).
+        inv.MapPost("/generate", GenerateInvoice)
+            .Produces<InvoiceDto>(StatusCodes.Status201Created)
+            .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
         inv.MapGet("/{id}", GetInvoice);
-        inv.MapPost("/{id}/issue", IssueInvoice);
+        inv.MapPost("/{id}/issue", IssueInvoice)
+            .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
         inv.MapPost("/{invoiceId}/pay", PayInvoice)
             // 409 tenant-deleted: paying does not revive a Deleted tenant (deleted-tenant-stays-deleted).
             .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
@@ -207,11 +211,15 @@ internal static class ManagementBillingEndpoints
         HttpContext context,
         [FromQuery] string tenantId,
         [FromBody] GenerateInvoiceRequest body,
+        [FromServices] ITenantStore tenantStore,
         [FromServices] IInvoiceGenerationService generator,
         [FromServices] IInvoiceStore store,
         [FromServices] IAuditService audit,
         CancellationToken ct)
     {
+        if ((await tenantStore.GetAsync(tenantId, ct))?.Status == TenantStatus.Deleted)
+            return Results.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
+
         Invoice invoice;
         try
         {
@@ -260,10 +268,11 @@ internal static class ManagementBillingEndpoints
         return invoice is null ? TypedResults.NotFound() : TypedResults.Ok(MapInvoiceToDto(invoice));
     }
 
-    private static async Task<Results<Ok<StatusUpdateResponse>, NotFound>> IssueInvoice(
+    private static async Task<Results<Ok<StatusUpdateResponse>, NotFound, Conflict<ErrorResponse>>> IssueInvoice(
         string id,
         HttpContext context,
         [FromQuery] string tenantId,
+        [FromServices] ITenantStore tenantStore,
         [FromServices] IInvoiceStore store,
         [FromServices] IAuditService audit,
         [FromServices] IClock clock,
@@ -274,6 +283,9 @@ internal static class ManagementBillingEndpoints
         var invoice = await store.GetByIdAsync(tid, EntityId.From(id), ct);
         if (invoice is null)
             return TypedResults.NotFound();
+
+        if ((await tenantStore.GetAsync(tenantId, ct))?.Status == TenantStatus.Deleted)
+            return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
 
         var statusBefore = invoice.Status;
 
@@ -629,8 +641,8 @@ internal static class ManagementBillingEndpoints
         var invoiceStatusBefore = invoice.Status;
         var tenantStatusBefore = (await tenantStore.GetAsync(dunningRecord.TenantId, ct))?.Status;
 
-        // deleted-tenant-stays-deleted: a Deleted tenant is terminal, so its invoice is not marked paid, its record
-        // stays open and nothing is audited — all before the first write.
+        // deleted-tenant-stays-deleted: a Deleted tenant is terminal, so its invoice and record are left as they are
+        // and nothing is audited — all before the first write.
         if (tenantStatusBefore == TenantStatus.Deleted)
             return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
 

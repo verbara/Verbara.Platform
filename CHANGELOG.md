@@ -54,6 +54,36 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Deleting a tenant now closes its billing.** `DELETE /api/v1/management/tenants/{id}` sets the tenant's `Draft` and
+  `Issued` invoices to `Void` and closes its active dunning records. Before, they stayed open as money owed. This cannot
+  be undone: to stop a tenant for a while, suspend it. The payment status of an issued invoice becomes `WrittenOff`,
+  except for a Partner's customer, where it does not change. Paid invoices do not change. Each closed invoice and record
+  gets an audit entry (`billing.invoice.voided`, `billing.dunning.closed`). If the answer is 500, the tenant can be
+  deleted with its billing still open: delete it again. Generating or issuing an invoice for a deleted tenant
+  (`POST /api/v1/management/invoices/generate`, `POST /api/v1/management/invoices/{id}/issue`,
+  `POST /api/v1/partner/customers/{customerId}/invoices/generate`) now answers **409** `{"error":"tenant-deleted"}`.
+
+  **When you upgrade:** nothing closes the billing of tenants you deleted before. To list those that still have open
+  invoices or active dunning records, run this read-only query on the Platform database (`ConnectionStrings:Postgres`):
+
+  ```sql
+  SELECT * FROM (
+    SELECT t.tenant_id, t.name,
+      (SELECT count(*) FROM invoices i
+        WHERE i.tenant_id = t.tenant_id AND i.status IN (0, 1)) AS open_invoices,
+      (SELECT count(*) FROM dunning_records d
+        WHERE d.tenant_id = t.tenant_id AND d.is_active) AS active_dunning_records
+    FROM tenants t WHERE t.status = 2
+  ) AS deleted_tenants
+  WHERE open_invoices > 0 OR active_dunning_records > 0
+  ORDER BY tenant_id;
+  ```
+
+  Send the `DELETE` again for each tenant whose billing you want to close. If the tenant still owns agents the answer is
+  409 `tenant-owns-agents`, but its billing is closed all the same; a deleted Partner with an active customer now answers
+  204 instead of 400. Run the query again when a delete coincided with an invoice being generated or with a dunning
+  sweep, which can leave a new open row. A payment or an issue sent at the same moment as the delete can answer 200 for
+  an invoice that is stored as `Void`; the stored invoice is the one that counts. (#847)
 - **Verbara.Sdk.Pro `2.35.0-pro` → `2.36.0-pro`**, the 21 `Verbara.Sdk.Pro.*` pins, and `Npgsql` `10.0.3` → `10.0.4`,
   the floor that Pro release packs. The Sdk pins stay at `2.11.0`. What reaches Platform:
   - Api replicas that start together on a pending Pro migration apply it once. Before, all but one could fail their

@@ -1,0 +1,124 @@
+using Verbara.Platform.Billing;
+using Verbara.Platform.Core;
+using Verbara.Sdk.Pro.MultiTenant;
+
+namespace Verbara.Platform.Storage.TestSupport;
+
+/// <summary>
+/// tenant-delete-settles-billing tasks 1.3 and 1.4 (design D4, D5), run against both implementations: a stored
+/// <c>Void</c> invoice and a stored inactive dunning record keep every column whatever is written over them, a live one
+/// still moves, and a closed record is still found by its invoice.
+/// </summary>
+/// <remarks>Linked into Verbara.Platform.Storage.Postgres.Tests.</remarks>
+public abstract class BillingClosedRowStoreContract
+{
+    private static readonly DateTimeOffset ResolvedAt = BillingRows.T0.AddDays(10);
+
+    private readonly TenantId _tenant = BillingRows.NewTenant();
+
+    protected abstract IInvoiceStore Invoices { get; }
+
+    protected abstract IDunningStore Dunning { get; }
+
+    [Fact]
+    public async Task SaveAsync_ShouldLeaveEveryColumn_WhenTheStoredInvoiceIsVoid()
+    {
+        var id = EntityId.New();
+        await Invoices.SaveAsync(BillingRows.Invoice(_tenant, InvoiceStatus.Issued, PaymentStatus.Overdue, id), default);
+        var stale = await Invoices.GetByIdAsync(_tenant, id, default);
+        await Invoices.SaveAsync(BillingRows.Invoice(_tenant, InvoiceStatus.Void, PaymentStatus.WrittenOff, id), default);
+
+        // A worker changes the invoice it read before the close, then saves it.
+        stale!.Status = InvoiceStatus.Issued;
+        stale.PaymentStatus = PaymentStatus.Delinquent;
+        stale.DueDate = BillingRows.T0.AddDays(30);
+        await ShouldBeVoidAsync(id);
+        await Invoices.SaveAsync(stale, default);
+        await ShouldBeVoidAsync(id);
+
+        await Invoices.SaveAsync(
+            BillingRows.Invoice(_tenant, InvoiceStatus.Issued, PaymentStatus.Current, id, total: 99m, dueDate: BillingRows.T0), default);
+        await ShouldBeVoidAsync(id);
+    }
+
+    [Fact]
+    public async Task SaveAsync_ShouldWriteEveryColumn_WhenTheStoredInvoiceIsDraft()
+    {
+        var id = EntityId.New();
+        await Invoices.SaveAsync(BillingRows.Invoice(_tenant, InvoiceStatus.Draft, id: id), default);
+
+        Invoice Issued() => BillingRows.Invoice(
+            _tenant, InvoiceStatus.Issued, PaymentStatus.Overdue, id, total: 99m, dueDate: BillingRows.T0.AddDays(30));
+        await Invoices.SaveAsync(Issued(), default);
+
+        (await Invoices.GetByIdAsync(_tenant, id, default)).Should().BeEquivalentTo(Issued());
+    }
+
+    [Fact]
+    public async Task UpdateStatusAsync_ShouldLeaveEveryColumn_WhenTheStoredInvoiceIsVoid()
+    {
+        var id = EntityId.New();
+        await Invoices.SaveAsync(BillingRows.Invoice(_tenant, InvoiceStatus.Void, PaymentStatus.WrittenOff, id), default);
+
+        await Invoices.UpdateStatusAsync(_tenant, id, InvoiceStatus.Paid, default);
+
+        await ShouldBeVoidAsync(id);
+    }
+
+    [Fact]
+    public async Task UpdateStatusAsync_ShouldWriteTheStatus_WhenTheStoredInvoiceIsIssued()
+    {
+        var id = EntityId.New();
+        await Invoices.SaveAsync(BillingRows.Invoice(_tenant, InvoiceStatus.Issued, id: id), default);
+
+        await Invoices.UpdateStatusAsync(_tenant, id, InvoiceStatus.Paid, default);
+
+        (await Invoices.GetByIdAsync(_tenant, id, default))!.Status.Should().Be(InvoiceStatus.Paid);
+    }
+
+    [Fact]
+    public async Task UpsertAsync_ShouldLeaveEveryColumn_WhenTheStoredRecordIsClosed()
+    {
+        var active = BillingRows.Record(_tenant, EntityId.New());
+        await Dunning.UpsertAsync(active, default);
+        var stale = (await Dunning.ListActiveAsync(default)).Single(r => r.DunningId == active.DunningId);
+        DunningRecord Closed() => BillingRows.Record(
+            _tenant, EntityId.From(active.InvoiceId), isActive: false, resolvedAt: ResolvedAt, id: active.DunningId);
+        await Dunning.UpsertAsync(Closed(), default);
+
+        // A sweep escalates the record it read before the close.
+        stale.CurrentStage = TenantStatus.PendingDeletion;
+        stale.EscalatedAt = BillingRows.T0.AddDays(20);
+        stale.IsPaused = false;
+        await Dunning.UpsertAsync(stale, default);
+
+        (await Dunning.GetActiveAsync(_tenant.Value, default)).Should().BeNull("a closed record is not reopened");
+        (await Dunning.GetByInvoiceAsync(active.InvoiceId, default)).Should().BeEquivalentTo(Closed());
+    }
+
+    [Fact]
+    public async Task UpsertAsync_ShouldWriteEveryColumn_WhenTheStoredRecordIsActive()
+    {
+        var active = BillingRows.Record(_tenant, EntityId.New(), TenantStatus.Warning);
+        await Dunning.UpsertAsync(active, default);
+
+        DunningRecord Escalated() => BillingRows.Record(
+            _tenant, EntityId.From(active.InvoiceId), TenantStatus.PendingDeletion, id: active.DunningId);
+        await Dunning.UpsertAsync(Escalated(), default);
+
+        (await Dunning.GetActiveAsync(_tenant.Value, default)).Should().BeEquivalentTo(Escalated());
+    }
+
+    [Fact]
+    public async Task GetByInvoiceAsync_ShouldFindTheRecord_WhenItIsClosed()
+    {
+        var closed = BillingRows.Record(_tenant, EntityId.New(), isActive: false, resolvedAt: ResolvedAt);
+        await Dunning.UpsertAsync(closed, default);
+
+        (await Dunning.GetByInvoiceAsync(closed.InvoiceId, default)).Should().BeEquivalentTo(closed);
+    }
+
+    private async Task ShouldBeVoidAsync(EntityId id) =>
+        (await Invoices.GetByIdAsync(_tenant, id, default)).Should().BeEquivalentTo(
+            BillingRows.Invoice(_tenant, InvoiceStatus.Void, PaymentStatus.WrittenOff, id));
+}

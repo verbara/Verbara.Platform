@@ -144,7 +144,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IAutomationExecutionLogStore, InMemoryAutomationExecutionLogStore>();
 
         // Audit
-        services.AddSingleton<IAuditStore, InMemoryAuditStore>();
+        services.AddSingleton<InMemoryAuditStore>();
+        services.AddSingleton<IAuditStore>(sp => sp.GetRequiredService<InMemoryAuditStore>());
         // contacts-writes-follow-their-permissions (D17): a contact change and its audit record, together.
         services.AddSingleton<IContactAuditWriter, InMemoryContactAuditWriter>();
 
@@ -152,9 +153,13 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IUsageRecordStore, InMemoryUsageRecordStore>();
         services.AddSingleton<ITenantQuotaStore, InMemoryTenantQuotaStore>();
         services.AddSingleton<IRateCardStore, InMemoryRateCardStore>();
-        services.AddSingleton<IInvoiceStore, InMemoryInvoiceStore>();
+        services.AddSingleton<InMemoryInvoiceStore>();
+        services.AddSingleton<IInvoiceStore>(sp => sp.GetRequiredService<InMemoryInvoiceStore>());
         services.AddSingleton<ITenantAddOnStore, InMemoryTenantAddOnStore>();
-        services.AddSingleton<IDunningStore, InMemoryDunningStore>();
+        services.AddSingleton<InMemoryDunningStore>();
+        services.AddSingleton<IDunningStore>(sp => sp.GetRequiredService<InMemoryDunningStore>());
+        // tenant-delete-settles-billing (D3): closes rows of the two stores above and appends to the audit store, together.
+        services.AddSingleton<ITenantBillingSettlementWriter, InMemoryTenantBillingSettlementWriter>();
         services.AddSingleton<IPartnerRevenueStore, InMemoryPartnerRevenueStore>();
         services.AddSingleton<ICreditLedgerStore, InMemoryCreditLedgerStore>();
 

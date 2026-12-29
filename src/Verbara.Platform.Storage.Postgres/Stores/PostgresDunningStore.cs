@@ -16,6 +16,11 @@ internal sealed class PostgresDunningStore : IDunningStore
         "dunning_id, tenant_id, invoice_id, current_stage, started_at, " +
         "escalated_at, resolved_at, is_paused, is_active";
 
+    // Run by PostgresTenantBillingSettlementWriter inside its transaction.
+    internal const string CloseActiveSql =
+        "UPDATE dunning_records SET is_active = FALSE, resolved_at = @ResolvedAt, updated_at = NOW() " +
+        "WHERE tenant_id = @TenantId AND is_active = TRUE RETURNING dunning_id, invoice_id, current_stage";
+
     public async Task<DunningRecord?> GetActiveAsync(string tenantId, CancellationToken ct = default)
     {
         var row = await _dataSource.QuerySingleOrDefaultAsync(
@@ -48,6 +53,7 @@ internal sealed class PostgresDunningStore : IDunningStore
 
     public async Task UpsertAsync(DunningRecord record, CancellationToken ct = default)
     {
+        // A closed record stays as it is, whatever an earlier read of it is written with.
         await _dataSource.ExecuteAsync(
             "INSERT INTO dunning_records " +
             "(dunning_id, tenant_id, invoice_id, current_stage, started_at, escalated_at, resolved_at, is_paused, is_active, created_at, updated_at) " +
@@ -58,7 +64,8 @@ internal sealed class PostgresDunningStore : IDunningStore
             "  resolved_at   = EXCLUDED.resolved_at, " +
             "  is_paused     = EXCLUDED.is_paused, " +
             "  is_active     = EXCLUDED.is_active, " +
-            "  updated_at    = NOW()",
+            "  updated_at    = NOW() " +
+            "WHERE dunning_records.is_active",
             p =>
             {
                 p.Add(new NpgsqlParameter("DunningId",    record.DunningId));

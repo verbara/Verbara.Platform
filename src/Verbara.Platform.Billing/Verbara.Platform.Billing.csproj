@@ -11,6 +11,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Verbara.Platform.Core\Verbara.Platform.Core.csproj" />
+    <!-- ITenantBillingSettlementWriter closes billing rows together with their AuditEntry. -->
+    <ProjectReference Include="..\Verbara.Platform.Audit\Verbara.Platform.Audit.csproj" />
     <ProjectReference Include="..\Verbara.Platform.Llm\Verbara.Platform.Llm.csproj" />
   </ItemGroup>
 
