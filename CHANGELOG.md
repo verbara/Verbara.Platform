@@ -124,7 +124,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   two active ones `GET /api/v1/management/tenants/{id}/dunning`, its `pause` and `resume` routes and the tenant settings
   view answered 400 `Bad Request`. The read now returns the record that is still running and started first. Pause and
   resume act on every active record of the tenant, with one audit entry each: pausing only one would have let the others
-  go on to suspend the tenant. An invoice that becomes overdue after a pause opens a record that is not paused.
+  go on to suspend the tenant. An invoice that becomes overdue after a pause opens a record that is not paused. (#848)
 - **A voice rescue callback follows what the customer's phone did.** When an agent's call dropped, the rescue
   counted its callback as made once Asterisk accepted the dial: a callback the carrier rejected was audited
   `conversation.callback.enqueued`, the original was resolved, and nothing retried it or told the supervisor. Now only
