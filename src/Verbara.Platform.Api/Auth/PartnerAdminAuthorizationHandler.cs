@@ -30,7 +30,7 @@ internal sealed class PartnerAdminAuthorizationHandler : AuthorizationHandler<Pa
             return;
 
         // Partner must be in operational status (Active, Warning, or Degraded — not Suspended/Deleted/PendingDeletion)
-        if (tenant.Status is TenantStatus.Suspended or TenantStatus.Deleted or TenantStatus.PendingDeletion)
+        if (!TenantServing.IsServed(tenant.Status))
             return;
 
         // If a specific permission is required, check it

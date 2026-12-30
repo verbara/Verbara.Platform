@@ -24,7 +24,7 @@ namespace Verbara.Platform.Api.Services;
 /// against live Asterisk state (which would need an <c>IAmiConnection</c> per
 /// tenant — impractical from a hosted service), each tick re-issues
 /// <see cref="IRealtimeSyncService.AddQueueMemberAsync"/> for every
-/// non-excluded membership in every active tenant. The SDK v2.6.0-pro voice
+/// non-excluded membership in every served tenant. The SDK v2.6.0-pro voice
 /// gate handles <see cref="QueueMembership.AllowedChannels"/> uniformly:
 /// </para>
 /// <list type="bullet">

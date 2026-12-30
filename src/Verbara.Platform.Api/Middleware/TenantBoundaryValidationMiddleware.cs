@@ -109,7 +109,7 @@ internal sealed class TenantBoundaryValidationMiddleware
         }
 
         if (callerTenant?.Type is TenantType.Partner
-            && callerTenant.Status is not (TenantStatus.Suspended or TenantStatus.Deleted or TenantStatus.PendingDeletion)
+            && TenantServing.IsServed(callerTenant.Status)
             && await TenantHierarchy.IsInCallerHierarchyAsync(
                 store, jwtTid, resolved.Value, context.RequestAborted))
         {

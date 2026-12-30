@@ -1,5 +1,6 @@
 using Verbara.Platform.Api.Endpoints.Shared;
 using Verbara.Platform.Api.Serialization;
+using Verbara.Platform.Core;
 using Verbara.Sdk.Pro.MultiTenant;
 
 namespace Verbara.Platform.Api.Auth;
@@ -22,9 +23,7 @@ internal static class TenantServingGate
         ITenantStore tenants, string tenantId, CancellationToken ct)
     {
         var tenant = await tenants.GetAsync(tenantId, ct).ConfigureAwait(false);
-        return tenant?.Status is TenantStatus.Suspended or TenantStatus.PendingDeletion or TenantStatus.Deleted
-            ? tenant.Status
-            : null;
+        return tenant is not null && !TenantServing.IsServed(tenant.Status) ? tenant.Status : null;
     }
 
     /// <summary>

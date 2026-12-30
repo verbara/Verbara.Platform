@@ -47,6 +47,19 @@ public sealed class QueueWrapUpDurationRefresherTests
         Answer("gone-sales").Should().BeNull("a tenant no longer active falls out at the next pass");
     }
 
+    [Theory]
+    [MemberData(nameof(TenantStatusCases.All), MemberType = typeof(TenantStatusCases))]
+    public async Task RefreshAsync_ShouldAnswerTheQueueOnlyForAServedTenant_WhenTheTenantIsAtAStatus(
+        TenantStatus status, bool served)
+    {
+        await AddTenantAsync(TenantA, status);
+        await SaveQueueAsync(TenantA, "q-1", "sales", 12);
+
+        await Refresher().RefreshAsync(CancellationToken.None);
+
+        Answer("acme-eu-sales").Should().Be(served ? TimeSpan.FromSeconds(12) : null);
+    }
+
     [Fact]
     public async Task RefreshAsync_ShouldLoadEveryPage_WhenTheStoreHoldsMoreThanOnePage()
     {

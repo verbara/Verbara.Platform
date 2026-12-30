@@ -15,10 +15,10 @@ internal static partial class QueueWrapUpDurationRefresherLog
 }
 
 /// <summary>
-/// Loads every queue of every active tenant into <see cref="QueueWrapUpDurationProvider"/>. One pass builds a
-/// complete map and swaps it in only when the whole pass succeeded, so a store failure propagates to the caller and
-/// the last answers stay whole. An inactive queue is loaded too: a call that entered before the change can still
-/// complete from it.
+/// Loads every queue of every served tenant (<see cref="TenantServing"/>) into
+/// <see cref="QueueWrapUpDurationProvider"/>. One pass builds a complete map and swaps it in only when the whole pass
+/// succeeded, so a store failure propagates to the caller and the last answers stay whole. An inactive queue is loaded
+/// too: a call that entered before the change can still complete from it.
 /// </summary>
 internal sealed class QueueWrapUpDurationRefresher
 {

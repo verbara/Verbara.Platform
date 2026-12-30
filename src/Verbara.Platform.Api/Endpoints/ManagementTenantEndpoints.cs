@@ -62,8 +62,8 @@ internal static class ManagementTenantEndpoints
         else
         {
             // Management list: return ALL tenants regardless of status (admins need to see
-            // Suspended / Disabled to reactivate them). GetAllActiveAsync only returns Active
-            // so we compose children-of-platform + platform itself for a full view.
+            // Suspended / Disabled to reactivate them). GetAllActiveAsync only returns the served
+            // tenants (TenantServing) so we compose children-of-platform + platform itself for a full view.
             var host = await store.GetHostTenantAsync(ct);
             var children = host is null
                 ? []

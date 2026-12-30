@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Verbara.Platform.Core;
 using Verbara.Sdk.Pro.MultiTenant;
 
 namespace Verbara.Platform.Storage.InMemory;
@@ -14,10 +15,14 @@ public sealed class InMemoryTenantStore : ITenantStore
         return new(tenant);
     }
 
+    /// <summary>
+    /// The tenants that are served (<see cref="TenantServing"/>): "active" here means served, so a tenant with a
+    /// payment warning is listed.
+    /// </summary>
     public ValueTask<IReadOnlyList<Tenant>> GetAllActiveAsync(CancellationToken cancellationToken = default)
     {
         var result = _tenants.Values
-            .Where(t => t.Status == TenantStatus.Active)
+            .Where(t => TenantServing.IsServed(t.Status))
             .ToList();
         return new(result);
     }

@@ -81,7 +81,7 @@ internal sealed class PlatformAdminAuthorizationHandler : AuthorizationHandler<P
 
             // Parity with PartnerAdminAuthorizationHandler: a Partner whose own tenant is
             // suspended or being deleted administers nothing, including its children.
-            if (userTenant.Status is TenantStatus.Suspended or TenantStatus.Deleted or TenantStatus.PendingDeletion)
+            if (!TenantServing.IsServed(userTenant.Status))
                 return;
         }
 
