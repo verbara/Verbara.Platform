@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Verbara.Platform.Api.Services;
+using Verbara.Platform.Api.Tests.Logging;
 using Verbara.Platform.Core;
 using Verbara.Platform.Identity;
 using Verbara.Platform.Identity.Mfa;
@@ -15,6 +17,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using NSubstitute;
 
@@ -28,6 +31,10 @@ namespace Verbara.Platform.Api.Tests.Auth;
 public sealed class OidcAccountLinkingCallbackTests
 {
     private const string Address = "kate@linking.test";
+
+    // U+212A (KELVIN SIGN) lower-cases to an ASCII k: another address, which the cache's look-up equates with Address.
+    private const string LookAlikeAddress = "\u212Aate@linking.test";
+    private const string Refusal = $"/login#oidc_refused&code=oidc-email-not-verified&tenant_id={Factory.TenantId}";
 
     [Theory]
     [InlineData("false", UserRole.Admin, false, false, UserStatus.Active)]
@@ -46,7 +53,7 @@ public sealed class OidcAccountLinkingCallbackTests
         var outcome = await factory.SignInAsync("subject-1", Address, emailVerified);
 
         var seen = await factory.DescribeAsync(outcome, account);
-        seen.Should().Be("401 none | me: not called | subject= provider=local", because: "the whole answer was [{0}]", seen);
+        seen.Should().Be("302 oidc_refused | me: not called | subject= provider=local", because: "the whole answer was [{0}]", seen);
     }
 
     [Fact]
@@ -60,7 +67,7 @@ public sealed class OidcAccountLinkingCallbackTests
         var second = await factory.SignInAsync("subject-1", "elsewhere@linking.test", "false", autoCreate: false);
 
         var seen = await factory.DescribeAsync(second, account);
-        seen.Should().Be("401 none | me: not called | subject= provider=local", because: "the whole answer was [{0}]", seen);
+        seen.Should().Be("302 oidc_refused | me: not called | subject= provider=local", because: "the whole answer was [{0}]", seen);
     }
 
     [Theory]
@@ -106,7 +113,6 @@ public sealed class OidcAccountLinkingCallbackTests
         created!.EmailVerified.Should().Be(emailVerified == "true");
     }
 
-    // U+212A (KELVIN SIGN) lower-cases to an ASCII k, so the two addresses differ and fold to one.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -117,14 +123,154 @@ public sealed class OidcAccountLinkingCallbackTests
         if (accountWasJustRead)
             await factory.Users.GetByEmailAsync(account.TenantId, Address, CancellationToken.None);
 
-        await factory.SignInAsync("subject-1", "\u212Aate@linking.test", "true");
+        await factory.SignInAsync("subject-1", LookAlikeAddress, "true");
 
         (await factory.StoredAsync(account)).OidcSubject.Should().BeNull();
     }
 
-    private sealed record Outcome(HttpStatusCode Status, string? Location);
+    [Fact]
+    public async Task OidcCallback_ShouldReturnToTheConsoleWithTheCodeAlone_WhenTheLinkIsRefused()
+    {
+        using var factory = new Factory();
+        await factory.AddAccountAsync(UserRole.Admin, mfaEnabled: true);
 
-    private sealed class Factory(bool policyRequiresMfa = false) : WebApplicationFactory<Program>
+        var outcome = await factory.SignInAsync("subject-1", Address, "false");
+
+        // The whole answer: the only cookie is the flow's own, being deleted.
+        outcome.Should().Be(new Outcome(HttpStatusCode.Redirect, Refusal, "oidc_state=", Body: ""));
+        outcome.ToString().Should().NotContain("linking.test", because: "the answer names no address");
+    }
+
+    [Theory]
+    [InlineData("false", false)]
+    [InlineData("false", true)]
+    [InlineData(null, false)]
+    public async Task OidcCallback_ShouldAnswerTheSame_WhenCreationIsOffWithOrWithoutAnAccount(string? emailVerified, bool trust)
+    {
+        using var factory = new Factory(trust: trust);
+        await factory.AddAccountAsync(UserRole.Admin);
+
+        var withAccount = await factory.SignInAsync("subject-1", Address, emailVerified, autoCreate: false);
+        var withoutAccount = await factory.SignInAsync("subject-1", "nobody@linking.test", emailVerified, autoCreate: false);
+
+        withAccount.Location.Should().Be(Refusal);
+        withoutAccount.Should().Be(withAccount);
+        (await factory.Users.GetByEmailAsync(new TenantId(Factory.TenantId), "nobody@linking.test", CancellationToken.None)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task OidcCallback_ShouldAnswer401_WhenCreationIsOffAndNoAccountHoldsTheVerifiedAddress()
+    {
+        using var factory = new Factory();
+
+        var outcome = await factory.SignInAsync("subject-1", Address, "true", autoCreate: false);
+
+        outcome.Status.Should().Be(HttpStatusCode.Unauthorized);
+        outcome.Location.Should().BeNull();
+        (await factory.EventsAsync()).Should().Equal("oidc_login_failure user= {}");
+        (await factory.Users.GetByEmailAsync(new TenantId(Factory.TenantId), Address, CancellationToken.None)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(null, false, Address, "email_claim_missing")]
+    [InlineData(null, false, LookAlikeAddress, "email_claim_missing")]
+    [InlineData("false", false, Address, "email_not_verified")]
+    [InlineData("false", true, Address, "email_not_verified")]
+    [InlineData("null", true, Address, "email_not_verified")]
+    [InlineData("false", true, LookAlikeAddress, "email_not_verified")]
+    [InlineData("true", false, LookAlikeAddress, "email_address_differs")]
+    [InlineData(null, true, LookAlikeAddress, "email_address_differs")]
+    public async Task OidcCallback_ShouldRecordTheFirstReasonThatApplies_WhenTheLinkIsRefused(
+        string? emailVerified, bool trust, string claimed, string reason)
+    {
+        using var capture = new LogRecordCapture();
+        using var factory = new Factory(trust: trust, capture: capture);
+        var account = await factory.AddAccountAsync(UserRole.Admin);
+        await factory.Users.GetByEmailAsync(account.TenantId, Address, CancellationToken.None); // now cached
+
+        var outcome = await factory.SignInAsync("subject-1", claimed, emailVerified);
+
+        outcome.Location.Should().Be(Refusal, because: "the person gets one code whatever the reason");
+        (await factory.EventsAsync()).Should().Equal($"oidc_login_failure user= {{\"reason\":\"{reason}\"}}");
+
+        var warning = capture.RecordsContaining(reason).Should().ContainSingle().Subject;
+        warning.Level.Should().Be(LogLevel.Warning);
+        warning.Message.Should().Contain(Factory.TenantId).And.Contain("oidcTrustEmailWithoutVerifiedClaim");
+        warning.Contains("linking.test").Should().BeFalse(because: "the log names no address");
+        warning.Contains("subject-1").Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("true", false, null, "verified", "false")]
+    [InlineData("true", true, null, "verified", "false")]
+    [InlineData(null, true, null, "trusted", "false")]
+    [InlineData("true", false, "subject-0", "verified", "true")]
+    [InlineData(null, true, "subject-0", "trusted", "true")]
+    public async Task OidcCallback_ShouldRecordTheLink_WhenTheAccountIsLinked(
+        string? emailVerified, bool trust, string? linked, string basis, string replaced)
+    {
+        using var factory = new Factory(trust: trust);
+        var account = await factory.AddAccountAsync(UserRole.Admin, subject: linked);
+
+        await factory.SignInAsync("subject-1", Address, emailVerified);
+
+        (await factory.EventsAsync()).Should().BeEquivalentTo(
+            $"oidc_account_linked user={account.UserId.Value} {{\"email_basis\":\"{basis}\",\"replaced_subject\":\"{replaced}\"}}",
+            $"oidc_login_success user={account.UserId.Value} {{}}");
+    }
+
+    [Fact]
+    public async Task OidcCallback_ShouldRecordTheLink_WhenTheLinkedAccountMayNotSignIn()
+    {
+        using var factory = new Factory();
+        var account = await factory.AddAccountAsync(UserRole.Admin, status: UserStatus.Suspended);
+
+        var outcome = await factory.SignInAsync("subject-1", Address, "true");
+
+        outcome.Status.Should().Be(HttpStatusCode.Unauthorized);
+        (await factory.EventsAsync()).Should().Contain(
+            $"oidc_account_linked user={account.UserId.Value} {{\"email_basis\":\"verified\",\"replaced_subject\":\"false\"}}");
+    }
+
+    [Theory]
+    [InlineData("subject-1")]
+    [InlineData(null)]
+    public async Task OidcCallback_ShouldRecordNoLink_WhenTheAccountIsAlreadyLinkedOrIsNew(string? linked)
+    {
+        using var factory = new Factory();
+        if (linked is not null)
+            await factory.AddAccountAsync(UserRole.Admin, subject: linked);
+
+        await factory.SignInAsync("subject-1", Address, "true");
+
+        (await factory.EventsAsync()).Should().ContainSingle().Which.Should().StartWith("oidc_login_success ");
+    }
+
+    [Fact]
+    public async Task OidcCallback_ShouldNeitherLinkNorLockTheAccount_WhenRefusedSignInsAreRepeated()
+    {
+        const string password = "Burst-Passw0rd!";
+        using var factory = new Factory(); // a lockout threshold of 5
+        var account = await factory.AddAccountAsync(UserRole.Admin, password: password);
+
+        for (var i = 0; i < 20; i++)
+        {
+            var outcome = await factory.SignInAsync("subject-1", Address, "false");
+            outcome.Location.Should().Be(Refusal, because: "sign-in {0} is refused like the first", i + 1);
+        }
+
+        var stored = await factory.StoredAsync(account);
+        stored.Should().BeEquivalentTo(
+            new { OidcSubject = (string?)null, AuthProvider = "local", FailedLoginAttempts = 0, LockedUntil = (DateTimeOffset?)null, LastLoginAt = (DateTimeOffset?)null, UpdatedAt = (DateTimeOffset?)null },
+            because: "a refused link writes nothing to the account");
+        (await factory.PasswordSignInAsync(password)).Should().Be(HttpStatusCode.OK);
+    }
+
+    /// <summary>The callback's whole answer; a cookie is listed without its attributes.</summary>
+    private sealed record Outcome(HttpStatusCode Status, string? Location, string Cookies, string Body);
+
+    private sealed class Factory(
+        bool policyRequiresMfa = false, bool trust = false, LogRecordCapture? capture = null) : WebApplicationFactory<Program>
     {
         public const string TenantId = "oidc-linking-tenant";
         private const string Authority = "https://idp.linking.test";
@@ -136,7 +282,8 @@ public sealed class OidcAccountLinkingCallbackTests
         public IUserStore Users => Services.GetRequiredService<IUserStore>();
 
         public async Task<User> AddAccountAsync(
-            UserRole role, bool mfaEnabled = false, UserStatus status = UserStatus.Active, string? subject = null)
+            UserRole role, bool mfaEnabled = false, UserStatus status = UserStatus.Active, string? subject = null,
+            string? password = null)
         {
             Services.GetRequiredKeyedService<IUserStore>(AuthHotpathCacheKeys.UserStoreInner).Should().BeOfType<InMemoryUserStore>();
             Users.Should().BeOfType<CachedUserStore>();
@@ -154,6 +301,7 @@ public sealed class OidcAccountLinkingCallbackTests
                 MfaConfirmedAt = mfaEnabled ? DateTimeOffset.UtcNow : null,
                 AuthProvider = subject is null ? "local" : "oidc",
                 OidcSubject = subject,
+                PasswordHash = password is null ? null : PasswordService.HashPassword(password),
             };
             await Users.CreateAsync(user, CancellationToken.None);
             return user;
@@ -177,7 +325,23 @@ public sealed class OidcAccountLinkingCallbackTests
             request.Headers.Add("Cookie", login.Headers.GetValues("Set-Cookie")
                 .Select(c => c.Split(';')[0]).Single(c => c.StartsWith("oidc_state=", StringComparison.Ordinal)));
             using var response = await client.SendAsync(request);
-            return new Outcome(response.StatusCode, response.Headers.Location?.OriginalString);
+            var cookies = response.Headers.TryGetValues("Set-Cookie", out var set) ? set.Select(c => c.Split(';')[0]) : [];
+            return new Outcome(
+                response.StatusCode, response.Headers.Location?.OriginalString, string.Join(' ', cookies),
+                await response.Content.ReadAsStringAsync());
+        }
+
+        /// <summary>The tenant's authentication events: type, user and details.</summary>
+        public async Task<IReadOnlyList<string>> EventsAsync() =>
+            [.. (await Services.GetRequiredService<IAuthEventStore>().ListByTenantAsync(TenantId, 1, 100, CancellationToken.None))
+                .Items.Select(e => $"{e.EventType} user={e.UserId} {e.Details?.RootElement.GetRawText() ?? "{}"}")];
+
+        public async Task<HttpStatusCode> PasswordSignInAsync(string password)
+        {
+            using var client = CreateClient();
+            using var response = await client.PostAsJsonAsync(
+                "/api/v1/auth/login", new { tenantId = TenantId, email = Address, password });
+            return response.StatusCode;
         }
 
         /// <summary>The callback's answer, whose account its access token opens, and what is stored.</summary>
@@ -200,9 +364,13 @@ public sealed class OidcAccountLinkingCallbackTests
             return $"{(int)outcome.Status} {(fragment.Length > 0 ? fragment[0] : "none")} | me: {me} | subject={stored.OidcSubject} provider={stored.AuthProvider}";
         }
 
-        protected override void ConfigureWebHost(IWebHostBuilder builder) =>
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
             builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(
                 new Dictionary<string, string?> { ["Platform:PublicBaseUrl"] = "https://console.linking.test" }));
+            if (capture is not null)
+                builder.ConfigureLogging(logging => logging.AddProvider(capture));
+        }
 
         protected override IHost CreateHost(IHostBuilder builder)
         {
@@ -226,6 +394,8 @@ public sealed class OidcAccountLinkingCallbackTests
                         OidcClientId = ClientId,
                         OidcClientSecret = "client-secret",
                         OidcAutoCreateUsers = _autoCreate,
+                        OidcTrustEmailWithoutVerifiedClaim = trust,
+                        LockoutThreshold = 5,
                     }));
                 Replace(services, authConfig);
 
