@@ -62,7 +62,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **When you upgrade:** in a tenant at `Warning` or `Degraded`, conversations past the queue timeout are abandoned and
   wrap-ups past theirs are closed in the first minutes; conversations idle past the inactivity window are closed too, with
   no survey. A WebChat, email or SMS wrap-up closed then can send its CSAT survey, even if the conversation is days old.
-  This read-only query, on the Platform database (`ConnectionStrings:Postgres`), counts the first two groups with the
+  If autonomous disposition is on (`Distribution:AutonomousDispositionEnabled`, off by default) and the tenant has it
+  active, a wrap-up that qualifies is closed with its AI disposition; those over the limit of each cycle
+  (`Distribution:AutonomousDispositionPerCycleCap`, 50 by default) wait for a later one. This read-only query, on the
+  Platform database (`ConnectionStrings:Postgres`), counts the abandoned conversations and the wrap-ups with the
   default timeouts:
 
   ```sql
