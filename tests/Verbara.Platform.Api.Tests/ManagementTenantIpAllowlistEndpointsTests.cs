@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Verbara.Platform.Api.Endpoints;
+using Verbara.Platform.Api.Services;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Core;
 using Verbara.Platform.Identity;
@@ -171,7 +172,7 @@ public sealed class ManagementTenantIpAllowlistEndpointsTests
             brandingStore: null,
             ct: default,
             sp: sp,
-            actorName: "test-actor");
+            actor: new ContactActor("test-actor", ContactActor.UserType));
 
         // Assert — ApplyUpdates returns non-null IResult (the 400) when §4.1 is violated
         result.Should().NotBeNull();

@@ -396,10 +396,9 @@ internal static class PartnerCustomerEndpoints
         // (409 plan-exceeds-parent, before any write) is enforced once, inside ApplyUpdates.
         var sanitized = TenantSettingsEndpoints.StripHostOnlyOperational(body with { Quotas = null, RateLimitTier = null });
 
-        var actorName = context.User.Identity?.Name ?? "unknown";
         var error = await TenantSettingsEndpoints.ApplyUpdates(customerId, sanitized, tenantStore, authConfigStore,
-            quotaStore, retentionStore, tierCache, featureGateCache, addOnStore, brandingStore, ct,
-            context.RequestServices, actorName);
+            quotaStore, retentionStore, tierCache, featureGateCache, addOnStore, brandingStore,
+            context.RequestServices, ContactActor.Of(context.User), ct);
         if (error is not null)
             return error;
 

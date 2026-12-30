@@ -68,6 +68,8 @@ internal sealed record AuthSettingsDto(
     string? OidcClientId,
     bool OidcAutoCreateUsers,
     string OidcDefaultRole,
+    // Platform/ADR-0056 — a missing email_verified claim is enough to link an existing account.
+    bool OidcTrustEmailWithoutVerifiedClaim,
     // R5.2 PB.2 / C.7 — per-tenant impersonation session policy.
     int ImpersonationMaxConcurrentSessions,
     int ImpersonationAutoTimeoutMinutes,
@@ -130,6 +132,8 @@ internal sealed record UpdateAuthSettingsDto(
     string? OidcClientSecret = null,
     bool? OidcAutoCreateUsers = null,
     string? OidcDefaultRole = null,
+    // Platform/ADR-0056 — null = leave unchanged; another OidcAuthority turns it off.
+    bool? OidcTrustEmailWithoutVerifiedClaim = null,
     // R5.2 PB.2 / C.7 — per-tenant impersonation session policy.
     int? ImpersonationMaxConcurrentSessions = null,
     int? ImpersonationAutoTimeoutMinutes = null,
@@ -234,10 +238,9 @@ internal static class TenantSettingsEndpoints
         // AdminOnly cannot write quotas, rateLimitTier, plan, addOns or the host-only nodeAffinity — strip them
         var sanitized = StripHostOnlyOperational(body with { Quotas = null, RateLimitTier = null, Plan = null, AddOns = null });
 
-        var actorName = context.User.Identity?.Name ?? "unknown";
         var error = await ApplyUpdates(tenantId, sanitized, tenantStore, authConfigStore, quotaStore, retentionStore,
-            tierCache, featureGateCache, addOnStore, brandingStore, ct,
-            context.RequestServices, actorName);
+            tierCache, featureGateCache, addOnStore, brandingStore,
+            context.RequestServices, ContactActor.Of(context.User), ct);
         if (error is not null)
             return error;
 
@@ -344,6 +347,7 @@ internal static class TenantSettingsEndpoints
                 OidcClientId: auth.OidcClientId,
                 OidcAutoCreateUsers: auth.OidcAutoCreateUsers,
                 OidcDefaultRole: auth.OidcDefaultRole,
+                OidcTrustEmailWithoutVerifiedClaim: auth.OidcTrustEmailWithoutVerifiedClaim,
                 ImpersonationMaxConcurrentSessions: auth.ImpersonationMaxConcurrentSessions,
                 ImpersonationAutoTimeoutMinutes: auth.ImpersonationAutoTimeoutMinutes,
                 IpAllowlistEnabled: auth.IpAllowlistEnabled),
@@ -405,9 +409,9 @@ internal static class TenantSettingsEndpoints
         FeatureGateCache? featureGateCache,
         ITenantAddOnStore? addOnStore,
         ITenantBrandingStore? brandingStore,
-        CancellationToken ct,
-        IServiceProvider? sp = null,
-        string actorName = "unknown")
+        IServiceProvider sp,
+        ContactActor actor,
+        CancellationToken ct)
     {
         // partner-channel-pilot-fixes (design D5): the plan ceiling is checked before ANY write of the request —
         // a plan above the parent's is a conflict (409 plan-exceeds-parent), and no other field is saved.
@@ -477,8 +481,11 @@ internal static class TenantSettingsEndpoints
 
         if (body.Auth is not null)
         {
-            var auth = await authConfigStore.GetAsync(tenantId, ct)
+            // The store may return the instance it caches, and the request can still be refused below, so it changes
+            // a copy.
+            var storedAuth = await authConfigStore.GetAsync(tenantId, ct)
                     ?? new TenantAuthConfig { TenantId = tenantId };
+            var auth = storedAuth.Copy();
 
             var a = body.Auth;
             if (a.MfaPolicy is not null) auth.MfaPolicy = a.MfaPolicy;
@@ -492,7 +499,7 @@ internal static class TenantSettingsEndpoints
             if (a.SessionIdleTimeoutMinutes is not null) auth.SessionIdleTimeoutMinutes = a.SessionIdleTimeoutMinutes.Value;
             if (a.SessionAbsoluteTimeoutHours is not null) auth.SessionAbsoluteTimeoutHours = a.SessionAbsoluteTimeoutHours.Value;
             if (a.OidcEnabled is not null) auth.OidcEnabled = a.OidcEnabled.Value;
-            if (a.OidcAuthority is not null) auth.OidcAuthority = a.OidcAuthority;
+            OidcEmailTrust.Apply(auth, a.OidcAuthority, a.OidcTrustEmailWithoutVerifiedClaim);
             if (a.OidcClientId is not null) auth.OidcClientId = a.OidcClientId;
             if (a.OidcClientSecret is not null) auth.OidcClientSecret = a.OidcClientSecret;
             if (a.OidcAutoCreateUsers is not null) auth.OidcAutoCreateUsers = a.OidcAutoCreateUsers.Value;
@@ -508,7 +515,7 @@ internal static class TenantSettingsEndpoints
             // §4.1 IP allowlist toggle — cannot enable an empty allowlist
             if (a.IpAllowlistEnabled is { } ipAllowlistEnabled)
             {
-                var ipAllowlistStore = sp?.GetService(typeof(ITenantIpAllowlistStore)) as ITenantIpAllowlistStore;
+                var ipAllowlistStore = sp.GetService(typeof(ITenantIpAllowlistStore)) as ITenantIpAllowlistStore;
                 if (ipAllowlistEnabled && ipAllowlistStore is not null)
                 {
                     var count = await ipAllowlistStore.CountAsync(tenantId, ct);
@@ -516,7 +523,7 @@ internal static class TenantSettingsEndpoints
                         return Results.BadRequest(new ErrorResponse("ip_allowlist_enable_requires_entries"));
                 }
                 auth.IpAllowlistEnabled = ipAllowlistEnabled;
-                var audit = sp?.GetService(typeof(IAuditService)) as IAuditService;
+                var audit = sp.GetService(typeof(IAuditService)) as IAuditService;
                 if (audit is not null)
                 {
                     await audit.RecordAsync(
@@ -524,14 +531,15 @@ internal static class TenantSettingsEndpoints
                         category: "auth",
                         action: ipAllowlistEnabled ? "auth.ip_allowlist.enabled" : "auth.ip_allowlist.disabled",
                         severity: ipAllowlistEnabled ? "info" : "warning",
-                        actorId: actorName,
-                        actorType: "user",
+                        actorId: actor.ActorId,
+                        actorType: actor.ActorType,
                         ct: ct);
                 }
             }
 
             auth.UpdatedAt = DateTimeOffset.UtcNow;
             await authConfigStore.SaveAsync(auth, ct);
+            await OidcEmailTrust.RecordChangeAsync(storedAuth.OidcTrustEmailWithoutVerifiedClaim, auth, actor, sp);
         }
 
         // W6-A7 — per-tenant default channel capacity. Carried in the Operational
@@ -559,8 +567,8 @@ internal static class TenantSettingsEndpoints
             if (CapacityRangeError(capOp.MaxTotalDefault, nameof(capOp.MaxTotalDefault)) is { } totalErr)
                 return Results.BadRequest(totalErr);
 
-            var cap = await authConfigStore.GetAsync(tenantId, ct)
-                   ?? new TenantAuthConfig { TenantId = tenantId };
+            var cap = (await authConfigStore.GetAsync(tenantId, ct)
+                   ?? new TenantAuthConfig { TenantId = tenantId }).Copy();
 
             var oldVoice = cap.MaxVoiceDefault;
             var oldChat = cap.MaxChatDefault;
@@ -587,7 +595,7 @@ internal static class TenantSettingsEndpoints
 
                 // Best-effort audit (mirror A6/ForceAgentOffline: a failed audit
                 // write must NEVER fail the operator's settings update).
-                var audit = sp?.GetService(typeof(IAuditService)) as IAuditService;
+                var audit = sp.GetService(typeof(IAuditService)) as IAuditService;
                 if (audit is not null)
                 {
                     try
@@ -597,13 +605,13 @@ internal static class TenantSettingsEndpoints
                             category: "operational",
                             action: "tenant.capacity_default_changed",
                             severity: "info",
-                            actorId: actorName,
-                            actorType: "user",
+                            actorId: actor.ActorId,
+                            actorType: actor.ActorType,
                             targetId: tenantId,
                             targetType: "Tenant",
                             metadata: new Dictionary<string, string>(StringComparer.Ordinal)
                             {
-                                ["actor"] = actorName,
+                                ["actor"] = actor.ActorId,
                                 ["tenant_id"] = tenantId,
                                 ["old_max_voice_default"] = oldVoice.ToString(System.Globalization.CultureInfo.InvariantCulture),
                                 ["old_max_chat_default"] = oldChat.ToString(System.Globalization.CultureInfo.InvariantCulture),

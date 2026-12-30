@@ -182,7 +182,9 @@ public sealed class TenantAuthConfigEncryptionFixture : IAsyncLifetime
             ip_allowlist_enabled BOOLEAN NOT NULL DEFAULT false,
             updated_at TIMESTAMPTZ,
             -- migration 026 (conversations-close-after-inactivity D11): the nullable per-tenant window override.
-            inactivity_close_after_hours INTEGER NULL
+            inactivity_close_after_hours INTEGER NULL,
+            -- migration 041 (sso-links-only-verified-emails D4): the trust in a provider that omits email_verified.
+            oidc_trust_email_without_verified_claim BOOLEAN NOT NULL DEFAULT false
         );
         """;
 }

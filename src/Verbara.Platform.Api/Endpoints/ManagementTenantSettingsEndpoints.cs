@@ -81,11 +81,10 @@ internal static class ManagementTenantSettingsEndpoints
             Plan: body.Plan,
             AddOns: body.AddOns);
 
-        var actorName = context.User.Identity?.Name ?? "unknown";
         var error = await TenantSettingsEndpoints.ApplyUpdates(
             id, baseRequest, tenantStore, authConfigStore, quotaStore, retentionStore,
-            tierCache, featureGateCache, addOnStore, brandingStore, ct,
-            context.RequestServices, actorName);
+            tierCache, featureGateCache, addOnStore, brandingStore,
+            context.RequestServices, ContactActor.Of(context.User), ct);
         if (error is not null)
             return error;
 
