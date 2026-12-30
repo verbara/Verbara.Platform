@@ -98,16 +98,17 @@ public sealed partial class OidcTokenExchangeService : IOidcTokenExchangeService
         };
 
         ClaimsPrincipal principal;
+        SecurityToken validatedToken;
         try
         {
-            principal = handler.ValidateToken(idToken, validationParameters, out _);
+            principal = handler.ValidateToken(idToken, validationParameters, out validatedToken);
         }
         catch (SecurityTokenSignatureKeyNotFoundException)
         {
             LogJwksKeyNotFound(_logger, authority);
             jwks = await GetJwksAsync(discovery.JwksUri, authority, forceRefresh: true, ct);
             validationParameters.IssuerSigningKeys = jwks;
-            principal = handler.ValidateToken(idToken, validationParameters, out _);
+            principal = handler.ValidateToken(idToken, validationParameters, out validatedToken);
         }
 
         var nonceClaim = principal.FindFirst("nonce")?.Value;
@@ -126,10 +127,19 @@ public sealed partial class OidcTokenExchangeService : IOidcTokenExchangeService
         var name = principal.FindFirst("name")?.Value
             ?? principal.FindFirst(ClaimTypes.Name)?.Value;
 
-        var emailVerifiedClaim = principal.FindFirst("email_verified")?.Value;
-        var emailVerified = string.Equals(emailVerifiedClaim, "true", StringComparison.OrdinalIgnoreCase);
+        return new OidcClaimsResult(subject, email, name, ReadEmailVerified((JwtSecurityToken)validatedToken));
+    }
 
-        return new OidcClaimsResult(subject, email, name, emailVerified);
+    // Read from the validated token's payload: among the principal's claims an array is one claim per element, so [true]
+    // looks like true and [] like a claim that is not there. A null member is present in the payload.
+    private static OidcEmailVerification ReadEmailVerified(JwtSecurityToken idToken)
+    {
+        if (!idToken.Payload.TryGetValue("email_verified", out var value))
+            return OidcEmailVerification.Missing;
+
+        return value is true || (value is string text && string.Equals(text, "true", StringComparison.OrdinalIgnoreCase))
+            ? OidcEmailVerification.Verified
+            : OidcEmailVerification.NotVerified;
     }
 
     public static string GenerateCodeVerifier() =>

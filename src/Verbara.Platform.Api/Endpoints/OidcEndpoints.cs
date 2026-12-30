@@ -191,8 +191,8 @@ internal static class OidcEndpoints
             return Results.BadRequest(new ErrorResponse("OIDC ID token validation failed."));
         }
 
-        var user = await provisioning.ProvisionOrUpdateAsync(tenantId, claims, config, ct);
-        if (user is null)
+        var provisioned = await provisioning.ProvisionOrUpdateAsync(tenantId, claims, config, ct);
+        if (provisioned.User is not { } user)
         {
             await authEvents.LogAsync(tenantId, null, AuthEventTypes.OidcLoginFailure, ip, ua, null, ct);
             return Results.Unauthorized();
