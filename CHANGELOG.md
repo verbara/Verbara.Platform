@@ -120,7 +120,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **The password-recovery e-mail goes to the address on the account,** and its text shows that address.
+- **The password-recovery e-mail goes to the address on the account,** and its text shows that address. (#849)
 - **Dunning works for a tenant with several overdue invoices.** Each overdue invoice opens its own dunning record, and with
   two active ones `GET /api/v1/management/tenants/{id}/dunning`, its `pause` and `resume` routes and the tenant settings
   view answered 400 `Bad Request`. The read now returns the record that is still running and started first. Pause and
