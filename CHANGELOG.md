@@ -54,6 +54,32 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A tenant with a payment warning is served in full.** Queue distribution, conversation timeouts, the realtime
+  reconciliation and the wrap-up refresh process a tenant at `Warning` or `Degraded` as they process an `Active` one. The
+  host's MFA user listing (`GET /api/v1/management/mfa/users` with no tenant named) includes those tenants, and first-run
+  setup adopts one that has no parent. Tenants at `Suspended`, `PendingDeletion` or `Deleted` are still left out.
+
+  **When you upgrade:** in a tenant at `Warning` or `Degraded`, conversations past the queue timeout are abandoned and
+  wrap-ups past theirs are closed in the first minutes; conversations idle past the inactivity window are closed too, with
+  no survey. A WebChat, email or SMS wrap-up closed then can send its CSAT survey, even if the conversation is days old.
+  This read-only query, on the Platform database (`ConnectionStrings:Postgres`), counts the first two groups with the
+  default timeouts:
+
+  ```sql
+  SELECT t.tenant_id, c.state, (c.channel = 0) AS is_voice, count(*) AS conversations, min(c.created_at) AS oldest
+  FROM tenants t
+  JOIN conversations c ON c.tenant_id = t.tenant_id
+  WHERE t.status IN (3, 4)
+    AND ((c.state IN (0, 1) AND c.created_at < now() - interval '300 seconds')
+      OR (c.state = 20 AND COALESCE(c.updated_at, c.created_at) < now() - interval '120 seconds'))
+  GROUP BY t.tenant_id, c.state, (c.channel = 0)
+  ORDER BY t.tenant_id, c.state;
+  ```
+
+  State 0 is queued, 1 is offered and 20 is wrap-up. The counts are an upper limit: a conversation that went back to a
+  queue waits from that later moment, and a call that the voice rescue holds in wrap-up is not closed. To send no surveys,
+  turn CSAT off in the queues of the tenants the query lists before you upgrade, and on again some minutes after it returns
+  no row in state 20 with `is_voice` false.
 - **Deleting a tenant now closes its billing.** `DELETE /api/v1/management/tenants/{id}` sets the tenant's `Draft` and
   `Issued` invoices to `Void` and closes its active dunning records. Before, they stayed open as money owed. This cannot
   be undone: to stop a tenant for a while, suspend it. The payment status of an issued invoice becomes `WrittenOff`,
