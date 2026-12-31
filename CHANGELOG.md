@@ -82,7 +82,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   State 0 is queued, 1 is offered and 20 is wrap-up. The counts are an upper limit: a conversation that went back to a
   queue waits from that later moment, and a call that the voice rescue holds in wrap-up is not closed. To send no surveys,
   turn CSAT off in the queues of the tenants the query lists before you upgrade, and on again some minutes after it returns
-  no row in state 20 with `is_voice` false.
+  no row in state 20 with `is_voice` false. (#852)
 - **Deleting a tenant now closes its billing.** `DELETE /api/v1/management/tenants/{id}` sets the tenant's `Draft` and
   `Issued` invoices to `Void` and closes its active dunning records. Before, they stayed open as money owed. This cannot
   be undone: to stop a tenant for a while, suspend it. The payment status of an issued invoice becomes `WrittenOff`,
