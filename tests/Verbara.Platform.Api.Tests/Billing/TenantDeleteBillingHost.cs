@@ -16,7 +16,7 @@ namespace Verbara.Platform.Api.Tests.Billing;
 
 /// <summary>
 /// The host of <see cref="TenantDeleteBillingTests"/>: the real Api over the in-memory stores, a caller with a known
-/// actor id and address, a recorder of lifecycle callbacks, a tenant store that refuses an <c>Active</c> child as
+/// actor id and address, a recorder of lifecycle callbacks, a tenant store that checks the children as
 /// Postgres does, and faults that a test arms and that fire once.
 /// </summary>
 public sealed class TenantDeleteBillingHost : IDisposable
@@ -152,9 +152,9 @@ public sealed class TenantDeleteBillingHost : IDisposable
         public async ValueTask UpdateStatusAsync(string tenantId, TenantStatus status, CancellationToken cancellationToken = default)
         {
             if (status == TenantStatus.Deleted
-                && (await inner.GetChildrenAsync(tenantId, cancellationToken)).Any(t => t.Status == TenantStatus.Active))
+                && (await inner.GetChildrenAsync(tenantId, cancellationToken)).Any(t => t.Status != TenantStatus.Deleted))
             {
-                throw new InvalidOperationException("Cannot delete tenant with active children.");
+                throw new TenantHasChildrenException(tenantId);
             }
 
             await inner.UpdateStatusAsync(tenantId, status, cancellationToken);
