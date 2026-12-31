@@ -45,8 +45,8 @@ public sealed class PostgresTenantStoreChildrenTests(PinnedPostgres18MigrationsF
         var thrown = await Record.ExceptionAsync(() => _store.UpdateStatusAsync(parentId, TenantStatus.Deleted).AsTask());
 
         using var scope = new AssertionScope();
-        var code = (thrown as PlatformException)?.Code;
-        code.Should().Be("tenant-has-children", $"the store threw {thrown?.GetType().Name ?? "nothing"}");
+        var refusal = thrown is PlatformException refused ? refused.Code : $"not a PlatformException: {thrown?.GetType().Name ?? "nothing"}";
+        refusal.Should().Be("tenant-has-children");
         parentBefore!.Status.Should().Be(TenantStatus.Active);
         (await _store.GetAsync(parentId)).Should().BeEquivalentTo(parentBefore);
         (await _store.GetAsync(childId)).Should().BeEquivalentTo(childBefore);

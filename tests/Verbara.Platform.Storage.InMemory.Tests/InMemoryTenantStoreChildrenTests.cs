@@ -29,8 +29,8 @@ public sealed class InMemoryTenantStoreChildrenTests
         var thrown = await Record.ExceptionAsync(() => _store.UpdateStatusAsync(Parent, TenantStatus.Deleted).AsTask());
 
         using var scope = new AssertionScope();
-        var code = (thrown as PlatformException)?.Code;
-        code.Should().Be("tenant-has-children", $"the store threw {thrown?.GetType().Name ?? "nothing"}");
+        var refusal = thrown is PlatformException refused ? refused.Code : $"not a PlatformException: {thrown?.GetType().Name ?? "nothing"}";
+        refusal.Should().Be("tenant-has-children");
         (await _store.GetAsync(Parent)).Should().BeEquivalentTo(Row(Parent, TenantStatus.Active, parent: null));
         (await _store.GetAsync("child")).Should().BeEquivalentTo(Row("child", child, Parent));
     }
