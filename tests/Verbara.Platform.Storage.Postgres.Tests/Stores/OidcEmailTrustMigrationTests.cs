@@ -23,7 +23,7 @@ public sealed class OidcEmailTrustMigrationTests : IClassFixture<ConversationClo
         var ds = await _fixture.CreateDatabaseBeforeAsync(Migration041);
         await ConversationClockFixture.ExecuteAsync(ds, "INSERT INTO tenant_auth_config (tenant_id) VALUES ('t-old')");
 
-        await ConversationClockFixture.ApplyMigrationAsync(ds, Migration041);
+        await ConversationClockFixture.ApplyMigrationsFromAsync(ds, Migration041);
 
         var config = await new PostgresTenantAuthConfigStore(ds, _fixture.DataProtection).GetAsync("t-old", CancellationToken.None);
         config!.OidcTrustEmailWithoutVerifiedClaim.Should().BeFalse();
