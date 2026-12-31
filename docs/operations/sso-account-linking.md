@@ -22,7 +22,9 @@ replaces the old one, so a company that creates its people again at its provider
 If no account has the address, a user is created when the tenant creates users automatically (`oidcAutoCreateUsers`).
 That does not need a verified address.
 
-Platform reads the claim from the ID token only. It does not call the provider's user-info endpoint.
+Platform reads the ID token only. It does not call the provider's user-info endpoint. The id is the token's `sub`, and
+no other claim stands in for it. The address is the token's `email`, as one text value: `email_verified` speaks of that
+claim, so an address sent as a list or under another name counts as not verified.
 
 ## A provider that does not send the claim
 
@@ -67,7 +69,7 @@ the event's details. The Api also logs warning `7528` with the tenant and the re
 | `reason` | Meaning | What to do |
 |---|---|---|
 | `email_claim_missing` | The provider did not send the claim | Configure the provider to send it, or turn the setting on |
-| `email_not_verified` | The provider sent the claim, and it is not true | Verify the address at the provider. The setting does not help |
+| `email_not_verified` | The provider sent the claim, and it is not true; or `email` is not one text value | Verify the address at the provider, or have it send `email` as one text value. The setting does not help |
 | `email_address_differs` | The account found has an address that is not the same | Correct the address on one side |
 
 If more than one applies, the event gives the first in this order. An `oidc_login_failure` with none of these reasons is

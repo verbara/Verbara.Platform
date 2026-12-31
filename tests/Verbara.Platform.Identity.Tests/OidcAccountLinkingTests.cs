@@ -21,6 +21,7 @@ public sealed class OidcAccountLinkingTests
     private const string Nonce = "nonce-1";
     private const string Tenant = "tenant-1";
     private const string Address = "person@example.com";
+    private const string EmailUri = "\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress\":\"other@example.com\"";
 
     private readonly InMemoryUserStore _users = new();
 
@@ -61,6 +62,77 @@ public sealed class OidcAccountLinkingTests
         var act = () => ValidateAsync("true", tokenIssuer: "https://other.example.com", discoveryIssuer: Authority);
 
         await act.Should().ThrowAsync<SecurityTokenInvalidIssuerException>();
+    }
+
+    // --- Reading the address and the subject ---
+
+    /// <summary>
+    /// The address is the token's <c>email</c> member, and <c>email_verified</c> speaks of that member alone. An address
+    /// that the token carries in another form is read, because a linked account signs in with any address, and is never
+    /// verified, nor counted as one whose claim is missing.
+    /// </summary>
+    [Theory]
+    [InlineData("\"email\":\"me@example.com\",\"email_verified\":true", "me@example.com", OidcEmailVerification.Verified)]
+    [InlineData(EmailUri + ",\"email\":\"me@example.com\",\"email_verified\":true", "me@example.com", OidcEmailVerification.Verified)]
+    [InlineData("\"email\":\"me@example.com\",\"email_verified\":true," + EmailUri, "me@example.com", OidcEmailVerification.Verified)]
+    [InlineData(EmailUri + ",\"email\":\"me@example.com\"", "me@example.com", OidcEmailVerification.Missing)]
+    [InlineData(EmailUri + ",\"email_verified\":true", "other@example.com", OidcEmailVerification.NotVerified)]
+    [InlineData(EmailUri, "other@example.com", OidcEmailVerification.NotVerified)]
+    [InlineData("\"email\":[\"other@example.com\",\"me@example.com\"],\"email_verified\":true", "other@example.com", OidcEmailVerification.NotVerified)]
+    [InlineData("\"email\":[\"me@example.com\"],\"email_verified\":true", "me@example.com", OidcEmailVerification.NotVerified)]
+    [InlineData("\"email\":[\"other@example.com\",\"me@example.com\"]", "other@example.com", OidcEmailVerification.NotVerified)]
+    public async Task ValidateIdTokenAsync_ShouldReadTheAddressAndItsVerification_WhenTheTokenCarriesTheseMembers(
+        string members, string expectedAddress, OidcEmailVerification expected)
+    {
+        var claims = await ValidateMembersAsync("\"sub\":\"subject-1\"," + members);
+
+        (claims.Email, claims.EmailVerified).Should().Be((expectedAddress, expected));
+    }
+
+    [Fact]
+    public async Task ValidateIdTokenAsync_ShouldThrow_WhenTheTokenHasNoAddress()
+    {
+        var act = () => ValidateMembersAsync("\"sub\":\"subject-1\",\"email_verified\":true");
+
+        await act.Should().ThrowAsync<SecurityTokenValidationException>().WithMessage("*email*");
+    }
+
+    [Theory]
+    [InlineData("\"sub\":\"subject-1\"", "subject-1")]
+    [InlineData("\"nameid\":\"other\",\"sub\":\"subject-1\"", "subject-1")]
+    [InlineData("\"sub\":\"subject-1\",\"nameid\":\"other\"", "subject-1")]
+    [InlineData("\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier\":\"other\",\"sub\":\"subject-1\"", "subject-1")]
+    [InlineData("\"sub\":\"2026-12-31T00:00:00Z\"", "2026-12-31T00:00:00Z")]
+    [InlineData("\"sub\":1234567", "1234567")]
+    [InlineData("\"sub\":12345678901", "12345678901")]
+    public async Task ValidateIdTokenAsync_ShouldReadTheSubMember_WhenTheTokenHasOne(string members, string expected)
+    {
+        var claims = await ValidateMembersAsync(members + ",\"email\":\"me@example.com\"");
+
+        claims.Subject.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("\"nameid\":\"other\"")]
+    [InlineData("\"nameid\":\"other\",\"sub\":null")]
+    [InlineData("\"sub\":\"\"")]
+    public async Task ValidateIdTokenAsync_ShouldThrow_WhenTheTokenHasNoSubject(string members)
+    {
+        var act = () => ValidateMembersAsync(members + ",\"email\":\"me@example.com\"");
+
+        await act.Should().ThrowAsync<SecurityTokenValidationException>().WithMessage("*sub*");
+    }
+
+    /// <summary>The token library refuses these payloads before any claim is read.</summary>
+    [Theory]
+    [InlineData("\"sub\":[\"other\",\"subject-1\"]")]
+    [InlineData("\"sub\":[\"subject-1\"]")]
+    [InlineData("\"sub\":{\"id\":\"subject-1\"}")]
+    public async Task ValidateIdTokenAsync_ShouldThrow_WhenTheSubjectIsNotOneValue(string members)
+    {
+        var act = () => ValidateMembersAsync(members + ",\"email\":\"me@example.com\"");
+
+        await act.Should().ThrowAsync<ArgumentException>();
     }
 
     // --- Linking: what the token says about the address, and the tenant's setting ---
@@ -353,14 +425,20 @@ public sealed class OidcAccountLinkingTests
         EmailVerified = emailVerified,
     };
 
-    private static async Task<OidcClaimsResult> ValidateAsync(string? emailVerifiedJson, string tokenIssuer, string discoveryIssuer)
+    private static Task<OidcClaimsResult> ValidateAsync(string? emailVerifiedJson, string tokenIssuer, string discoveryIssuer) =>
+        ValidateMembersAsync(
+            $"\"sub\":\"subject-1\",\"email\":\"{Address}\"" + (emailVerifiedJson is null ? "" : $",\"email_verified\":{emailVerifiedJson}"),
+            tokenIssuer, discoveryIssuer);
+
+    /// <summary>Validates a signed token whose payload has <paramref name="members"/>, in that order, after the standard ones.</summary>
+    private static async Task<OidcClaimsResult> ValidateMembersAsync(
+        string members, string tokenIssuer = Authority, string discoveryIssuer = Authority)
     {
         using var rsa = RSA.Create(2048);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var claim = emailVerifiedJson is null ? "" : $",\"email_verified\":{emailVerifiedJson}";
         var payload =
-            $"{{\"iss\":\"{tokenIssuer}\",\"aud\":\"{ClientId}\",\"sub\":\"subject-1\",\"email\":\"{Address}\"," +
-            $"\"nonce\":\"{Nonce}\",\"iat\":{now},\"nbf\":{now},\"exp\":{now + 600}{claim}}}";
+            $"{{\"iss\":\"{tokenIssuer}\",\"aud\":\"{ClientId}\"," +
+            $"\"nonce\":\"{Nonce}\",\"iat\":{now},\"nbf\":{now},\"exp\":{now + 600},{members}}}";
         var signingInput = Base64UrlEncoder.Encode("{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"k1\"}") + "." + Base64UrlEncoder.Encode(payload);
         var signature = rsa.SignData(System.Text.Encoding.ASCII.GetBytes(signingInput), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var idToken = signingInput + "." + Base64UrlEncoder.Encode(signature);

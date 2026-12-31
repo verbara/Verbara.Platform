@@ -40,7 +40,10 @@ public sealed record OidcClaimsResult(
 /// </summary>
 public enum OidcEmailVerification
 {
-    /// <summary>The claim is present and is not true, whatever its form.</summary>
+    /// <summary>
+    /// The claim is present and is not true, whatever its form; or the token's <c>email</c> is not one text value, so no
+    /// claim speaks of the address.
+    /// </summary>
     NotVerified = 0,
 
     /// <summary>The token has no such claim.</summary>

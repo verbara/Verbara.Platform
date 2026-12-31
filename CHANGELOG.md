@@ -13,9 +13,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Single sign-on links an existing account only through a verified address.** The first time a person signs in with
   single sign-on, their existing account is linked when the identity provider's ID token carries `email_verified: true`
-  and the account's own address. Accounts already linked keep signing in, and new users are created as before. If your
-  provider does not send that claim, configure it to do so, or turn on the new tenant setting
-  `oidcTrustEmailWithoutVerifiedClaim` (off by default). It does not apply to a provider that sends `false`, and a new
+  and the account's own address. The person's id and address are the token's `sub` and `email`, each one text value.
+  Accounts already linked keep signing in, and new users are created as before. If your provider does not send that
+  claim, configure it to do so, or turn on the new tenant setting `oidcTrustEmailWithoutVerifiedClaim` (off by default). It does not apply to a provider that sends `false`, and a new
   provider address turns it off. A sign-in that cannot be linked returns to the console with the code
   `oidc-email-not-verified`, and the authentication events give the reason. Until a console release shows a text for
   that code, the person sees the sign-in form with no message. Before upgrading, run the query in

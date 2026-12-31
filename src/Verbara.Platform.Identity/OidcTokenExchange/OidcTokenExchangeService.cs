@@ -116,25 +116,32 @@ public sealed partial class OidcTokenExchangeService : IOidcTokenExchangeService
             throw new SecurityTokenValidationException(
                 "ID token nonce does not match expected value — possible replay attack");
 
-        var subject = principal.FindFirst(JwtRegisteredClaimNames.Sub)?.Value
-            ?? principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? throw new SecurityTokenValidationException("ID token missing sub claim");
+        // The subject and the address are read from the payload, by their own names: among the principal's claims other
+        // members share their claim types, and an array is one claim per element.
+        var payload = ((JwtSecurityToken)validatedToken).Payload;
+        if (!payload.TryGetValue(JwtRegisteredClaimNames.Sub, out var sub) || sub is not string { Length: > 0 } subject)
+            throw new SecurityTokenValidationException("ID token missing sub claim");
 
-        var email = principal.FindFirst(JwtRegisteredClaimNames.Email)?.Value
-            ?? principal.FindFirst(ClaimTypes.Email)?.Value
-            ?? throw new SecurityTokenValidationException("ID token missing email claim");
+        // email_verified speaks of the email member. An address that the token carries in another form is still read,
+        // because an account linked to the subject signs in with any address, but nothing says that it is verified.
+        var (email, emailVerified) = payload.TryGetValue(JwtRegisteredClaimNames.Email, out var member) && member is string address
+            ? (address, ReadEmailVerified(payload))
+            : (principal.FindFirst(JwtRegisteredClaimNames.Email)?.Value ?? principal.FindFirst(ClaimTypes.Email)?.Value,
+                OidcEmailVerification.NotVerified);
+        if (email is null)
+            throw new SecurityTokenValidationException("ID token missing email claim");
 
         var name = principal.FindFirst("name")?.Value
             ?? principal.FindFirst(ClaimTypes.Name)?.Value;
 
-        return new OidcClaimsResult(subject, email, name, ReadEmailVerified((JwtSecurityToken)validatedToken));
+        return new OidcClaimsResult(subject, email, name, emailVerified);
     }
 
     // Read from the validated token's payload: among the principal's claims an array is one claim per element, so [true]
     // looks like true and [] like a claim that is not there. A null member is present in the payload.
-    private static OidcEmailVerification ReadEmailVerified(JwtSecurityToken idToken)
+    private static OidcEmailVerification ReadEmailVerified(JwtPayload payload)
     {
-        if (!idToken.Payload.TryGetValue("email_verified", out var value))
+        if (!payload.TryGetValue("email_verified", out var value))
             return OidcEmailVerification.Missing;
 
         return value is true || (value is string text && string.Equals(text, "true", StringComparison.OrdinalIgnoreCase))

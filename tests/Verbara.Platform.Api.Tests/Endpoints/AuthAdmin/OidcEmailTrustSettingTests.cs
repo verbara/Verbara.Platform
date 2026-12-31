@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using Verbara.Platform.Api.Auth;
+using Verbara.Platform.Api.Services;
 using Verbara.Platform.Api.Tests.Auth;
 using Verbara.Platform.Api.Tests.Logging;
 using Verbara.Platform.Api.Tests.PartnerChannel;
@@ -305,6 +306,25 @@ public sealed class OidcEmailTrustSettingTests(OidcEmailTrustSettingTests.Factor
 
         var entry = (await TrustEntriesAsync(Route.AuthConfig)).Should().ContainSingle().Subject;
         AssertEntry(entry, Enabled, "warning", Route.AuthConfig, owner, "user", ProviderA);
+    }
+
+    [Theory]
+    [InlineData(Route.AuthConfig)]
+    [InlineData(Route.TenantSettings)]
+    public async Task Put_ShouldNameTheImpersonatorsTenantAndSession_WhenAnImpersonatedAdminChangesTheSetting(Route route)
+    {
+        var admin = factory.SaveUser($"host-admin-{Guid.NewGuid():N}", AccountStatusApiFactory.PlatformTenantId, UserRole.Admin, UserStatus.Active);
+        var (token, _, _) = await factory.Services.GetRequiredService<JwtTokenService>().GenerateImpersonationTokenAsync(
+            admin, Home(route), new HashSet<string>(StringComparer.Ordinal), impersonationSessionId: "session-1");
+        using var client = factory.CreateBearerClient(token);
+
+        await SucceedAsync(client, route, new() { ["oidcAuthority"] = ProviderA, [Setting] = true });
+
+        var entry = (await TrustEntriesAsync(route)).Should().ContainSingle().Subject;
+        AssertEntry(entry, Enabled, "warning", route, admin.UserId.Value, "user", ProviderA);
+        entry.Metadata.Should().Contain("impersonator_id", admin.UserId.Value)
+            .And.Contain("impersonator_tenant", AccountStatusApiFactory.PlatformTenantId)
+            .And.Contain("impersonation_session_id", "session-1");
     }
 
     [Theory]
