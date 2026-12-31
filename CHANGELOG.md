@@ -13,8 +13,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A tenant is deleted after its children.** `DELETE /api/v1/management/tenants/{id}` answers **400** with title
   `tenant-has-children` while the tenant has a child that is not `Deleted`, a suspended one included, and changes
-  nothing. Before, only an `Active` child blocked it, and the 400 said only `Bad Request`.
-  `GET /api/v1/management/tenants?parentId={id}` lists the children. To close a Partner, delete its customers first.
+  nothing. `GET /api/v1/management/tenants?parentId={id}` lists the children. To close a Partner, delete its customers
+  first. A customer at `Suspended` or `PendingDeletion` that owns agents is activated before that
+  (`POST /api/v1/management/tenants/{id}/activate`): until then its delete answers 409 `tenant-owns-agents`, its agent
+  routes answer 403 and it cannot be impersonated. Then delete its agents from inside it (impersonate it, or sign in as
+  its administrator), the customer and the Partner, in that order.
 
   **When you upgrade:** no stored tenant changes. This read-only query, on the Platform database
   (`ConnectionStrings:Postgres`), lists the tenants whose parent is already deleted; the host can delete them or keep

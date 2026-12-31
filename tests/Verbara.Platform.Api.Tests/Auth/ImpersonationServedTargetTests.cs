@@ -3,8 +3,10 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions.Execution;
 using Microsoft.Extensions.DependencyInjection;
+using Verbara.Platform.Core;
 using Verbara.Platform.Core.Impersonation;
 using Verbara.Platform.Identity;
+using Verbara.Platform.Queues;
 using Verbara.Sdk.Pro.MultiTenant;
 using Hierarchy = Verbara.Platform.Api.Tests.ImpersonationPrivilegeEscalationTests.HierarchyImpersonationFactory;
 
@@ -108,6 +110,47 @@ public sealed class ImpersonationServedTargetTests(Hierarchy hierarchy, Imperson
         warning.Should().Equal("payment_overdue");
     }
 
+    [Theory]
+    [InlineData(TenantStatus.Suspended)]
+    [InlineData(TenantStatus.PendingDeletion)]
+    public async Task DeletePartner_ShouldSucceed_WhenItsUnservedCustomerIsActivatedToDeleteItsAgents(TenantStatus status)
+    {
+        var actor = await tokens.NewPartnerActorAsync(impersonationTimeoutMinutes: 30);
+        var (partner, customer) = (actor.Admin.TenantId.Value, actor.CustomerTenantId);
+        var agent = EntityId.New();
+        await tokens.Services.GetRequiredService<IAgentStore>().SaveAsync(
+            new Agent
+            {
+                AgentId = agent,
+                TenantId = new TenantId(customer),
+                UserId = EntityId.New(),
+                DisplayName = "Owned",
+                State = AgentState.Offline,
+                CreatedAt = DateTimeOffset.UtcNow,
+            },
+            CancellationToken.None);
+        var session = await tokens.StartImpersonationAsync(actor.Admin, customer);
+        await tokens.Services.GetRequiredService<ITenantStore>().UpdateStatusAsync(customer, status);
+        using var host = tokens.CreateBearerClient(tokens.PlatformAdminToken());
+        using var inside = tokens.CreateBearerClient(session.AccessToken);
+
+        // What the operator meets while the customer is not served
+        (await DeleteAsync(host, $"management/tenants/{partner}")).Should().Be(HttpStatusCode.BadRequest);
+        (await DeleteAsync(host, $"management/tenants/{customer}")).Should().Be(HttpStatusCode.Conflict);
+        (await DeleteAsync(inside, $"admin/agents/{agent}")).Should().Be(HttpStatusCode.Forbidden);
+        await tokens.CloseSessionsAsync([session.SessionId]);
+
+        using var activated = await host.PostAsync($"/api/v1/management/tenants/{customer}/activate", content: null);
+        activated.StatusCode.Should().Be(HttpStatusCode.OK);
+        var entered = await tokens.StartImpersonationAsync(actor.Admin, customer);
+        using var enteredClient = tokens.CreateBearerClient(entered.AccessToken);
+        (await DeleteAsync(enteredClient, $"admin/agents/{agent}")).Should().Be(HttpStatusCode.NoContent);
+        await tokens.CloseSessionsAsync([entered.SessionId]);
+
+        (await DeleteAsync(host, $"management/tenants/{customer}")).Should().Be(HttpStatusCode.NoContent);
+        (await DeleteAsync(host, $"management/tenants/{partner}")).Should().Be(HttpStatusCode.NoContent);
+    }
+
     public Task InitializeAsync() => Task.CompletedTask;
 
     public async Task DisposeAsync()
@@ -138,6 +181,12 @@ public sealed class ImpersonationServedTargetTests(Hierarchy hierarchy, Imperson
         using var response = await client.PostAsJsonAsync(
             "/api/v1/management/impersonate", new { targetTenantId = target, readOnly = false });
         return (response.StatusCode, await response.Content.ReadAsStringAsync());
+    }
+
+    private static async Task<HttpStatusCode> DeleteAsync(HttpClient client, string route)
+    {
+        using var response = await client.DeleteAsync($"/api/v1/{route}");
+        return response.StatusCode;
     }
 
     private async Task<int> OpenSessionsAsync(string actorTenant, string target) =>
