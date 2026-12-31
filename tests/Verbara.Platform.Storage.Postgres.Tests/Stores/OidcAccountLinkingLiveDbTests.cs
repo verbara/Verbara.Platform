@@ -13,8 +13,9 @@ namespace Verbara.Platform.Storage.Postgres.Tests.Stores;
 /// When a single sign-on links the account that holds the token's address: <see cref="OidcUserProvisioningService"/>
 /// over <see cref="PostgresUserStore"/> with no cache, on the real embedded migrations and the image pinned by
 /// <see cref="PinnedPostgres18MigrationsFixture"/>. An account is linked through a verified address that equals its
-/// own, ignoring the case of the letters A to Z only. Each test uses a tenant of its own and writes the server
-/// version and the tenant's stored rows to the test output.
+/// own, ignoring the case of the letters A to Z only; a missing claim is enough when the tenant's stored setting says so.
+/// Every sign-in uses the settings read back from <see cref="PostgresTenantAuthConfigStore"/>. Each test uses a tenant
+/// of its own and writes the server version and the tenant's stored rows to the test output.
 /// </summary>
 [Trait("Category", "Integration")]
 public sealed class OidcAccountLinkingLiveDbTests : IClassFixture<PinnedPostgres18MigrationsFixture>
@@ -29,6 +30,7 @@ public sealed class OidcAccountLinkingLiveDbTests : IClassFixture<PinnedPostgres
     private readonly PinnedPostgres18MigrationsFixture _fixture;
     private readonly ITestOutputHelper _output;
     private readonly PostgresUserStore _users;
+    private readonly PostgresTenantAuthConfigStore _configs;
     private readonly TenantId _tenant = new($"t-{Guid.NewGuid():N}");
     private readonly string _subject = $"subject-{Guid.NewGuid():N}";
 
@@ -36,7 +38,9 @@ public sealed class OidcAccountLinkingLiveDbTests : IClassFixture<PinnedPostgres
     {
         _fixture = fixture;
         _output = output;
-        _users = new PostgresUserStore(fixture.DataSource, new EphemeralDataProtectionProvider());
+        var dataProtection = new EphemeralDataProtectionProvider();
+        _users = new PostgresUserStore(fixture.DataSource, dataProtection);
+        _configs = new PostgresTenantAuthConfigStore(fixture.DataSource, dataProtection);
     }
 
     [Fact]
@@ -72,6 +76,32 @@ public sealed class OidcAccountLinkingLiveDbTests : IClassFixture<PinnedPostgres
         var stored = await StoredAsync(account);
         (stored.OidcSubject, stored.AuthProvider, stored.EmailVerified).Should().Be((_subject, "oidc", true));
         (await _users.ListAsync(_tenant, new PagedQuery(), None)).TotalCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ProvisionOrUpdateAsync_ShouldLinkTheAccountAndLeaveItsFlagDown_WhenTheClaimIsMissingAndTheStoredSettingIsOn()
+    {
+        var account = await AddAccountAsync();
+
+        var result = await ProvisionAsync(Address, OidcEmailVerification.Missing, trustWithoutClaim: true);
+
+        result!.UserId.Should().Be(account.UserId);
+        var stored = await StoredAsync(account);
+        (stored.OidcSubject, stored.AuthProvider, stored.EmailVerified).Should().Be((_subject, "oidc", false));
+    }
+
+    [Theory]
+    [InlineData(OidcEmailVerification.Missing, false)]
+    [InlineData(OidcEmailVerification.NotVerified, true)]
+    public async Task ProvisionOrUpdateAsync_ShouldLeaveTheAccountUnlinked_WhenTheStoredSettingDoesNotExcuseTheClaim(
+        OidcEmailVerification claim, bool trustWithoutClaim)
+    {
+        var account = await AddAccountAsync();
+
+        var result = await ProvisionAsync(Address, claim, trustWithoutClaim);
+
+        result.Should().BeNull();
+        await ShouldBeUnlinkedAsync(account);
     }
 
     [Fact]
@@ -113,21 +143,32 @@ public sealed class OidcAccountLinkingLiveDbTests : IClassFixture<PinnedPostgres
     }
 
     /// <summary>One sign-in of this test's subject, followed by the stored rows in the test output.</summary>
-    private async Task<User?> ProvisionAsync(string email, OidcEmailVerification emailVerified)
+    private async Task<User?> ProvisionAsync(string email, OidcEmailVerification emailVerified, bool trustWithoutClaim = false)
     {
         var dataSource = _fixture.DataSource;
         var service = new OidcUserProvisioningService(
             _users, new PostgresTenantRoleStore(dataSource), new PostgresRoleTemplateStore(dataSource),
             new PostgresUserRoleStore(dataSource), NullLogger<OidcUserProvisioningService>.Instance);
 
+        await _configs.SaveAsync(
+            new TenantAuthConfig
+            {
+                TenantId = _tenant.Value,
+                OidcEnabled = true,
+                OidcAutoCreateUsers = true,
+                OidcTrustEmailWithoutVerifiedClaim = trustWithoutClaim,
+            },
+            None);
+        var config = (await _configs.GetAsync(_tenant.Value, None))!;
+
         await WriteServerAsync(email);
         await WriteRowsAsync("before");
         var result = (await service.ProvisionOrUpdateAsync(
             _tenant.Value,
             new OidcClaimsResult(_subject, email, null, emailVerified),
-            new TenantAuthConfig { TenantId = _tenant.Value, OidcEnabled = true, OidcAutoCreateUsers = true },
+            config,
             None)).User;
-        _output.WriteLine($"sign-in: subject={_subject} email={Escaped(email)} email_verified={emailVerified} -> user {result?.UserId.Value ?? "none"}");
+        _output.WriteLine($"sign-in: subject={_subject} email={Escaped(email)} email_verified={emailVerified} setting={config.OidcTrustEmailWithoutVerifiedClaim} -> user {result?.UserId.Value ?? "none"}");
         await WriteRowsAsync("after");
         return result;
     }
