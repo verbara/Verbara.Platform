@@ -160,7 +160,7 @@ internal sealed class OidcSignInApiFactory(
                 .Returns(Task.FromResult(new OidcTokenResponse { IdToken = "id-token", AccessToken = "provider-access-token" }));
             tokenExchange.ValidateIdTokenAsync(
                     Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult(new OidcClaimsResult("provider-subject", User.Email, User.DisplayName, OidcEmailVerification.Verified)));
+                .Returns(Task.FromResult(new OidcClaimsResult("provider-subject", User.Email, User.DisplayName, OidcEmailVerification.Verified) { EmailIsOneText = true }));
             Replace(services, tokenExchange);
 
             var provisioning = Provisioning;

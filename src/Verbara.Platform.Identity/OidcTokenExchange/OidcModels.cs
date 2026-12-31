@@ -38,7 +38,7 @@ public sealed record OidcClaimsResult(
     /// Whether the token's <c>email</c> is one text value. An address in another form (a list, or under another name)
     /// is no account's own address: it links none, whatever <see cref="EmailVerified"/> and the tenant's setting are.
     /// </summary>
-    public bool EmailIsOneText { get; init; } = true;
+    public required bool EmailIsOneText { get; init; }
 }
 
 /// <summary>

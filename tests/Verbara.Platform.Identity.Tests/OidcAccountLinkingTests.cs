@@ -292,7 +292,7 @@ public sealed class OidcAccountLinkingTests
     {
         var account = await AddAsync(role, linked);
 
-        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", Address, "Another Name", state), autoCreate, trust);
+        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", Address, "Another Name", state) { EmailIsOneText = true }, autoCreate, trust);
 
         (await StoredAsync(account)).Should().BeEquivalentTo(account, because: "a refused link writes nothing");
         result.Should().Be(OidcProvisioningResult.Refused(reason));
@@ -312,7 +312,7 @@ public sealed class OidcAccountLinkingTests
     {
         var account = await AddAsync(UserRole.Admin, linked);
 
-        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", Address, null, state), autoCreate, trust);
+        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", Address, null, state) { EmailIsOneText = true }, autoCreate, trust);
 
         result.User!.UserId.Should().Be(account.UserId);
         result.Link.Should().Be(new OidcAccountLink(basis, ReplacedSubject: linked is not null));
@@ -328,7 +328,7 @@ public sealed class OidcAccountLinkingTests
     {
         var account = await AddAsync(UserRole.Admin, subject: null, emailVerified: true);
 
-        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", Address, null, OidcEmailVerification.Missing), trust: true);
+        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", Address, null, OidcEmailVerification.Missing) { EmailIsOneText = true }, trust: true);
 
         result.User!.EmailVerified.Should().BeTrue();
         (await StoredAsync(account)).EmailVerified.Should().BeTrue();
@@ -343,7 +343,7 @@ public sealed class OidcAccountLinkingTests
     {
         var account = await AddAsync(UserRole.Admin, subject: null, email: stored);
 
-        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", claimed, null, OidcEmailVerification.Verified));
+        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", claimed, null, OidcEmailVerification.Verified) { EmailIsOneText = true });
 
         result.User!.UserId.Should().Be(account.UserId);
         var after = await StoredAsync(account);
@@ -369,7 +369,7 @@ public sealed class OidcAccountLinkingTests
     {
         var lookUp = LookUpReturning(Account(UserRole.Admin, subject: null, email: stored));
 
-        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", claimed, null, state), trust: trust, users: lookUp);
+        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", claimed, null, state) { EmailIsOneText = true }, trust: trust, users: lookUp);
 
         await ShouldHaveWrittenNothingAsync(lookUp);
         result.Should().Be(OidcProvisioningResult.Refused(OidcLinkRefusal.EmailAddressDiffers));
@@ -385,7 +385,7 @@ public sealed class OidcAccountLinkingTests
         var lookUp = LookUpReturning(Account(UserRole.Admin, subject: null, email: "kate@example.com"));
 
         var result = await ProvisionAsync(
-            new OidcClaimsResult("subject-1", "\u212Aate@example.com", null, state), trust: trust, users: lookUp);
+            new OidcClaimsResult("subject-1", "\u212Aate@example.com", null, state) { EmailIsOneText = true }, trust: trust, users: lookUp);
 
         result.Should().Be(OidcProvisioningResult.Refused(reason));
         await ShouldHaveWrittenNothingAsync(lookUp);
@@ -397,7 +397,7 @@ public sealed class OidcAccountLinkingTests
         // The substitute's writes answer false: no such user any more.
         var lookUp = LookUpReturning(Account(UserRole.Admin, subject: null));
 
-        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", Address, null, OidcEmailVerification.Verified), users: lookUp);
+        var result = await ProvisionAsync(new OidcClaimsResult("subject-1", Address, null, OidcEmailVerification.Verified) { EmailIsOneText = true }, users: lookUp);
 
         result.Should().Be(OidcProvisioningResult.NoUser);
         await lookUp.DidNotReceiveWithAnyArgs().CreateAsync(default!, default);
@@ -414,7 +414,7 @@ public sealed class OidcAccountLinkingTests
 
         foreach (var address in new[] { Address, "elsewhere@example.com" })
         {
-            var result = await ProvisionAsync(new OidcClaimsResult("subject-linked", address, null, state), autoCreate, trust);
+            var result = await ProvisionAsync(new OidcClaimsResult("subject-linked", address, null, state) { EmailIsOneText = true }, autoCreate, trust);
 
             result.User!.UserId.Should().Be(account.UserId);
             (result.Link, result.Refusal).Should().Be(((OidcAccountLink?)null, (OidcLinkRefusal?)null));
@@ -438,7 +438,7 @@ public sealed class OidcAccountLinkingTests
     {
         var account = await AddAsync(UserRole.Admin, subject: "subject-linked");
 
-        var result = await ProvisionAsync(new OidcClaimsResult("subject-linked", claimed, null, state), trust: trust);
+        var result = await ProvisionAsync(new OidcClaimsResult("subject-linked", claimed, null, state) { EmailIsOneText = true }, trust: trust);
 
         result.User!.EmailVerified.Should().Be(expected);
         (await StoredAsync(account)).EmailVerified.Should().Be(expected);
@@ -451,9 +451,9 @@ public sealed class OidcAccountLinkingTests
     public async Task ProvisionOrUpdateAsync_ShouldNotLowerTheFlag_WhenALaterSignInSaysLess(OidcEmailVerification state, string claimed)
     {
         var account = await AddAsync(UserRole.Admin, subject: "subject-linked");
-        await ProvisionAsync(new OidcClaimsResult("subject-linked", Address, null, OidcEmailVerification.Verified));
+        await ProvisionAsync(new OidcClaimsResult("subject-linked", Address, null, OidcEmailVerification.Verified) { EmailIsOneText = true });
 
-        var result = await ProvisionAsync(new OidcClaimsResult("subject-linked", claimed, null, state));
+        var result = await ProvisionAsync(new OidcClaimsResult("subject-linked", claimed, null, state) { EmailIsOneText = true });
 
         result.User!.EmailVerified.Should().BeTrue();
         (await StoredAsync(account)).EmailVerified.Should().BeTrue();
@@ -466,7 +466,7 @@ public sealed class OidcAccountLinkingTests
     public async Task ProvisionOrUpdateAsync_ShouldCreateTheUserWithTheClaimedVerification_WhenNoAccountHoldsTheAddress(
         OidcEmailVerification state, bool trust, bool autoCreate)
     {
-        var result = await ProvisionAsync(new OidcClaimsResult("subject-new", Address, null, state), autoCreate, trust);
+        var result = await ProvisionAsync(new OidcClaimsResult("subject-new", Address, null, state) { EmailIsOneText = true }, autoCreate, trust);
 
         if (!autoCreate)
         {

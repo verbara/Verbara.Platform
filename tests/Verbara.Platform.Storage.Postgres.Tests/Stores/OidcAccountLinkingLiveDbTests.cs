@@ -165,7 +165,7 @@ public sealed class OidcAccountLinkingLiveDbTests : IClassFixture<PinnedPostgres
         await WriteRowsAsync("before");
         var result = (await service.ProvisionOrUpdateAsync(
             _tenant.Value,
-            new OidcClaimsResult(_subject, email, null, emailVerified),
+            new OidcClaimsResult(_subject, email, null, emailVerified) { EmailIsOneText = true },
             config,
             None)).User;
         _output.WriteLine($"sign-in: subject={_subject} email={Escaped(email)} email_verified={emailVerified} setting={config.OidcTrustEmailWithoutVerifiedClaim} -> user {result?.UserId.Value ?? "none"}");

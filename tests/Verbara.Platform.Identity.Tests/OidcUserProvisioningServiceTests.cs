@@ -36,7 +36,7 @@ public sealed class OidcUserProvisioningServiceTests
     [Fact]
     public async Task ProvisionOrUpdateAsync_ShouldCreateNewUser_WhenAutoCreateEnabled()
     {
-        var claims = new OidcClaimsResult("oidc-sub-1", "user@example.com", "Test User", OidcEmailVerification.Verified);
+        var claims = new OidcClaimsResult("oidc-sub-1", "user@example.com", "Test User", OidcEmailVerification.Verified) { EmailIsOneText = true };
 
         var user = (await _sut.ProvisionOrUpdateAsync("tenant-1", claims, DefaultConfig(), CancellationToken.None)).User;
 
@@ -52,7 +52,7 @@ public sealed class OidcUserProvisioningServiceTests
     [Fact]
     public async Task ProvisionOrUpdateAsync_ShouldReturnNull_WhenAutoCreateDisabled()
     {
-        var claims = new OidcClaimsResult("oidc-sub-1", "user@example.com", "Test User", OidcEmailVerification.Verified);
+        var claims = new OidcClaimsResult("oidc-sub-1", "user@example.com", "Test User", OidcEmailVerification.Verified) { EmailIsOneText = true };
 
         var user = (await _sut.ProvisionOrUpdateAsync("tenant-1", claims, DefaultConfig(autoCreate: false), CancellationToken.None)).User;
 
@@ -76,7 +76,7 @@ public sealed class OidcUserProvisioningServiceTests
         };
         await _userStore.CreateAsync(existing, CancellationToken.None);
 
-        var claims = new OidcClaimsResult("oidc-sub-1", "user@example.com", "New Name", OidcEmailVerification.Verified);
+        var claims = new OidcClaimsResult("oidc-sub-1", "user@example.com", "New Name", OidcEmailVerification.Verified) { EmailIsOneText = true };
 
         var user = (await _sut.ProvisionOrUpdateAsync("tenant-1", claims, DefaultConfig(), CancellationToken.None)).User;
 
@@ -102,7 +102,7 @@ public sealed class OidcUserProvisioningServiceTests
         };
         await _userStore.CreateAsync(existing, CancellationToken.None);
 
-        var claims = new OidcClaimsResult("oidc-sub-new", "user@example.com", "Admin User", OidcEmailVerification.Verified);
+        var claims = new OidcClaimsResult("oidc-sub-new", "user@example.com", "Admin User", OidcEmailVerification.Verified) { EmailIsOneText = true };
 
         var user = (await _sut.ProvisionOrUpdateAsync("tenant-1", claims, DefaultConfig(), CancellationToken.None)).User;
 
@@ -122,7 +122,7 @@ public sealed class OidcUserProvisioningServiceTests
             OidcDefaultRole = "Supervisor",
         };
 
-        var claims = new OidcClaimsResult("oidc-sub-1", "supervisor@example.com", "Sup User", OidcEmailVerification.Verified);
+        var claims = new OidcClaimsResult("oidc-sub-1", "supervisor@example.com", "Sup User", OidcEmailVerification.Verified) { EmailIsOneText = true };
 
         var user = (await _sut.ProvisionOrUpdateAsync("tenant-1", claims, config, CancellationToken.None)).User;
 
@@ -140,7 +140,7 @@ public sealed class OidcUserProvisioningServiceTests
             OidcDefaultRole = "InvalidRole",
         };
 
-        var claims = new OidcClaimsResult("oidc-sub-1", "agent@example.com", "Agent", OidcEmailVerification.Verified);
+        var claims = new OidcClaimsResult("oidc-sub-1", "agent@example.com", "Agent", OidcEmailVerification.Verified) { EmailIsOneText = true };
 
         var user = (await _sut.ProvisionOrUpdateAsync("tenant-1", claims, config, CancellationToken.None)).User;
 
@@ -151,7 +151,7 @@ public sealed class OidcUserProvisioningServiceTests
     [Fact]
     public async Task ProvisionOrUpdateAsync_ShouldUseEmail_WhenNameIsNull()
     {
-        var claims = new OidcClaimsResult("oidc-sub-1", "user@example.com", null, OidcEmailVerification.Verified);
+        var claims = new OidcClaimsResult("oidc-sub-1", "user@example.com", null, OidcEmailVerification.Verified) { EmailIsOneText = true };
 
         var user = (await _sut.ProvisionOrUpdateAsync("tenant-1", claims, DefaultConfig(), CancellationToken.None)).User;
 
@@ -181,7 +181,7 @@ public sealed class OidcUserProvisioningServiceTests
         await _userStore.CreateAsync(existing, CancellationToken.None);
 
         await _sut.ProvisionOrUpdateAsync(
-            "tenant-1", new OidcClaimsResult("oidc-sub-1", "user@example.com", "New Name", OidcEmailVerification.Verified), DefaultConfig(), CancellationToken.None);
+            "tenant-1", new OidcClaimsResult("oidc-sub-1", "user@example.com", "New Name", OidcEmailVerification.Verified) { EmailIsOneText = true }, DefaultConfig(), CancellationToken.None);
 
         var stored = (await _userStore.GetByIdAsync(existing.TenantId, existing.UserId, CancellationToken.None))!;
         stored.DisplayName.Should().Be("New Name");
@@ -211,7 +211,7 @@ public sealed class OidcUserProvisioningServiceTests
         await _userStore.CreateAsync(existing, CancellationToken.None);
 
         await _sut.ProvisionOrUpdateAsync(
-            "tenant-1", new OidcClaimsResult("oidc-sub-new", "user@example.com", "Admin User", OidcEmailVerification.Verified), DefaultConfig(), CancellationToken.None);
+            "tenant-1", new OidcClaimsResult("oidc-sub-new", "user@example.com", "Admin User", OidcEmailVerification.Verified) { EmailIsOneText = true }, DefaultConfig(), CancellationToken.None);
 
         var stored = (await _userStore.GetByIdAsync(existing.TenantId, existing.UserId, CancellationToken.None))!;
         stored.OidcSubject.Should().Be("oidc-sub-new");
@@ -245,7 +245,7 @@ public sealed class OidcUserProvisioningServiceTests
             store, _tenantRoles, _roleTemplates, _userRoles, NullLogger<OidcUserProvisioningService>.Instance);
 
         var user = (await sut.ProvisionOrUpdateAsync(
-            "tenant-1", new OidcClaimsResult("oidc-sub-1", "user@example.com", "New Name", OidcEmailVerification.Verified), DefaultConfig(), CancellationToken.None)).User;
+            "tenant-1", new OidcClaimsResult("oidc-sub-1", "user@example.com", "New Name", OidcEmailVerification.Verified) { EmailIsOneText = true }, DefaultConfig(), CancellationToken.None)).User;
 
         user.Should().BeNull();
         await store.DidNotReceiveWithAnyArgs().CreateAsync(default!, default);
@@ -274,7 +274,7 @@ public sealed class OidcUserProvisioningServiceTests
         };
 
         var user = (await _sut.ProvisionOrUpdateAsync(
-            "tenant-1", new OidcClaimsResult("oidc-sub-1", "sup@example.com", "Sup", OidcEmailVerification.Verified), config, CancellationToken.None)).User;
+            "tenant-1", new OidcClaimsResult("oidc-sub-1", "sup@example.com", "Sup", OidcEmailVerification.Verified) { EmailIsOneText = true }, config, CancellationToken.None)).User;
 
         user.Should().NotBeNull();
         var grants = await _userRoles.GetRolesForUserAsync(new TenantId("tenant-1"), user!.UserId, CancellationToken.None);
@@ -301,7 +301,7 @@ public sealed class OidcUserProvisioningServiceTests
         await _userStore.CreateAsync(existing, CancellationToken.None);
 
         await _sut.ProvisionOrUpdateAsync(
-            "tenant-1", new OidcClaimsResult("oidc-sub-1", "user@example.com", "User", OidcEmailVerification.Verified), DefaultConfig(), CancellationToken.None);
+            "tenant-1", new OidcClaimsResult("oidc-sub-1", "user@example.com", "User", OidcEmailVerification.Verified) { EmailIsOneText = true }, DefaultConfig(), CancellationToken.None);
 
         (await _userRoles.GetRolesForUserAsync(existing.TenantId, existing.UserId, CancellationToken.None)).Should().BeEmpty(
             because: "only a user this sign-in creates is granted a role; an existing user's grants are its own");
@@ -318,7 +318,7 @@ public sealed class OidcUserProvisioningServiceTests
             _userStore, _tenantRoles, _roleTemplates, failingRoles, NullLogger<OidcUserProvisioningService>.Instance);
 
         var user = (await sut.ProvisionOrUpdateAsync(
-            "tenant-1", new OidcClaimsResult("oidc-sub-1", "user@example.com", "User", OidcEmailVerification.Verified), DefaultConfig(), CancellationToken.None)).User;
+            "tenant-1", new OidcClaimsResult("oidc-sub-1", "user@example.com", "User", OidcEmailVerification.Verified) { EmailIsOneText = true }, DefaultConfig(), CancellationToken.None)).User;
 
         user.Should().NotBeNull(because: "the user is created; the next start's role migration grants what this sign-in could not");
         (await _userStore.GetByIdAsync(new TenantId("tenant-1"), user!.UserId, CancellationToken.None)).Should().NotBeNull();
