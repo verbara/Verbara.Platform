@@ -8,6 +8,13 @@ internal sealed class InMemoryDunningStore : IDunningStore
     // As InMemoryInvoiceStore: the store's own copies, replaced by a write and copied by a read.
     private readonly ConcurrentDictionary<string, DunningRecord> _store = new();
 
+    /// <summary>
+    /// Held by everything that writes a tenant's records together with something else, as the tenant's row is on Postgres.
+    /// A semaphore and not a <see cref="Lock"/>, because a holder may await. It is not re-entrant: whoever holds it must
+    /// not call <see cref="SetPausedAsync"/>. It is one gate for every tenant, which is enough for development and tests.
+    /// </summary>
+    internal SemaphoreSlim Gate { get; } = new(1, 1);
+
     public Task<DunningRecord?> GetActiveAsync(string tenantId, CancellationToken ct = default) =>
         Task.FromResult(CopyOrNull(_store.Values
             .Where(r => r.TenantId == tenantId && r.IsActive)
@@ -26,13 +33,33 @@ internal sealed class InMemoryDunningStore : IDunningStore
     public Task UpsertAsync(DunningRecord record, CancellationToken ct = default)
     {
         var copy = Copy(record);
-        // A closed record stays as it is, as PostgresDunningStore's conflict branch leaves it.
-        _store.AddOrUpdate(record.DunningId, copy, (_, stored) => stored.IsActive ? copy : stored);
+        // As PostgresDunningStore's conflict branch: a closed record stays as it is, and an open one keeps its pause flag.
+        _store.AddOrUpdate(record.DunningId, copy, (_, stored) =>
+        {
+            if (!stored.IsActive)
+                return stored;
+            var written = Copy(copy);
+            written.IsPaused = stored.IsPaused;
+            return written;
+        });
         return Task.CompletedTask;
     }
 
-    public Task<IReadOnlyList<DunningPauseChange>> SetPausedAsync(
+    public async Task<IReadOnlyList<DunningPauseChange>> SetPausedAsync(
         string tenantId, bool isPaused, CancellationToken ct = default)
+    {
+        await Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return SetPaused(tenantId, isPaused);
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    private List<DunningPauseChange> SetPaused(string tenantId, bool isPaused)
     {
         var changes = new List<DunningPauseChange>();
         foreach (var id in _store.Values.Where(r => r.TenantId == tenantId).Select(r => r.DunningId))
@@ -48,9 +75,7 @@ internal sealed class InMemoryDunningStore : IDunningStore
             }
         }
 
-        return Task.FromResult<IReadOnlyList<DunningPauseChange>>(changes
-            .OrderBy(c => c.Record.StartedAt).ThenBy(c => c.Record.DunningId, StringComparer.Ordinal)
-            .ToList());
+        return [.. changes.OrderBy(c => c.Record.StartedAt).ThenBy(c => c.Record.DunningId, StringComparer.Ordinal)];
     }
 
     /// <summary>

@@ -18,6 +18,25 @@ internal sealed class PostgresTenantStore : ITenantStore
     private const string SelectColumns =
         "tenant_id, name, status, type, parent_tenant_id, options, metadata, created_at, updated_at";
 
+    // The lock of a tenant's dunning: the first statement of every transaction that writes its dunning records. It is the
+    // lock an ordinary status update takes, so a suspend, an activate and a delete wait for that transaction and it for
+    // them; foreign key checks do not. With no such row it locks nothing. Measured on PostgreSQL 16 and 18 by verbara-lab
+    // PLT-TLC-03 (this exact text).
+    internal const string LockForDunningSql = "SELECT status FROM tenants WHERE tenant_id = @TenantId FOR NO KEY UPDATE";
+
+    /// <summary>
+    /// Takes the tenant's row for the rest of <paramref name="tx"/> and answers its status as last committed, or null when
+    /// no tenant is stored under that id.
+    /// </summary>
+    internal static async Task<TenantStatus?> LockForDunningAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(LockForDunningSql, conn, tx);
+        cmd.Parameters.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId });
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false) ? (TenantStatus)reader.GetInt32("status") : null;
+    }
+
     public async ValueTask<Tenant?> GetAsync(string tenantId, CancellationToken cancellationToken = default)
     {
         var row = await _dataSource.QuerySingleOrDefaultAsync(

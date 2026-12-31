@@ -21,6 +21,34 @@ internal sealed class PostgresDunningStore : IDunningStore
         "UPDATE dunning_records SET is_active = FALSE, resolved_at = @ResolvedAt, updated_at = NOW() " +
         "WHERE tenant_id = @TenantId AND is_active = TRUE RETURNING dunning_id, invoice_id, current_stage";
 
+    // The conflict branch leaves out is_paused: only SetPausedAsync changes a stored flag, so a write from a copy read before
+    // a pause keeps the pause. An insert stores the flag it is given. A closed record stays as it is, whatever an earlier
+    // read of it is written with. Measured on PostgreSQL 16 and 18 by verbara-lab PLT-TLC-02 (this exact text).
+    internal const string UpsertSql =
+        "INSERT INTO dunning_records " +
+        "(dunning_id, tenant_id, invoice_id, current_stage, started_at, escalated_at, resolved_at, is_paused, is_active, created_at, updated_at) " +
+        "VALUES (@DunningId, @TenantId, @InvoiceId, @CurrentStage, @StartedAt, @EscalatedAt, @ResolvedAt, @IsPaused, @IsActive, NOW(), NOW()) " +
+        "ON CONFLICT (dunning_id) DO UPDATE SET " +
+        "  current_stage = EXCLUDED.current_stage, " +
+        "  escalated_at  = EXCLUDED.escalated_at, " +
+        "  resolved_at   = EXCLUDED.resolved_at, " +
+        "  is_active     = EXCLUDED.is_active, " +
+        "  updated_at    = NOW() " +
+        "WHERE dunning_records.is_active";
+
+    internal static void AddUpsertParameters(NpgsqlParameterCollection p, DunningRecord record)
+    {
+        p.Add(new NpgsqlParameter("DunningId",    record.DunningId));
+        p.Add(new NpgsqlParameter("TenantId",     record.TenantId));
+        p.Add(new NpgsqlParameter("InvoiceId",    record.InvoiceId));
+        p.Add(new NpgsqlParameter("CurrentStage", record.CurrentStage.ToString()));
+        p.Add(new NpgsqlParameter("StartedAt",    record.StartedAt.UtcDateTime));
+        p.Add(new NpgsqlParameter("EscalatedAt", NpgsqlDbType.TimestampTz) { Value = (object?)record.EscalatedAt?.UtcDateTime ?? DBNull.Value });
+        p.Add(new NpgsqlParameter("ResolvedAt", NpgsqlDbType.TimestampTz) { Value = (object?)record.ResolvedAt?.UtcDateTime ?? DBNull.Value });
+        p.Add(new NpgsqlParameter("IsPaused",     record.IsPaused));
+        p.Add(new NpgsqlParameter("IsActive",     record.IsActive));
+    }
+
     public async Task<DunningRecord?> GetActiveAsync(string tenantId, CancellationToken ct = default)
     {
         // One active record per overdue invoice, so there may be several.
@@ -53,67 +81,66 @@ internal sealed class PostgresDunningStore : IDunningStore
         return rows.Select(r => r.ToModel()).ToList();
     }
 
-    public async Task UpsertAsync(DunningRecord record, CancellationToken ct = default)
-    {
-        // A closed record stays as it is, whatever an earlier read of it is written with.
-        await _dataSource.ExecuteAsync(
-            "INSERT INTO dunning_records " +
-            "(dunning_id, tenant_id, invoice_id, current_stage, started_at, escalated_at, resolved_at, is_paused, is_active, created_at, updated_at) " +
-            "VALUES (@DunningId, @TenantId, @InvoiceId, @CurrentStage, @StartedAt, @EscalatedAt, @ResolvedAt, @IsPaused, @IsActive, NOW(), NOW()) " +
-            "ON CONFLICT (dunning_id) DO UPDATE SET " +
-            "  current_stage = EXCLUDED.current_stage, " +
-            "  escalated_at  = EXCLUDED.escalated_at, " +
-            "  resolved_at   = EXCLUDED.resolved_at, " +
-            "  is_paused     = EXCLUDED.is_paused, " +
-            "  is_active     = EXCLUDED.is_active, " +
-            "  updated_at    = NOW() " +
-            "WHERE dunning_records.is_active",
-            p =>
-            {
-                p.Add(new NpgsqlParameter("DunningId",    record.DunningId));
-                p.Add(new NpgsqlParameter("TenantId",     record.TenantId));
-                p.Add(new NpgsqlParameter("InvoiceId",    record.InvoiceId));
-                p.Add(new NpgsqlParameter("CurrentStage", record.CurrentStage.ToString()));
-                p.Add(new NpgsqlParameter("StartedAt",    record.StartedAt.UtcDateTime));
-                p.Add(new NpgsqlParameter("EscalatedAt", NpgsqlDbType.TimestampTz) { Value = (object?)record.EscalatedAt?.UtcDateTime ?? DBNull.Value });
-                p.Add(new NpgsqlParameter("ResolvedAt", NpgsqlDbType.TimestampTz) { Value = (object?)record.ResolvedAt?.UtcDateTime ?? DBNull.Value });
-                p.Add(new NpgsqlParameter("IsPaused",     record.IsPaused));
-                p.Add(new NpgsqlParameter("IsActive",     record.IsActive));
-            },
-            ct);
-    }
+    public async Task UpsertAsync(DunningRecord record, CancellationToken ct = default) =>
+        await _dataSource.ExecuteAsync(UpsertSql, p => AddUpsertParameters(p, record), ct);
 
     public async Task<IReadOnlyList<DunningPauseChange>> SetPausedAsync(
         string tenantId, bool isPaused, CancellationToken ct = default)
     {
-        // One statement per record, so each holds one row lock: CloseActiveSql locks a tenant's records in no fixed order,
-        // and a pause that held several could deadlock with a tenant delete. A record closed meanwhile is left out.
-        var ids = await _dataSource.QueryListAsync(
-            "SELECT dunning_id FROM dunning_records WHERE tenant_id = @TenantId AND is_active = TRUE " +
-            "ORDER BY started_at, dunning_id COLLATE \"C\"",
-            p => p.Add(new NpgsqlParameter("TenantId", tenantId)),
-            r => r.GetString("dunning_id"), ct);
+        await using var conn = await _dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+
+        // The tenant's row first, as every writer of its dunning records: one common first lock leaves no cycle, so this
+        // transaction may hold several records while a delete's CloseActiveSql waits for it. With no tenant stored there is
+        // no lock, and the records of that id are still paused or resumed.
+        await PostgresTenantStore.LockForDunningAsync(conn, tx, tenantId, ct).ConfigureAwait(false);
 
         var changes = new List<DunningPauseChange>();
-        foreach (var id in ids)
+        foreach (var id in await ListActiveIdsAsync(conn, tx, tenantId, ct).ConfigureAwait(false))
         {
-            var change = await _dataSource.QuerySingleOrDefaultAsync(
-                "WITH open_record AS (" +
-                "  SELECT dunning_id AS open_id, is_paused AS was_paused FROM dunning_records " +
-                "  WHERE dunning_id = @DunningId AND is_active = TRUE FOR UPDATE) " +
-                "UPDATE dunning_records SET is_paused = @IsPaused, updated_at = NOW() FROM open_record " +
-                $"WHERE dunning_id = open_id RETURNING {SelectColumns}, was_paused",
-                p =>
-                {
-                    p.Add(new NpgsqlParameter("DunningId", id));
-                    p.Add(new NpgsqlParameter("IsPaused", isPaused));
-                },
-                r => new DunningPauseChange(DunningRecordRow.Map(r).ToModel(), r.GetBoolean("was_paused")), ct);
-            if (change is not null)
+            if (await SetPausedOneAsync(conn, tx, id, isPaused, ct).ConfigureAwait(false) is { } change)
                 changes.Add(change);
         }
 
+        await tx.CommitAsync(ct).ConfigureAwait(false);
         return changes;
+    }
+
+    // Both use NpgsqlCommand because the NpgsqlExecutor facade offers no query on a connection.
+    private static async Task<List<string>> ListActiveIdsAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, CancellationToken ct)
+    {
+        var ids = new List<string>();
+        await using var cmd = new NpgsqlCommand(
+            "SELECT dunning_id FROM dunning_records WHERE tenant_id = @TenantId AND is_active = TRUE " +
+            "ORDER BY started_at, dunning_id COLLATE \"C\"",
+            conn,
+            tx);
+        cmd.Parameters.Add(new NpgsqlParameter("TenantId", tenantId));
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            ids.Add(reader.GetString("dunning_id"));
+        return ids;
+    }
+
+    // Null when the record was closed meanwhile.
+    private static async Task<DunningPauseChange?> SetPausedOneAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, string dunningId, bool isPaused, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "WITH open_record AS (" +
+            "  SELECT dunning_id AS open_id, is_paused AS was_paused FROM dunning_records " +
+            "  WHERE dunning_id = @DunningId AND is_active = TRUE FOR UPDATE) " +
+            "UPDATE dunning_records SET is_paused = @IsPaused, updated_at = NOW() FROM open_record " +
+            $"WHERE dunning_id = open_id RETURNING {SelectColumns}, was_paused",
+            conn,
+            tx);
+        cmd.Parameters.Add(new NpgsqlParameter("DunningId", dunningId));
+        cmd.Parameters.Add(new NpgsqlParameter("IsPaused", isPaused));
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false)
+            ? new DunningPauseChange(DunningRecordRow.Map(reader).ToModel(), reader.GetBoolean("was_paused"))
+            : null;
     }
 
     private sealed class DunningRecordRow
