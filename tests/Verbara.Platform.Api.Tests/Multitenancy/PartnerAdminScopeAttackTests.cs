@@ -207,8 +207,7 @@ public sealed class PartnerAdminScopeAttackTests
     [Fact]
     public async Task MfaUserList_ShouldReturnOnlyOwnTenant_WhenPartnerPassesNoFilter()
     {
-        // Worse than the named-rival case: an omitted filter meant "every active tenant", so one
-        // unadorned GET returned every user's email, MFA state and last login in the installation.
+        // With no filter, only the host lists the users of every served tenant; any other caller lists its own.
         using var client = _fixture.CreatePartnerZetaAdminClient();
 
         var response = await client.GetAsync("/api/management/mfa/users");

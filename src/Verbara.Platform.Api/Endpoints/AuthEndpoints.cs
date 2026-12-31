@@ -922,7 +922,7 @@ internal static class AuthEndpoints
                         var resetLink = PublicBaseUrl.ResetPasswordLink(publicBaseUrl, resetToken);
                         var variables = new Dictionary<string, string>
                         {
-                            ["UserEmail"] = body.Email,
+                            ["UserEmail"] = user.Email,
                             ["ResetLink"] = resetLink,
                             ["ExpiresIn"] = "1 hour",
                         };
@@ -930,7 +930,7 @@ internal static class AuthEndpoints
                         var html = emailTemplateService.Render("password-reset", brandingContext, variables);
                         var message = new EmailMessage
                         {
-                            Recipients = [new EmailRecipient(body.Email, user.DisplayName)],
+                            Recipients = [new EmailRecipient(user.Email, user.DisplayName)],
                             Subject = "Password Reset Request",
                             HtmlBody = html,
                             TextBody = $"Reset your password: {resetLink}\nThis link expires in 1 hour.",

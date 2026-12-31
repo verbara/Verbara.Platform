@@ -103,6 +103,19 @@ public sealed class PublicBaseUrlLinkTests
     }
 
     [Fact]
+    public async Task ForgotPassword_ShouldMailTheStoredAddress_WhenTheTypedOneIsWrittenDifferently()
+    {
+        using var factory = new LinkFactory(new() { ["Platform:PublicBaseUrl"] = PublicBaseUrl });
+        using var request = ForgotPasswordRequest(TenantId, Email.ToUpperInvariant());
+
+        var response = await factory.CreateClient().SendAsync(request);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        factory.Sent.Should().ContainSingle().Which.Recipients.Should().ContainSingle().Which.Email.Should().Be(Email);
+        factory.TemplateVariables.Should().ContainSingle().Which["UserEmail"].Should().Be(Email);
+    }
+
+    [Fact]
     public async Task ForgotPassword_ShouldPercentEncodeTheTokenInTheResetLink_WhenTheLinkIsMailed()
     {
         using var factory = new LinkFactory(new() { ["Platform:PublicBaseUrl"] = PublicBaseUrl });
@@ -359,10 +372,10 @@ public sealed class PublicBaseUrlLinkTests
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
 
-    private static HttpRequestMessage ForgotPasswordRequest(string tenantId) =>
+    private static HttpRequestMessage ForgotPasswordRequest(string tenantId, string email = Email) =>
         new(HttpMethod.Post, "/api/v1/auth/forgot-password")
         {
-            Content = JsonContent.Create(new { tenantId, email = Email }),
+            Content = JsonContent.Create(new { tenantId, email }),
         };
 
     private static async Task<HttpStatusCode> GetHealthAsync(HttpClient client, string host)
@@ -422,7 +435,8 @@ public sealed class PublicBaseUrlLinkTests
                 AuthenticatedPlatformApiFactory.RegisterInMemoryStores(services);
 
                 var userStore = Substitute.For<IUserStore>();
-                userStore.GetByEmailAsync(new TenantId(TenantId), Email, Arg.Any<CancellationToken>())
+                userStore.GetByEmailAsync(new TenantId(TenantId),
+                        Arg.Is<string>(e => string.Equals(e, Email, StringComparison.OrdinalIgnoreCase)), Arg.Any<CancellationToken>())
                     .Returns(Task.FromResult<User?>(new User
                     {
                         UserId = EntityId.From(UserId),

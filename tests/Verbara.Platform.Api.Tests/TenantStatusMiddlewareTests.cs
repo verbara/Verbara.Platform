@@ -100,6 +100,22 @@ public sealed class TenantStatusMiddlewareTests
         context.Response.StatusCode.Should().Be(404);
     }
 
+    public static TheoryData<TenantStatus> EveryStatus => [.. Enum.GetValues<TenantStatus>()];
+
+    [Theory]
+    [MemberData(nameof(EveryStatus))]
+    public async Task Invoke_ShouldCallNextExactlyWhenTheTenantIsServed_WhenTheTenantIsAtAStatus(TenantStatus status)
+    {
+        _tenantStore.GetAsync("acme", Arg.Any<CancellationToken>())
+            .Returns(new Tenant { TenantId = "acme", Name = "ACME", Status = status });
+        _addOnStore.GetAsync("acme", Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<TenantAddOn>());
+
+        await CreateMiddleware().InvokeAsync(CreateContext("acme"));
+
+        _nextCalled.Should().Be(TenantServing.IsServed(status));
+    }
+
     [Fact]
     public async Task Invoke_ShouldPopulateTenantTierCache_WhenTenantActive()
     {

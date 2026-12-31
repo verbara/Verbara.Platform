@@ -1,7 +1,10 @@
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Conversations;
 using Verbara.Platform.Core;
+using Verbara.Platform.Queues;
+using Verbara.Platform.Queues.Services;
 using Verbara.Platform.Routing.Inbound;
+using Verbara.Platform.Storage.InMemory;
 using Verbara.Platform.Switchboard;
 using Verbara.Sdk.Pro.MultiTenant;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -158,16 +161,67 @@ public sealed class QueueDistributionWorkerTests : IDisposable
         await _conversationStore.Received(1).SaveAsync(conversation, Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task DistributeAsync_ShouldSkipSuspendedTenants()
+    [Theory]
+    [MemberData(nameof(TenantStatusCases.All), MemberType = typeof(TenantStatusCases))]
+    public async Task DistributeAsync_ShouldOfferOnceOnlyForAServedTenant_WhenTheTenantIsAtAStatus(
+        TenantStatus status, bool served)
     {
-        // GetAllActiveAsync already filters by Active status, so an empty list means no work
-        _tenantStore.GetAllActiveAsync(Arg.Any<CancellationToken>())
-            .Returns(Array.Empty<Tenant>());
+        // The real tenant store decides which tenants are listed; the conversation store forwards to the real one so
+        // the listing can be counted; the switchboard is the real one.
+        var tenant = new TenantId(TestTenantId);
+        var agentId = EntityId.From("a1");
+        var tenants = new InMemoryTenantStore();
+        await tenants.UpsertAsync(new Tenant { TenantId = TestTenantId, Name = TestTenantId, Status = status });
 
-        await _sut.DistributeAsync(CancellationToken.None);
+        var stored = new InMemoryConversationStore();
+        var conversation = MakeQueuedConversation(EntityId.From("q1"));
+        await stored.SaveAsync(conversation, CancellationToken.None);
+        _conversationStore.ListQueuedAsync(Arg.Any<TenantId>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(c => stored.ListQueuedAsync(c.ArgAt<TenantId>(0), c.ArgAt<int>(1), c.ArgAt<CancellationToken>(2)));
+        _conversationStore.GetByIdAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>())
+            .Returns(c => stored.GetByIdAsync(c.ArgAt<TenantId>(0), c.ArgAt<EntityId>(1), c.ArgAt<CancellationToken>(2)));
+        _conversationStore.SaveAsync(Arg.Any<Conversation>(), Arg.Any<CancellationToken>())
+            .Returns(c => stored.SaveAsync(c.ArgAt<Conversation>(0), c.ArgAt<CancellationToken>(1)));
 
-        await _conversationStore.DidNotReceive().ListQueuedAsync(
+        var agents = new InMemoryAgentStore();
+        await agents.SaveAsync(new Agent
+        {
+            AgentId = agentId,
+            TenantId = tenant,
+            UserId = EntityId.From("u1"),
+            DisplayName = "Agent a1",
+            State = AgentState.Available,
+            CreatedAt = DateTimeOffset.UtcNow,
+        }, CancellationToken.None);
+        _agentSelector.SelectAgentAsync(
+                tenant, Arg.Any<EntityId>(), Arg.Any<ChannelType>(), Arg.Any<EntityId?>(), Arg.Any<CancellationToken>())
+            .Returns(agentId);
+
+        var offers = new List<string>();
+        using var subscription = _eventBus.Events.Subscribe(e =>
+        {
+            if (e is ConversationOfferedEvent offered)
+                offers.Add($"{offered.ConversationId} to {offered.AgentId}");
+        });
+        var worker = new QueueDistributionWorker(
+            _conversationStore,
+            tenants,
+            _agentSelector,
+            new ConversationSwitchboard(
+                _conversationStore, Substitute.For<IAgentCapacityService>(), agents, _clock, _eventBus,
+                new FakeAgentAccountStatusLookup()),
+            _eventBus,
+            _clock,
+            new Verbara.Platform.Api.Health.ServiceHeartbeat(),
+            _options,
+            NullLogger<QueueDistributionWorker>.Instance);
+
+        await worker.DistributeAsync(CancellationToken.None);
+
+        offers.Should().Equal(served ? [$"{conversation.ConversationId.Value} to a1"] : []);
+        (await stored.GetByIdAsync(tenant, conversation.ConversationId, CancellationToken.None))!.State
+            .Should().Be(served ? ConversationState.Offered : ConversationState.Queued);
+        await _conversationStore.Received(served ? 1 : 0).ListQueuedAsync(
             Arg.Any<TenantId>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
     }
 
