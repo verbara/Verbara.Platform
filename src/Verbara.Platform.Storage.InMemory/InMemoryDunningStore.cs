@@ -100,11 +100,32 @@ internal sealed class InMemoryDunningStore : IDunningStore
         return closed;
     }
 
+    /// <summary>The active records of <paramref name="tenantId"/>.</summary>
+    internal IReadOnlyList<DunningRecord> ListActive(string tenantId) =>
+        [.. _store.Values.Where(r => r.TenantId == tenantId && r.IsActive).Select(Copy)];
+
+    /// <summary>Changes one record while it is active, and returns it as it was; null when it is not stored or is closed.</summary>
+    internal DunningRecord? ChangeActive(string dunningId, Action<DunningRecord> change)
+    {
+        while (_store.TryGetValue(dunningId, out var stored) && stored.IsActive)
+        {
+            var after = Copy(stored);
+            change(after);
+            if (_store.TryUpdate(dunningId, after, stored))
+                return stored;
+        }
+
+        return null;
+    }
+
     /// <summary>
-    /// Puts back a record <see cref="CloseActive"/> closed in a unit that then failed. It bypasses the closed-record
-    /// guard because that closure never became the stored state.
+    /// Puts back a record <see cref="CloseActive"/> or <see cref="ChangeActive"/> wrote in a unit that then failed. It
+    /// bypasses the closed-record guard because that write never became the stored state.
     /// </summary>
     internal void Restore(DunningRecord before) => _store[before.DunningId] = before;
+
+    /// <summary>Takes out a record that was opened in a unit that then failed.</summary>
+    internal void Remove(string dunningId) => _store.TryRemove(dunningId, out _);
 
     private static DunningRecord? CopyOrNull(DunningRecord? record) => record is null ? null : Copy(record);
 

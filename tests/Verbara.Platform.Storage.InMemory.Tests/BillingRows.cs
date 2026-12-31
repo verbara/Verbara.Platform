@@ -1,3 +1,4 @@
+using Verbara.Platform.Audit;
 using Verbara.Platform.Billing;
 using Verbara.Platform.Core;
 using Verbara.Sdk.Pro.MultiTenant;
@@ -47,6 +48,37 @@ internal static class BillingRows
         PaidAt = status == InvoiceStatus.Paid ? T0.AddDays(2) : null,
         DueDate = dueDate,
     };
+
+    public static Tenant Tenant(TenantId id, TenantStatus status) => new()
+    {
+        TenantId = id.Value,
+        Name = id.Value,
+        Status = status,
+        Type = TenantType.Customer,
+        CreatedAt = T0,
+        UpdatedAt = T0,
+    };
+
+    /// <summary>Settles the billing of a deleted tenant, with an audit entry that names only the target.</summary>
+    public static Task SettleAsync(ITenantBillingSettlementWriter writer, TenantId tenant, DateTimeOffset at)
+    {
+        return writer.SettleAsync(
+            tenant, writeOffIssued: true, at, closed => Entry(closed.InvoiceId), voided => Entry(voided.InvoiceId.Value), CancellationToken.None);
+
+        AuditEntry Entry(string invoiceId) => new()
+        {
+            EntryId = EntityId.New(),
+            TenantId = tenant,
+            Action = "billing.settled",
+            Category = "billing",
+            Severity = "warning",
+            ActorId = "u-admin",
+            ActorType = "user",
+            TargetId = invoiceId,
+            TargetType = "invoice",
+            OccurredAt = at,
+        };
+    }
 
     public static DunningRecord Record(
         TenantId tenant,

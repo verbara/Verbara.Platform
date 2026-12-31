@@ -42,6 +42,17 @@ public sealed class ServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public void AddPostgresStorage_ShouldRegisterThePostgresDunningWriter()
+    {
+        var services = new ServiceCollection();
+        services.AddPostgresStorage(FakeConnectionString);
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<Verbara.Platform.Billing.ITenantDunningWriter>()
+            .Should().BeOfType<Verbara.Platform.Storage.Postgres.Stores.PostgresTenantDunningWriter>();
+    }
+
+    [Fact]
     public void AddPostgresStorage_ShouldRegisterAllStoreInterfaces()
     {
         var services = new ServiceCollection();

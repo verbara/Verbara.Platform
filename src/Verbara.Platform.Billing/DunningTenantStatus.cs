@@ -53,6 +53,16 @@ public static class DunningTenantStatus
         return decided == current ? null : LightToWorst[decided];
     }
 
+    /// <summary>
+    /// Whether a record that opens beside <paramref name="open"/>, the tenant's other open records, starts paused: only when
+    /// there is one and every one is paused.
+    /// </summary>
+    public static bool OpensPaused(IReadOnlyCollection<DunningRecord> open)
+    {
+        ArgumentNullException.ThrowIfNull(open);
+        return open.Count > 0 && open.All(r => r.IsPaused);
+    }
+
     private static int WorstOf(IReadOnlyCollection<TenantStatus> open) => open.Count == 0 ? 0 : open.Max(RankOf);
 
     private static int RankOf(TenantStatus status)

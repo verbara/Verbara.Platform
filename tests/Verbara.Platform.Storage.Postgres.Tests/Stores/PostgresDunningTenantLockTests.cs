@@ -1,5 +1,4 @@
 using Npgsql;
-using Verbara.Platform.Audit;
 using Verbara.Platform.Billing;
 using Verbara.Platform.Core;
 using Verbara.Platform.Storage.Postgres.Stores;
@@ -81,25 +80,7 @@ public sealed class PostgresDunningTenantLockTests(BillingSettlementFixture fixt
     // BillingRows.Record is paused, so the pause route's write that shows is a resume.
     private Task WriteAsync(Writer writer, TenantId tenant) => writer == Writer.Pause
         ? _dunning.SetPausedAsync(tenant.Value, isPaused: false)
-        : new PostgresTenantBillingSettlementWriter(fixture.DataSource).SettleAsync(
-            tenant,
-            writeOffIssued: true,
-            BillingRows.T0.AddDays(20),
-            closed => new AuditEntry
-            {
-                EntryId = EntityId.New(),
-                TenantId = tenant,
-                Action = "billing.dunning.closed",
-                Category = "billing",
-                Severity = "warning",
-                ActorId = "u-admin",
-                ActorType = "user",
-                TargetId = closed.InvoiceId,
-                TargetType = "invoice",
-                OccurredAt = BillingRows.T0.AddDays(20),
-            },
-            _ => throw new InvalidOperationException("no invoice is stored"),
-            CancellationToken.None);
+        : BillingRows.SettleAsync(new PostgresTenantBillingSettlementWriter(fixture.DataSource), tenant, BillingRows.T0.AddDays(20));
 
     private async Task ShouldHaveLandedAsync(Writer writer, DunningRecord record)
     {
@@ -108,15 +89,8 @@ public sealed class PostgresDunningTenantLockTests(BillingSettlementFixture fixt
         stored.IsPaused.Should().Be(writer == Writer.Settlement);
     }
 
-    private ValueTask SeedTenantAsync(TenantId tenant) => new PostgresTenantStore(fixture.DataSource).UpsertAsync(new Tenant
-    {
-        TenantId = tenant.Value,
-        Name = tenant.Value,
-        Status = TenantStatus.Suspended,
-        Type = TenantType.Customer,
-        CreatedAt = BillingRows.T0,
-        UpdatedAt = BillingRows.T0,
-    });
+    private ValueTask SeedTenantAsync(TenantId tenant) =>
+        new PostgresTenantStore(fixture.DataSource).UpsertAsync(BillingRows.Tenant(tenant, TenantStatus.Suspended));
 
     // The status write of a tenant route takes the same lock.
     private static async Task HoldAsync(NpgsqlConnection connection, NpgsqlTransaction tx, TenantId tenant)

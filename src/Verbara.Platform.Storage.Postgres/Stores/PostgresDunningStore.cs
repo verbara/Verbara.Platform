@@ -9,8 +9,19 @@ namespace Verbara.Platform.Storage.Postgres.Stores;
 internal sealed class PostgresDunningStore : IDunningStore
 {
     private readonly NpgsqlDataSource _dataSource;
+    private readonly Func<Task>? _beforePauseCommitted;
 
-    public PostgresDunningStore(NpgsqlDataSource dataSource) => _dataSource = dataSource;
+    public PostgresDunningStore(NpgsqlDataSource dataSource)
+        : this(dataSource, beforePauseCommitted: null)
+    {
+    }
+
+    /// <summary>For tests: <paramref name="beforePauseCommitted"/> runs while <see cref="SetPausedAsync"/> holds what it wrote.</summary>
+    internal PostgresDunningStore(NpgsqlDataSource dataSource, Func<Task>? beforePauseCommitted)
+    {
+        _dataSource = dataSource;
+        _beforePauseCommitted = beforePauseCommitted;
+    }
 
     private const string SelectColumns =
         "dunning_id, tenant_id, invoice_id, current_stage, started_at, " +
@@ -102,8 +113,35 @@ internal sealed class PostgresDunningStore : IDunningStore
                 changes.Add(change);
         }
 
+        if (_beforePauseCommitted is not null)
+            await _beforePauseCommitted().ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
         return changes;
+    }
+
+    /// <summary>The tenant's active records as <paramref name="tx"/> sees them, for a unit that holds the tenant's row.</summary>
+    internal static async Task<List<DunningRecord>> ListActiveAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, CancellationToken ct)
+    {
+        var records = new List<DunningRecord>();
+        await using var cmd = new NpgsqlCommand(
+            $"SELECT {SelectColumns} FROM dunning_records WHERE tenant_id = @TenantId AND is_active = TRUE " +
+            "ORDER BY started_at, dunning_id COLLATE \"C\"",
+            conn,
+            tx);
+        cmd.Parameters.Add(new NpgsqlParameter("TenantId", tenantId));
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            var row = DunningRecordRow.Map(reader);
+            // Not the ArgumentException of Enum.Parse in ToModel, which would blame a payment's request (400) for a bad
+            // stored row.
+            if (!Enum.TryParse<TenantStatus>(row.current_stage, out _))
+                throw new InvalidDataException($"Dunning record '{row.dunning_id}' has an unknown current_stage.");
+            records.Add(row.ToModel());
+        }
+
+        return records;
     }
 
     // Both use NpgsqlCommand because the NpgsqlExecutor facade offers no query on a connection.

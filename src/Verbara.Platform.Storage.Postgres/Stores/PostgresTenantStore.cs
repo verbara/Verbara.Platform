@@ -24,6 +24,12 @@ internal sealed class PostgresTenantStore : ITenantStore
     // PLT-TLC-03 (this exact text).
     internal const string LockForDunningSql = "SELECT status FROM tenants WHERE tenant_id = @TenantId FOR NO KEY UPDATE";
 
+    // deleted-tenant-stays-deleted (design D3): a Deleted row is terminal, so the write itself skips it — no writer, a
+    // future one or a stale read included, moves it out of Deleted. PostgresTenantDunningWriter runs it inside its
+    // transaction. Measured on PostgreSQL 16 and 18 by verbara-lab PLT-TLC-01 (this exact text).
+    internal const string UpdateStatusSql =
+        "UPDATE tenants SET status = @Status, updated_at = @UpdatedAt WHERE tenant_id = @TenantId AND status <> @Deleted";
+
     /// <summary>
     /// Takes the tenant's row for the rest of <paramref name="tx"/> and answers its status as last committed, or null when
     /// no tenant is stored under that id.
@@ -138,19 +144,15 @@ internal sealed class PostgresTenantStore : ITenantStore
                 throw new InvalidOperationException("Cannot delete tenant with active children.");
         }
 
-        // deleted-tenant-stays-deleted (design D3): a Deleted row is terminal, so the write itself skips it — no
-        // writer, a future one or a stale read included, moves it out of Deleted. Measured on PostgreSQL 16 and 18 by
-        // verbara-lab PLT-TLC-01 (this exact text).
-        await _dataSource.ExecuteAsync(
-            "UPDATE tenants SET status = @Status, updated_at = @UpdatedAt WHERE tenant_id = @TenantId AND status <> @Deleted",
-            p =>
-            {
-                p.Add(new NpgsqlParameter("TenantId", tenantId));
-                p.Add(new NpgsqlParameter("Status", (object)(int)status));
-                p.Add(new NpgsqlParameter("UpdatedAt", DateTime.UtcNow));
-                p.Add(new NpgsqlParameter("Deleted", (object)(int)TenantStatus.Deleted));
-            },
-            cancellationToken);
+        await _dataSource.ExecuteAsync(UpdateStatusSql, p => AddUpdateStatusParameters(p, tenantId, status), cancellationToken);
+    }
+
+    internal static void AddUpdateStatusParameters(NpgsqlParameterCollection p, string tenantId, TenantStatus status)
+    {
+        p.Add(new NpgsqlParameter("TenantId", tenantId));
+        p.Add(new NpgsqlParameter("Status", (object)(int)status));
+        p.Add(new NpgsqlParameter("UpdatedAt", DateTime.UtcNow));
+        p.Add(new NpgsqlParameter("Deleted", (object)(int)TenantStatus.Deleted));
     }
 
     public async ValueTask<Tenant?> GetHostTenantAsync(CancellationToken cancellationToken = default)

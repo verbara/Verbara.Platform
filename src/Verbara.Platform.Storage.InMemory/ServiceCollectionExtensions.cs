@@ -160,6 +160,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IDunningStore>(sp => sp.GetRequiredService<InMemoryDunningStore>());
         // tenant-delete-settles-billing (D3): closes rows of the two stores above and appends to the audit store, together.
         services.AddSingleton<ITenantBillingSettlementWriter, InMemoryTenantBillingSettlementWriter>();
+        // One step of a tenant's dunning: the record, its invoice and the tenant's status, together.
+        services.AddSingleton<ITenantDunningWriter, InMemoryTenantDunningWriter>();
         services.AddSingleton<IPartnerRevenueStore, InMemoryPartnerRevenueStore>();
         services.AddSingleton<ICreditLedgerStore, InMemoryCreditLedgerStore>();
 
