@@ -263,12 +263,16 @@ public sealed class OidcAccountLinkingTests
     {
         var data = new TheoryData<OidcEmailVerification, bool, OidcLinkRefusal, UserRole, bool, string?>();
         foreach (var role in new[] { UserRole.Agent, UserRole.Admin })
-        foreach (var autoCreate in new[] { true, false })
-        foreach (var linked in new[] { null, "subject-linked" })
         {
-            data.Add(OidcEmailVerification.NotVerified, false, OidcLinkRefusal.EmailNotVerified, role, autoCreate, linked);
-            data.Add(OidcEmailVerification.NotVerified, true, OidcLinkRefusal.EmailNotVerified, role, autoCreate, linked);
-            data.Add(OidcEmailVerification.Missing, false, OidcLinkRefusal.EmailClaimMissing, role, autoCreate, linked);
+            foreach (var autoCreate in new[] { true, false })
+            {
+                foreach (var linked in new[] { null, "subject-linked" })
+                {
+                    data.Add(OidcEmailVerification.NotVerified, false, OidcLinkRefusal.EmailNotVerified, role, autoCreate, linked);
+                    data.Add(OidcEmailVerification.NotVerified, true, OidcLinkRefusal.EmailNotVerified, role, autoCreate, linked);
+                    data.Add(OidcEmailVerification.Missing, false, OidcLinkRefusal.EmailClaimMissing, role, autoCreate, linked);
+                }
+            }
         }
 
         return data;
@@ -279,9 +283,16 @@ public sealed class OidcAccountLinkingTests
     {
         var data = new TheoryData<OidcEmailVerification, bool, bool>();
         foreach (var state in Enum.GetValues<OidcEmailVerification>())
-        foreach (var trust in new[] { false, true })
-        foreach (var autoCreate in new[] { true, false })
-            data.Add(state, trust, autoCreate);
+        {
+            foreach (var trust in new[] { false, true })
+            {
+                foreach (var autoCreate in new[] { true, false })
+                {
+                    data.Add(state, trust, autoCreate);
+                }
+            }
+        }
+
         return data;
     }
 
@@ -417,7 +428,8 @@ public sealed class OidcAccountLinkingTests
             var result = await ProvisionAsync(new OidcClaimsResult("subject-linked", address, null, state) { EmailIsOneText = true }, autoCreate, trust);
 
             result.User!.UserId.Should().Be(account.UserId);
-            (result.Link, result.Refusal).Should().Be(((OidcAccountLink?)null, (OidcLinkRefusal?)null));
+            result.Link.Should().BeNull();
+            result.Refusal.Should().BeNull();
             var stored = await StoredAsync(account);
             (stored.OidcSubject, stored.AuthProvider, stored.Email).Should().Be(("subject-linked", "oidc", Address));
         }
@@ -481,7 +493,8 @@ public sealed class OidcAccountLinkingTests
             return;
         }
 
-        (result.Link, result.Refusal).Should().Be(((OidcAccountLink?)null, (OidcLinkRefusal?)null));
+        result.Link.Should().BeNull();
+        result.Refusal.Should().BeNull();
         var stored = await StoredAsync(result.User!);
         (stored.OidcSubject, stored.Role, stored.EmailVerified)
             .Should().Be(("subject-new", UserRole.Agent, state == OidcEmailVerification.Verified));
@@ -504,7 +517,8 @@ public sealed class OidcAccountLinkingTests
     private static IUserStore LookUpReturning(User account)
     {
         var store = Substitute.For<IUserStore>();
-        store.FindByOidcSubjectAsync(default, default!, default).ReturnsForAnyArgs((User?)null);
+        User? nobody = null;
+        store.FindByOidcSubjectAsync(default, default!, default).ReturnsForAnyArgs(nobody);
         store.GetByEmailAsync(default, default!, default).ReturnsForAnyArgs(account);
         return store;
     }

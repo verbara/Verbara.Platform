@@ -540,11 +540,9 @@ public sealed class OidcEmailTrustSettingTests(OidcEmailTrustSettingTests.Factor
                 : inner.RecordAsync(tenantId, category, action, severity, actorId, actorType, targetId, targetType,
                     correlationId, changes, metadata, retainUntil, ct);
 
-#pragma warning disable CS0618 // the interface's obsolete member, forwarded
         public Task LogAsync(
             TenantId tenantId, string action, string entityType, string entityId, string? performedBy = null,
             IReadOnlyDictionary<string, string>? details = null, CancellationToken ct = default) =>
-            inner.LogAsync(tenantId, action, entityType, entityId, performedBy, details, ct);
-#pragma warning restore CS0618
+            Task.FromException(new NotSupportedException("no route writes through the legacy member"));
     }
 }

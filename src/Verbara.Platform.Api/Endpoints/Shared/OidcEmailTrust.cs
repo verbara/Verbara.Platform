@@ -61,7 +61,7 @@ internal static partial class OidcEmailTrust
                 metadata: metadata,
                 ct: CancellationToken.None);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             LogAuditFailed(
                 services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(OidcEmailTrust).FullName!),

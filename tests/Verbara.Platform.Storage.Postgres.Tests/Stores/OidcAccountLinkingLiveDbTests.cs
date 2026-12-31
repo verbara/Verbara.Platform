@@ -121,7 +121,8 @@ public sealed class OidcAccountLinkingLiveDbTests : IClassFixture<PinnedPostgres
     private async Task ShouldBeUnlinkedAsync(User account)
     {
         var stored = await StoredAsync(account);
-        (stored.OidcSubject, stored.AuthProvider, stored.EmailVerified).Should().Be(((string?)null, "local", false));
+        stored.OidcSubject.Should().BeNull();
+        (stored.AuthProvider, stored.EmailVerified).Should().Be(("local", false));
     }
 
     private async Task<User> StoredAsync(User user) => (await _users.GetByIdAsync(_tenant, user.UserId, None))!;

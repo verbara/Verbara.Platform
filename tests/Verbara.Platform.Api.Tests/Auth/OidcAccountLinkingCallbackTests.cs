@@ -260,9 +260,12 @@ public sealed class OidcAccountLinkingCallbackTests
         }
 
         var stored = await factory.StoredAsync(account);
-        stored.Should().BeEquivalentTo(
-            new { OidcSubject = (string?)null, AuthProvider = "local", FailedLoginAttempts = 0, LockedUntil = (DateTimeOffset?)null, LastLoginAt = (DateTimeOffset?)null, UpdatedAt = (DateTimeOffset?)null },
-            because: "a refused link writes nothing to the account");
+        const string reason = "a refused link writes nothing to the account";
+        (stored.AuthProvider, stored.FailedLoginAttempts).Should().Be(("local", 0), reason);
+        stored.OidcSubject.Should().BeNull(reason);
+        stored.LockedUntil.Should().BeNull(reason);
+        stored.LastLoginAt.Should().BeNull(reason);
+        stored.UpdatedAt.Should().BeNull(reason);
         (await factory.PasswordSignInAsync(password)).Should().Be(HttpStatusCode.OK);
     }
 
@@ -474,8 +477,11 @@ public sealed class OidcAccountLinkingCallbackTests
     private sealed class IssuerHandler(TestIssuer issuer) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(issuer.Answer(request.RequestUri!) is { } body
-                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") }
-                : new HttpResponseMessage(HttpStatusCode.NotFound));
+            Task.FromResult(Reply(issuer.Answer(request.RequestUri!)));
+
+        private static HttpResponseMessage Reply(string? body) =>
+            body is null
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
     }
 }
