@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Npgsql;
 using NpgsqlTypes;
+using Verbara.Platform.Core;
 using Verbara.Sdk.Data.Npgsql;
 using Verbara.Sdk.Pro.MultiTenant;
 
@@ -8,6 +9,8 @@ namespace Verbara.Platform.Storage.Postgres.Stores;
 
 internal sealed class PostgresTenantStore : ITenantStore
 {
+    private static readonly int[] s_refusedStatusValues = [.. TenantServing.RefusedStatuses.Select(s => (int)s)];
+
     private readonly NpgsqlDataSource _dataSource;
 
     public PostgresTenantStore(NpgsqlDataSource dataSource) => _dataSource = dataSource;
@@ -24,11 +27,15 @@ internal sealed class PostgresTenantStore : ITenantStore
         return row?.ToTenant();
     }
 
+    /// <summary>
+    /// The tenants that are served (<see cref="TenantServing"/>): "active" here means served, so a tenant with a
+    /// payment warning is listed.
+    /// </summary>
     public async ValueTask<IReadOnlyList<Tenant>> GetAllActiveAsync(CancellationToken cancellationToken = default)
     {
         var rows = await _dataSource.QueryListAsync(
-            $"SELECT {SelectColumns} FROM tenants WHERE status = @Status",
-            p => p.Add(new NpgsqlParameter("Status", (object)(int)TenantStatus.Active)),
+            $"SELECT {SelectColumns} FROM tenants WHERE status <> ALL(@Refused)",
+            p => p.Add(new NpgsqlParameter("Refused", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = s_refusedStatusValues }),
             TenantRow.Map, cancellationToken);
         return rows.Select(r => r.ToTenant()).ToList();
     }

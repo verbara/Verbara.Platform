@@ -49,6 +49,42 @@ public sealed class MfaAdminEndpointsTests : IClassFixture<PlatformAdminApiFacto
         paged.Items.Should().Contain(u => u.UserId == "mfa-list-2");
     }
 
+    [Theory]
+    [MemberData(nameof(TenantStatusCases.All), MemberType = typeof(TenantStatusCases))]
+    public async Task ListUsers_ShouldIncludeTheUserOnlyOfAServedTenant_WhenTheHostNamesNoTenant(
+        TenantStatus status, bool served)
+    {
+        var tenantId = $"mfa-{status.ToString().ToLowerInvariant()}";
+        var userId = $"user-of-{tenantId}";
+        using (var scope = _factory.Services.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<ITenantStore>().UpsertAsync(new Tenant
+            {
+                TenantId = tenantId,
+                Name = tenantId,
+                Status = status,
+                ParentTenantId = PlatformAdminApiFactory.HostTenantId,
+            });
+            await scope.ServiceProvider.GetRequiredService<IUserStore>().CreateAsync(new User
+            {
+                UserId = EntityId.From(userId),
+                TenantId = new TenantId(tenantId),
+                Email = $"agent@{tenantId}.test",
+                DisplayName = userId,
+                Role = UserRole.Agent,
+                Status = UserStatus.Active,
+                CreatedAt = DateTimeOffset.UtcNow,
+            }, CancellationToken.None);
+        }
+
+        var response = await _client.GetAsync("/api/management/mfa/users?pageSize=200");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var paged = await response.Content.ReadFromJsonAsync<PagedDto<MfaUserSummary>>(s_jsonOptions);
+        paged!.Items.Where(u => u.TenantId == tenantId).Select(u => u.UserId)
+            .Should().Equal(served ? [userId] : []);
+    }
+
     [Fact]
     public async Task ListUsers_ShouldReturn403_WhenMissingPermission()
     {

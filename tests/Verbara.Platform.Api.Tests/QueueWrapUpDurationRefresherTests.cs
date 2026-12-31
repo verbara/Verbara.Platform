@@ -31,7 +31,7 @@ public sealed class QueueWrapUpDurationRefresherTests
     }
 
     [Fact]
-    public async Task RefreshAsync_ShouldLoadOnlyActiveTenants_WhenSeveralExist()
+    public async Task RefreshAsync_ShouldLoadOnlyServedTenants_WhenSeveralExist()
     {
         await AddTenantAsync(TenantA);
         await AddTenantAsync(TenantB);
@@ -44,7 +44,20 @@ public sealed class QueueWrapUpDurationRefresherTests
 
         Answer("acme-eu-sales").Should().Be(TimeSpan.FromSeconds(12));
         Answer("globex-sales").Should().Be(TimeSpan.FromSeconds(18));
-        Answer("gone-sales").Should().BeNull("a tenant no longer active falls out at the next pass");
+        Answer("gone-sales").Should().BeNull("a tenant no longer served falls out at the next pass");
+    }
+
+    [Theory]
+    [MemberData(nameof(TenantStatusCases.All), MemberType = typeof(TenantStatusCases))]
+    public async Task RefreshAsync_ShouldAnswerTheQueueOnlyForAServedTenant_WhenTheTenantIsAtAStatus(
+        TenantStatus status, bool served)
+    {
+        await AddTenantAsync(TenantA, status);
+        await SaveQueueAsync(TenantA, "q-1", "sales", 12);
+
+        await Refresher().RefreshAsync(CancellationToken.None);
+
+        Answer("acme-eu-sales").Should().Be(served ? TimeSpan.FromSeconds(12) : null);
     }
 
     [Fact]

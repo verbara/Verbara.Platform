@@ -310,13 +310,15 @@ public sealed class SetupEndpointTests : IClassFixture<PlatformApiFactory>
         customerAdminPassword = "CustomerPass2026!",
     };
 
-    private static async Task SeedOrphanAsync(IServiceProvider services, string tenantId, TenantType type = TenantType.Customer)
+    private static async Task SeedOrphanAsync(
+        IServiceProvider services, string tenantId, TenantType type = TenantType.Customer,
+        TenantStatus status = TenantStatus.Active)
     {
         await services.GetRequiredService<ITenantStore>().UpsertAsync(new Tenant
         {
             TenantId = tenantId,
             Name = tenantId,
-            Status = TenantStatus.Active,
+            Status = status,
             Type = type,
             ParentTenantId = null,
             CreatedAt = DateTimeOffset.UtcNow,
@@ -333,6 +335,23 @@ public sealed class SetupEndpointTests : IClassFixture<PlatformApiFactory>
             (await users.ListAsync(new TenantId(t), new PagedQuery(1, 10), default)).Items.Should().BeEmpty($"no user of {t} is written");
             (await keys.ListAsync(new TenantId(t), new PagedQuery(1, 10), default)).Items.Should().BeEmpty($"no key of {t} is written");
         }
+    }
+
+    [Theory]
+    [MemberData(nameof(TenantStatusCases.All), MemberType = typeof(TenantStatusCases))]
+    public async Task Setup_ShouldAdoptOnlyAServedOrphanAndKeepItsStatus_WhenTheOrphanIsNotTheCustomer(
+        TenantStatus status, bool served)
+    {
+        using var factory = new PlatformApiFactory();
+        _ = factory.Server;
+        await SeedOrphanAsync(factory.Services, "globex", status: status);
+
+        var response = await factory.CreateClient().PostAsJsonAsync("/api/setup", BodyWithCustomer("acme"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
+        var orphan = await factory.Services.GetRequiredService<ITenantStore>().GetAsync("globex", default);
+        orphan!.ParentTenantId.Should().Be(served ? "platform" : null);
+        orphan.Status.Should().Be(status, "adoption keeps the status");
     }
 
     [Fact]

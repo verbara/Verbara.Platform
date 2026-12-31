@@ -38,7 +38,7 @@ internal static class MfaAdminEndpoints
     /// </summary>
     /// <remarks>
     /// The unfiltered fan-out is the part worth being careful about. <c>MfaAdminService</c> reads
-    /// an absent tenant filter as "every active tenant", which is correct for the Platform host
+    /// an absent tenant filter as "every served tenant", which is correct for the Platform host
     /// and is an installation-wide directory dump for anybody else — every user's email, MFA
     /// state and last login, in every tenant. So a non-host caller with no filter is scoped to
     /// its own tenant, and reaches a descendant only by naming it. <c>tenant</c> is kept as the

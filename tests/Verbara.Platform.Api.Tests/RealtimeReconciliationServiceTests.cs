@@ -3,6 +3,7 @@ using Verbara.Platform.Api.Health;
 using Verbara.Platform.Api.Services;
 using Verbara.Platform.Core;
 using Verbara.Platform.Queues;
+using Verbara.Platform.Storage.InMemory;
 using Verbara.Sdk.Pro.MultiTenant;
 using Verbara.Sdk.Pro.Realtime;
 using Verbara.Sdk.Pro.Realtime.Events;
@@ -39,6 +40,27 @@ public sealed class RealtimeReconciliationServiceTests
         await sync.Received(1).AddQueueMemberAsync(
             TestTenantId, TestQueueName, "agent-recon", agent.DisplayName,
             0, Arg.Is<IReadOnlyList<string>?>(x => x == null), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [MemberData(nameof(TenantStatusCases.All), MemberType = typeof(TenantStatusCases))]
+    public async Task ReconcileAsync_ShouldAddTheVoiceMemberOnlyForAServedTenant_WhenTheTenantIsAtAStatus(
+        TenantStatus status, bool served)
+    {
+        var tenants = new InMemoryTenantStore();
+        await tenants.UpsertAsync(new Tenant { TenantId = TestTenantId, Name = "Recon", Status = status });
+        var harness = BuildHarness(out var sync, tenantStore: tenants);
+        var agent = MakeAgent("agent-voice");
+        var queue = MakeQueue(EntityId.From("q-1"));
+        harness.SeedAgent(agent);
+        harness.SeedQueue(queue);
+        harness.SeedMembership(MakeMembership(agent.AgentId, queue.QueueId, allowedChannels: ["voice"]));
+
+        await harness.Sut.ReconcileAsync(CancellationToken.None);
+
+        await sync.Received(served ? 1 : 0).AddQueueMemberAsync(
+            TestTenantId, TestQueueName, "agent-voice", agent.DisplayName,
+            0, Arg.Any<IReadOnlyList<string>?>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -572,11 +594,12 @@ public sealed class RealtimeReconciliationServiceTests
 
     // ── Test harness ──────────────────────────────────────────────────────
 
-    private static Harness BuildHarness(out IRealtimeSyncService sync, IAgentStore? undecoratedAgentStore = null)
+    private static Harness BuildHarness(
+        out IRealtimeSyncService sync, IAgentStore? undecoratedAgentStore = null, ITenantStore? tenantStore = null)
     {
         sync = Substitute.For<IRealtimeSyncService>();
         sync.Events.Returns(System.Reactive.Linq.Observable.Empty<RealtimeSyncEvent>());
-        return new Harness(sync, undecoratedAgentStore);
+        return new Harness(sync, undecoratedAgentStore, tenantStore);
     }
 
     private sealed class Harness
@@ -587,7 +610,7 @@ public sealed class RealtimeReconciliationServiceTests
         private readonly IAgentStore _agentStore = Substitute.For<IAgentStore>();
         private readonly IQueueStore _queueStore = Substitute.For<IQueueStore>();
         private readonly IQueueMembershipStore _membershipStore = Substitute.For<IQueueMembershipStore>();
-        private readonly ITenantStore _tenantStore = Substitute.For<ITenantStore>();
+        private readonly ITenantStore _tenantStore;
 
         public RealtimeReconciliationService Sut { get; }
 
@@ -595,10 +618,10 @@ public sealed class RealtimeReconciliationServiceTests
 
         public FakeAgentAccountStatusLookup AccountStatus { get; } = new();
 
-        public Harness(IRealtimeSyncService sync, IAgentStore? undecoratedAgentStore = null)
+        /// <summary>Without <paramref name="tenantStore"/>, a substitute that lists one tenant.</summary>
+        public Harness(IRealtimeSyncService sync, IAgentStore? undecoratedAgentStore = null, ITenantStore? tenantStore = null)
         {
-            _tenantStore.GetAllActiveAsync(Arg.Any<CancellationToken>())
-                .Returns(new[] { new Tenant { TenantId = TestTenantId, Name = "Recon", Status = TenantStatus.Active } });
+            _tenantStore = tenantStore ?? OneActiveTenant();
 
             _agentStore.GetByIdAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>())
                 .Returns(call =>
@@ -643,6 +666,14 @@ public sealed class RealtimeReconciliationServiceTests
                 QueueWrapUpRefresherRig.Build(
                     _tenantStore, _queueStore, new QueueWrapUpDurationProvider(NullLogger<QueueWrapUpDurationProvider>.Instance)),
                 NullLogger<RealtimeReconciliationService>.Instance);
+        }
+
+        private static ITenantStore OneActiveTenant()
+        {
+            var tenants = Substitute.For<ITenantStore>();
+            tenants.GetAllActiveAsync(Arg.Any<CancellationToken>())
+                .Returns(new[] { new Tenant { TenantId = TestTenantId, Name = "Recon", Status = TenantStatus.Active } });
+            return tenants;
         }
 
         public void SeedAgent(Agent a) => _agents.Add(a);
