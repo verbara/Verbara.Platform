@@ -285,7 +285,8 @@ internal sealed class LiveStreamProbe : IAsyncDisposable
     {
         OpenProbes.TryRemove(_id, out _);
         await _stop.CancelAsync();
-        _response?.Dispose();
+
+        // The reader first: TestServer's stream refuses, with an InvalidOperationException, a read on a response already disposed.
         try
         {
             await _reader;
@@ -295,6 +296,7 @@ internal sealed class LiveStreamProbe : IAsyncDisposable
             // Expected: the reader ends on the stop just requested.
         }
 
+        _response?.Dispose();
         _client?.Dispose();
         _stop.Dispose();
     }
