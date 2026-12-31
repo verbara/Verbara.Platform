@@ -16,8 +16,8 @@ namespace Verbara.Platform.Storage.Postgres.Tests.Stores;
 public sealed class PostgresTenantStoreChildrenTests(PinnedPostgres18MigrationsFixture fixture, ITestOutputHelper output)
     : IClassFixture<PinnedPostgres18MigrationsFixture>
 {
-    /// <summary>The upgrade note's query, as the CHANGELOG prints it.</summary>
-    private const string UpgradeNoteQuery = """
+    /// <summary>The upgrade note's query, held to the CHANGELOG by <see cref="DeletedParentUpgradeNoteTests"/>.</summary>
+    internal const string UpgradeNoteQuery = """
         SELECT p.tenant_id AS deleted_parent, c.tenant_id AS child, c.status
         FROM tenants c
         JOIN tenants p ON p.tenant_id = c.parent_tenant_id

@@ -11,6 +11,24 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed — BREAKING
 
+- **A tenant is deleted after its children.** `DELETE /api/v1/management/tenants/{id}` answers **400** with title
+  `tenant-has-children` while the tenant has a child that is not `Deleted`, a suspended one included, and changes
+  nothing. Before, only an `Active` child blocked it, and the 400 said only `Bad Request`.
+  `GET /api/v1/management/tenants?parentId={id}` lists the children. To close a Partner, delete its customers first.
+
+  **When you upgrade:** no stored tenant changes. This read-only query, on the Platform database
+  (`ConnectionStrings:Postgres`), lists the tenants whose parent is already deleted; the host can delete them or keep
+  them:
+
+  ```sql
+  SELECT p.tenant_id AS deleted_parent, c.tenant_id AS child, c.status
+  FROM tenants c
+  JOIN tenants p ON p.tenant_id = c.parent_tenant_id
+  WHERE p.status = 2 AND c.status <> 2
+  ORDER BY p.tenant_id, c.tenant_id;
+  ```
+
+  Status 0 is `Active`, 1 `Suspended`, 3 `Warning`, 4 `Degraded` and 5 `PendingDeletion`.
 - **A deleted tenant stays deleted.** `Deleted` is terminal (Platform/ADR-0051, addendum 2026-12-12); `Suspended`
   stays the reversible state. Every path that wrote a tenant's status used to write it whatever the current one, so a
   deleted tenant came back to life through an ordinary call. Now `POST /api/v1/management/tenants/{id}/activate`,
@@ -54,6 +72,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **An operator can impersonate a tenant with a payment warning.** `POST /api/v1/management/impersonate` accepts a tenant
+  at `Active`, `Warning` or `Degraded`, for the host and for a Partner entering its own customer. `Suspended`,
+  `PendingDeletion` and `Deleted` still answer 400.
 - **A tenant with a payment warning is served in full.** Queue distribution, conversation timeouts, the realtime
   reconciliation and the wrap-up refresh process a tenant at `Warning` or `Degraded` as they process an `Active` one. The
   host's MFA user listing (`GET /api/v1/management/mfa/users` with no tenant named) includes those tenants, and first-run
