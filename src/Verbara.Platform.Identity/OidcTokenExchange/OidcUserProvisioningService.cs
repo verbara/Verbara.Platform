@@ -47,6 +47,7 @@ public sealed partial class OidcUserProvisioningService : IOidcUserProvisioningS
                     : null,
                 EmailVerified = !user.EmailVerified
                     && claims.EmailVerified == OidcEmailVerification.Verified
+                    && HasAddress(claims)
                     && IsSameAddress(user.Email, claims.Email)
                         ? true
                         : null,
@@ -75,7 +76,7 @@ public sealed partial class OidcUserProvisioningService : IOidcUserProvisioningS
         // vouch for links nothing, and with creation off the answer is the same whether or not an account has it.
         user = await _userStore.GetByEmailAsync(tid, claims.Email, ct);
 
-        if ((user is not null || !config.OidcAutoCreateUsers) && ClaimRefusal(claims, config) is { } refusal)
+        if ((user is not null || !config.OidcAutoCreateUsers) && LinkRefusal(claims, config) is { } refusal)
             return OidcProvisioningResult.Refused(refusal);
 
         if (user is not null)
@@ -134,7 +135,7 @@ public sealed partial class OidcUserProvisioningService : IOidcUserProvisioningS
             CreatedAt = DateTimeOffset.UtcNow,
             AuthProvider = "oidc",
             OidcSubject = claims.Subject,
-            EmailVerified = claims.EmailVerified == OidcEmailVerification.Verified,
+            EmailVerified = claims.EmailVerified == OidcEmailVerification.Verified && HasAddress(claims),
             LastLoginAt = DateTimeOffset.UtcNow,
         };
 
@@ -147,13 +148,20 @@ public sealed partial class OidcUserProvisioningService : IOidcUserProvisioningS
         return OidcProvisioningResult.SignedIn(newUser);
     }
 
-    // The setting stands in for a claim the provider does not send; a claim that is there and not true is an answer.
-    private static OidcLinkRefusal? ClaimRefusal(OidcClaimsResult claims, TenantAuthConfig config) => claims.EmailVerified switch
+    // What the token alone decides, in the order of the reasons. The setting stands in for a claim the provider does not
+    // send; a claim that is there and not true is an answer.
+    private static OidcLinkRefusal? LinkRefusal(OidcClaimsResult claims, TenantAuthConfig config) => claims.EmailVerified switch
     {
-        OidcEmailVerification.Verified => null,
-        OidcEmailVerification.Missing => config.OidcTrustEmailWithoutVerifiedClaim ? null : OidcLinkRefusal.EmailClaimMissing,
+        OidcEmailVerification.Missing when !config.OidcTrustEmailWithoutVerifiedClaim => OidcLinkRefusal.EmailClaimMissing,
+        OidcEmailVerification.Missing or OidcEmailVerification.Verified =>
+            HasAddress(claims) ? null : OidcLinkRefusal.EmailAddressDiffers,
         _ => OidcLinkRefusal.EmailNotVerified,
     };
+
+    // A blank address names nobody, and one that is not one text value is not an address: neither is an account's own,
+    // not even that of an account stored with the same text.
+    private static bool HasAddress(OidcClaimsResult claims) =>
+        claims.EmailIsOneText && !string.IsNullOrWhiteSpace(claims.Email);
 
     // Only the letters A to Z compare without case. OrdinalIgnoreCase and lower-casing also equate other letters, and
     // Ascii.EqualsIgnoreCase never equates two texts with a letter outside ASCII, not even identical ones.

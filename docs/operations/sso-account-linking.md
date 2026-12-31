@@ -22,9 +22,13 @@ replaces the old one, so a company that creates its people again at its provider
 If no account has the address, a user is created when the tenant creates users automatically (`oidcAutoCreateUsers`).
 That does not need a verified address.
 
-Platform reads the ID token only. It does not call the provider's user-info endpoint. The id is the token's `sub`, and
-no other claim stands in for it. The address is the token's `email`, as one text value: `email_verified` speaks of that
-claim, so an address sent as a list or under another name counts as not verified.
+Platform reads the ID token only. It does not call the provider's user-info endpoint. The address is the token's
+`email`, as one text value. A blank address, or one sent as a list or under another name, is no account's address: it
+links none, with the setting below on or off.
+
+The id is the token's `sub`, a text or an integer with all its digits, and no other claim stands in for it. An account
+stored with another identifier (a `nameid`, or a number written with an exponent) is not found by its id: at its next
+single sign-on it is linked again by the two points above, and `sub` replaces the stored identifier.
 
 ## A provider that does not send the claim
 
@@ -69,8 +73,8 @@ the event's details. The Api also logs warning `7528` with the tenant and the re
 | `reason` | Meaning | What to do |
 |---|---|---|
 | `email_claim_missing` | The provider did not send the claim | Configure the provider to send it, or turn the setting on |
-| `email_not_verified` | The provider sent the claim, and it is not true; or `email` is not one text value | Verify the address at the provider, or have it send `email` as one text value. The setting does not help |
-| `email_address_differs` | The account found has an address that is not the same | Correct the address on one side |
+| `email_not_verified` | The provider sent the claim, and it is not true | Verify the address at the provider. The setting does not help |
+| `email_address_differs` | The account found has an address that is not the same, or the token's `email` is blank or not one text value | Correct the address on one side, or have the provider send `email` as one text value |
 
 If more than one applies, the event gives the first in this order. An `oidc_login_failure` with none of these reasons is
 another failure of the sign-in.
@@ -99,7 +103,7 @@ ORDER BY c.tenant_id;
 |---|---|
 | `tenant_id` | The tenant |
 | `oidc_authority` | Its provider's address |
-| `linked` | Accounts already linked, whatever their status. The upgrade changes nothing for them |
+| `linked` | Accounts already linked, whatever their status. The upgrade changes nothing for those whose stored id is the token's `sub` (see "The rule") |
 | `linked_confirmed` | Those for which a provider has sent the claim as true at least once |
 | `not_linked_yet` | Active accounts with no link: the people who need point 1 the first time they use single sign-on |
 

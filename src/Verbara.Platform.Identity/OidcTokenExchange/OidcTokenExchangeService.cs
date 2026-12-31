@@ -118,23 +118,41 @@ public sealed partial class OidcTokenExchangeService : IOidcTokenExchangeService
 
         // The subject and the address are read from the payload, by their own names: among the principal's claims other
         // members share their claim types, and an array is one claim per element.
-        var payload = ((JwtSecurityToken)validatedToken).Payload;
-        if (!payload.TryGetValue(JwtRegisteredClaimNames.Sub, out var sub) || sub is not string { Length: > 0 } subject)
-            throw new SecurityTokenValidationException("ID token missing sub claim");
+        var token = (JwtSecurityToken)validatedToken;
+        var subject = ReadSubject(token.RawPayload)
+            ?? throw new SecurityTokenValidationException("ID token has no usable sub claim");
 
-        // email_verified speaks of the email member. An address that the token carries in another form is still read,
-        // because an account linked to the subject signs in with any address, but nothing says that it is verified.
-        var (email, emailVerified) = payload.TryGetValue(JwtRegisteredClaimNames.Email, out var member) && member is string address
-            ? (address, ReadEmailVerified(payload))
-            : (principal.FindFirst(JwtRegisteredClaimNames.Email)?.Value ?? principal.FindFirst(ClaimTypes.Email)?.Value,
-                OidcEmailVerification.NotVerified);
-        if (email is null)
-            throw new SecurityTokenValidationException("ID token missing email claim");
+        // An address that the token carries in another form is still read, because an account linked to the subject signs
+        // in with any address. It is marked, because it links no account.
+        var payload = token.Payload;
+        var address = payload.TryGetValue(JwtRegisteredClaimNames.Email, out var member) ? member as string : null;
+        var email = address
+            ?? principal.FindFirst(JwtRegisteredClaimNames.Email)?.Value
+            ?? principal.FindFirst(ClaimTypes.Email)?.Value
+            ?? throw new SecurityTokenValidationException("ID token missing email claim");
 
         var name = principal.FindFirst("name")?.Value
             ?? principal.FindFirst(ClaimTypes.Name)?.Value;
 
-        return new OidcClaimsResult(subject, email, name, emailVerified);
+        return new OidcClaimsResult(subject, email, name, ReadEmailVerified(payload)) { EmailIsOneText = address is not null };
+    }
+
+    // Read from the JSON itself: the token library turns a number into a CLR number first, and a long one loses its
+    // digits. A string counts as it is, an integer by its digits, and nothing else is a subject. Of a repeated member
+    // the last one counts (RFC 7519, section 4), as in the library.
+    private static string? ReadSubject(string rawPayload)
+    {
+        using var payload = JsonDocument.Parse(Base64UrlEncoder.DecodeBytes(rawPayload));
+        if (!payload.RootElement.TryGetProperty(JwtRegisteredClaimNames.Sub, out var sub))
+            return null;
+
+        var subject = sub.ValueKind switch
+        {
+            JsonValueKind.String => sub.GetString(),
+            JsonValueKind.Number when sub.GetRawText() is var digits && !digits.AsSpan().ContainsAny('.', 'e', 'E') => digits,
+            _ => null,
+        };
+        return string.IsNullOrEmpty(subject) ? null : subject;
     }
 
     // Read from the validated token's payload: among the principal's claims an array is one claim per element, so [true]

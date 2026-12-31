@@ -32,7 +32,14 @@ public sealed record OidcClaimsResult(
     string Subject,
     string Email,
     string? Name,
-    OidcEmailVerification EmailVerified);
+    OidcEmailVerification EmailVerified)
+{
+    /// <summary>
+    /// Whether the token's <c>email</c> is one text value. An address in another form (a list, or under another name)
+    /// is no account's own address: it links none, whatever <see cref="EmailVerified"/> and the tenant's setting are.
+    /// </summary>
+    public bool EmailIsOneText { get; init; } = true;
+}
 
 /// <summary>
 /// What an ID token says about its e-mail address in <c>email_verified</c> (Platform/ADR-0056). "Not verified" is the
@@ -40,10 +47,7 @@ public sealed record OidcClaimsResult(
 /// </summary>
 public enum OidcEmailVerification
 {
-    /// <summary>
-    /// The claim is present and is not true, whatever its form; or the token's <c>email</c> is not one text value, so no
-    /// claim speaks of the address.
-    /// </summary>
+    /// <summary>The claim is present and is not true, whatever its form.</summary>
     NotVerified = 0,
 
     /// <summary>The token has no such claim.</summary>

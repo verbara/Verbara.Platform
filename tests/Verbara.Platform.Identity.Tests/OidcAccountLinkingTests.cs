@@ -67,20 +67,23 @@ public sealed class OidcAccountLinkingTests
     // --- Reading the address and the subject ---
 
     /// <summary>
-    /// The address is the token's <c>email</c> member, and <c>email_verified</c> speaks of that member alone. An address
-    /// that the token carries in another form is read, because a linked account signs in with any address, and is never
-    /// verified, nor counted as one whose claim is missing.
+    /// The address is the token's <c>email</c> member. One that the token carries in another form is read, because a linked
+    /// account signs in with any address, and changes nothing in how <c>email_verified</c> is read: that it links no account
+    /// is <see cref="SignIn_ShouldLinkNoAccount_WhenTheAddressIsNotOneTextValueOrIsBlank"/>.
     /// </summary>
     [Theory]
     [InlineData("\"email\":\"me@example.com\",\"email_verified\":true", "me@example.com", OidcEmailVerification.Verified)]
     [InlineData(EmailUri + ",\"email\":\"me@example.com\",\"email_verified\":true", "me@example.com", OidcEmailVerification.Verified)]
     [InlineData("\"email\":\"me@example.com\",\"email_verified\":true," + EmailUri, "me@example.com", OidcEmailVerification.Verified)]
     [InlineData(EmailUri + ",\"email\":\"me@example.com\"", "me@example.com", OidcEmailVerification.Missing)]
-    [InlineData(EmailUri + ",\"email_verified\":true", "other@example.com", OidcEmailVerification.NotVerified)]
-    [InlineData(EmailUri, "other@example.com", OidcEmailVerification.NotVerified)]
-    [InlineData("\"email\":[\"other@example.com\",\"me@example.com\"],\"email_verified\":true", "other@example.com", OidcEmailVerification.NotVerified)]
-    [InlineData("\"email\":[\"me@example.com\"],\"email_verified\":true", "me@example.com", OidcEmailVerification.NotVerified)]
-    [InlineData("\"email\":[\"other@example.com\",\"me@example.com\"]", "other@example.com", OidcEmailVerification.NotVerified)]
+    [InlineData(EmailUri + ",\"email_verified\":true", "other@example.com", OidcEmailVerification.Verified)]
+    [InlineData(EmailUri, "other@example.com", OidcEmailVerification.Missing)]
+    [InlineData("\"email\":[\"other@example.com\",\"me@example.com\"],\"email_verified\":true", "other@example.com", OidcEmailVerification.Verified)]
+    [InlineData("\"email\":[\"me@example.com\"],\"email_verified\":true", "me@example.com", OidcEmailVerification.Verified)]
+    [InlineData("\"email\":[\"other@example.com\",\"me@example.com\"]", "other@example.com", OidcEmailVerification.Missing)]
+    [InlineData("\"email\":\"other@example.com\",\"e\\u006dail\":\"me@example.com\"", "me@example.com", OidcEmailVerification.Missing)]
+    [InlineData("\"email\":\"me@example.com\",\"email_verified\":true,\"email_verified\":false", "me@example.com", OidcEmailVerification.NotVerified)]
+    [InlineData("\"email\":\"me@example.com\",\"email_verified\":true,\"email\\u005fverified\":null", "me@example.com", OidcEmailVerification.NotVerified)]
     public async Task ValidateIdTokenAsync_ShouldReadTheAddressAndItsVerification_WhenTheTokenCarriesTheseMembers(
         string members, string expectedAddress, OidcEmailVerification expected)
     {
@@ -105,6 +108,20 @@ public sealed class OidcAccountLinkingTests
     [InlineData("\"sub\":\"2026-12-31T00:00:00Z\"", "2026-12-31T00:00:00Z")]
     [InlineData("\"sub\":1234567", "1234567")]
     [InlineData("\"sub\":12345678901", "12345678901")]
+    [InlineData("\"sub\":0", "0")]
+    [InlineData("\"sub\":-5", "-5")]
+    [InlineData("\"sub\":9223372036854775807", "9223372036854775807")]
+    [InlineData("\"sub\":9223372036854775808", "9223372036854775808")]
+    [InlineData("\"sub\":110169484474386276334", "110169484474386276334")]
+    [InlineData("\"sub\":110169484474386276335", "110169484474386276335")]
+    [InlineData("\"sub\":\"110169484474386276334\"", "110169484474386276334")]
+    [InlineData("\"sub\":\"1e3\"", "1e3")]
+    [InlineData("\"sub\":\" subject-1 \"", " subject-1 ")]
+    [InlineData("\"sub\":\"a\\u0062\\\"\\/\\u00e9\"", "ab\"/\u00E9")]
+    [InlineData("\"s\\u0075b\":\"subject-1\"", "subject-1")]
+    [InlineData("\"s\\u0075b\":110169484474386276334", "110169484474386276334")]
+    [InlineData("\"act\":{\"sub\":\"other\"},\"sub\":\"subject-1\",\"ext\":{\"sub\":\"other\"}", "subject-1")]
+    [InlineData("\"Sub\":\"other\",\"sub\":\"subject-1\",\"SUB\":\"other\"", "subject-1")]
     public async Task ValidateIdTokenAsync_ShouldReadTheSubMember_WhenTheTokenHasOne(string members, string expected)
     {
         var claims = await ValidateMembersAsync(members + ",\"email\":\"me@example.com\"");
@@ -123,16 +140,117 @@ public sealed class OidcAccountLinkingTests
         await act.Should().ThrowAsync<SecurityTokenValidationException>().WithMessage("*sub*");
     }
 
+    /// <summary>A JSON number is a subject only when it is an integer written with its digits.</summary>
+    [Theory]
+    [InlineData("1.5")]
+    [InlineData("1.0")]
+    [InlineData("1e3")]
+    [InlineData("1E+20")]
+    [InlineData("110169484474386276334.0")]
+    public async Task ValidateIdTokenAsync_ShouldThrow_WhenTheSubjectIsANumberWithAFractionOrAnExponent(string json)
+    {
+        var act = () => ValidateMembersAsync($"\"sub\":{json},\"email\":\"me@example.com\"");
+
+        await act.Should().ThrowAsync<SecurityTokenValidationException>().WithMessage("*sub*");
+    }
+
+    /// <summary>RFC 7519, section 4: a parser refuses a repeated member or takes the last one. The last one counts here, whatever its form.</summary>
+    [Theory]
+    [InlineData("\"sub\":\"other\",\"sub\":\"subject-1\"")]
+    [InlineData("\"sub\":\"other\",\"s\\u0075b\":\"subject-1\"")]
+    [InlineData("\"s\\u0075b\":\"other\",\"sub\":\"subject-1\"")]
+    [InlineData("\"sub\":7,\"sub\":\"subject-1\"")]
+    public async Task ValidateIdTokenAsync_ShouldReadTheLastSubject_WhenTheTokenRepeatsIt(string members)
+    {
+        var claims = await ValidateMembersAsync(members + ",\"email\":\"me@example.com\"");
+
+        claims.Subject.Should().Be("subject-1");
+    }
+
+    [Theory]
+    [InlineData("\"sub\":\"subject-1\",\"sub\":\"\"")]
+    [InlineData("\"sub\":\"subject-1\",\"sub\":null")]
+    [InlineData("\"sub\":\"subject-1\",\"sub\":1.5")]
+    public async Task ValidateIdTokenAsync_ShouldThrow_WhenTheLastSubjectIsNotOne(string members)
+    {
+        var act = () => ValidateMembersAsync(members + ",\"email\":\"me@example.com\"");
+
+        await act.Should().ThrowAsync<SecurityTokenValidationException>().WithMessage("*sub*");
+    }
+
     /// <summary>The token library refuses these payloads before any claim is read.</summary>
     [Theory]
     [InlineData("\"sub\":[\"other\",\"subject-1\"]")]
     [InlineData("\"sub\":[\"subject-1\"]")]
     [InlineData("\"sub\":{\"id\":\"subject-1\"}")]
+    [InlineData("\"sub\":true")]
+    [InlineData("\"sub\":false")]
     public async Task ValidateIdTokenAsync_ShouldThrow_WhenTheSubjectIsNotOneValue(string members)
     {
         var act = () => ValidateMembersAsync(members + ",\"email\":\"me@example.com\"");
 
         await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    // --- From the token to the account: an address that is not one text value, or is blank ---
+
+    /// <summary>
+    /// Such an address is no account's own, whatever the claim says and whatever the setting is. The reason is the first
+    /// that applies: the claim is missing, the claim is not true, the address is not the account's. Accounts stored with
+    /// the addresses in play, a blank one included, are all there to be found.
+    /// </summary>
+    [Theory]
+    [InlineData(EmailUri, false, OidcLinkRefusal.EmailClaimMissing)]
+    [InlineData(EmailUri, true, OidcLinkRefusal.EmailAddressDiffers)]
+    [InlineData(EmailUri + ",\"email_verified\":true", false, OidcLinkRefusal.EmailAddressDiffers)]
+    [InlineData(EmailUri + ",\"email_verified\":false", true, OidcLinkRefusal.EmailNotVerified)]
+    [InlineData("\"email\":[\"other@example.com\"]", false, OidcLinkRefusal.EmailClaimMissing)]
+    [InlineData("\"email\":[\"other@example.com\"]", true, OidcLinkRefusal.EmailAddressDiffers)]
+    [InlineData("\"email\":[\"other@example.com\",\"me@example.com\"],\"email_verified\":true", true, OidcLinkRefusal.EmailAddressDiffers)]
+    [InlineData("\"email\":[\"other@example.com\"],\"email_verified\":\"no\"", false, OidcLinkRefusal.EmailNotVerified)]
+    [InlineData("\"email\":\"\"", false, OidcLinkRefusal.EmailClaimMissing)]
+    [InlineData("\"email\":\"\"", true, OidcLinkRefusal.EmailAddressDiffers)]
+    [InlineData("\"email\":\"\",\"email_verified\":true", false, OidcLinkRefusal.EmailAddressDiffers)]
+    [InlineData("\"email\":\"  \",\"email_verified\":true", false, OidcLinkRefusal.EmailAddressDiffers)]
+    [InlineData("\"email\":\"\\t\",\"email_verified\":true", false, OidcLinkRefusal.EmailAddressDiffers)]
+    [InlineData("\"email\":\"\",\"email_verified\":false", true, OidcLinkRefusal.EmailNotVerified)]
+    public async Task SignIn_ShouldLinkNoAccount_WhenTheAddressIsNotOneTextValueOrIsBlank(string members, bool trust, OidcLinkRefusal reason)
+    {
+        var claims = await ValidateMembersAsync("\"sub\":\"subject-1\"," + members);
+
+        // The same answer whether or not an account has the address.
+        (await ProvisionAsync(claims, autoCreate: false, trust)).Should().Be(OidcProvisioningResult.Refused(reason));
+
+        var accounts = new List<User>();
+        foreach (var email in new[] { "other@example.com", "me@example.com", "", "  ", "\t" })
+            accounts.Add(await AddAsync(UserRole.Admin, subject: null, email));
+
+        foreach (var autoCreate in new[] { true, false })
+            (await ProvisionAsync(claims, autoCreate, trust)).Should().Be(OidcProvisioningResult.Refused(reason));
+
+        foreach (var account in accounts)
+            (await StoredAsync(account)).Should().BeEquivalentTo(account, because: "a refused link writes nothing");
+        (await CountAsync()).Should().Be(accounts.Count);
+    }
+
+    [Theory]
+    [InlineData("\"email\":[\"other@example.com\"],\"email_verified\":true", "other@example.com")]
+    [InlineData(EmailUri + ",\"email_verified\":true", "other@example.com")]
+    [InlineData("\"email\":\"\",\"email_verified\":true", "")]
+    [InlineData("\"email\":\" \",\"email_verified\":true", " ")]
+    public async Task SignIn_ShouldNotRaiseTheFlag_WhenTheAddressIsNotOneTextValueOrIsBlank(string members, string stored)
+    {
+        var linked = await AddAsync(UserRole.Admin, subject: "subject-1", email: stored);
+
+        var signedIn = await ProvisionAsync(await ValidateMembersAsync("\"sub\":\"subject-1\"," + members));
+
+        signedIn.User!.UserId.Should().Be(linked.UserId, because: "a linked account signs in whatever the address");
+        (await StoredAsync(linked)).EmailVerified.Should().BeFalse();
+
+        await _users.DeleteAsync(linked.TenantId, linked.UserId, CancellationToken.None);
+        var created = await ProvisionAsync(await ValidateMembersAsync("\"sub\":\"subject-2\"," + members));
+
+        (await StoredAsync(created.User!)).EmailVerified.Should().BeFalse();
     }
 
     // --- Linking: what the token says about the address, and the tenant's setting ---

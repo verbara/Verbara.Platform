@@ -59,6 +59,9 @@ public enum OidcLinkRefusal
     /// <summary>The provider sent the claim and it is not true; no setting excuses this.</summary>
     EmailNotVerified,
 
-    /// <summary>The address found an account whose own address is not the same.</summary>
+    /// <summary>
+    /// The address is not the account's own: it found an account with another one, or it is blank or not one text value,
+    /// which no account's address equals.
+    /// </summary>
     EmailAddressDiffers,
 }
