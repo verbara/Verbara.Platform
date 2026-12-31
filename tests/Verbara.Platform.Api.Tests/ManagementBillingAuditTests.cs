@@ -345,6 +345,7 @@ public sealed class ManagementBillingAuditTests : IClassFixture<PlatformAdminApi
             DunningId = $"dunning-{tenant}",
             TenantId = tenant,
             InvoiceId = invoiceId.Value,
+            CurrentStage = TenantStatus.Warning,
             StartedAt = DateTimeOffset.UtcNow.AddDays(-3),
             IsActive = true,
         }, CancellationToken.None);
@@ -368,6 +369,7 @@ public sealed class ManagementBillingAuditTests : IClassFixture<PlatformAdminApi
             DunningId = $"dunning-{tenant}",
             TenantId = tenant,
             InvoiceId = $"invoice-{tenant}",
+            CurrentStage = TenantStatus.Warning,
             StartedAt = DateTimeOffset.UtcNow.AddDays(-3),
             IsPaused = isPaused,
             IsActive = true,
