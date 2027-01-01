@@ -408,9 +408,9 @@ public sealed class InMemoryCreditLedgerStoreTests
         await store.PostMeteredDebitAsync(Tenant1, 5m, "u1", CancellationToken.None);
         await store.PostMeteredDebitAsync(Tenant1, 4m, "u2", CancellationToken.None);
 
-        // The store stamps each debit with the current time, so the period is the one around now.
+        // The store dates a debit with the clock, so the window goes around the present.
         var periodStart = DateTimeOffset.UtcNow.AddDays(-1);
-        var periodEnd = periodStart.AddDays(2);
+        var periodEnd = DateTimeOffset.UtcNow.AddDays(1);
         var total = await store.GetPostPaidDebitsTotalAsync(Tenant1, periodStart, periodEnd, CancellationToken.None);
 
         // PostPaid tail 2 + PostPaid 4 = 6 (the -3 covered Subscription debit is excluded).
