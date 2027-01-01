@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# R5.2 PC.3 (B.7) — convenience wrapper over the RbacReseed CLI tool.
+# Convenience wrapper over the RbacReseed CLI tool (Platform/ADR-0037).
 #
-# Re-aligns the per-tenant `platform_admin` role permissions with the current
-# canonical permission catalog. Required after deploying a release that adds
-# new permission keys (e.g. R5.2 added 7 keys for security/audit/retention).
+# After an upgrade, adds to the Platform Admin roles that already exist the
+# permissions that their template gained. Without --apply it only shows what it
+# would add. Start the new version of the platform first.
 #
 # Usage:
-#   ./scripts/reseed-rbac.sh --tenants tenant-a,tenant-b
-#   ./scripts/reseed-rbac.sh --all
+#   ./scripts/reseed-rbac.sh --all                              # preview
+#   ./scripts/reseed-rbac.sh --all --apply                      # write
+#   ./scripts/reseed-rbac.sh --tenants tenant-a,tenant-b --apply
+#   ./scripts/reseed-rbac.sh --all --apply --only perm-a,perm-b # limit the permissions
+#   ./scripts/reseed-rbac.sh --help                             # every option
 #
 # Reads CONNECTION_STRING from env or .env if present. The CLI also accepts
 # --connection / -c overrides which are forwarded to the tool.
