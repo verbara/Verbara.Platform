@@ -152,6 +152,13 @@ public sealed class DefaultTenantRoleTests
 
     // ─── The roles a role comes with, and moving between them ──────────────────
 
+    [Theory]
+    [InlineData("platform_admin", new[] { "platform_admin", "role_platform_admin_tenant-1", "platform-admin-tenant-1" })]
+    [InlineData("admin", new[] { "admin", "role_admin_tenant-1", "admin-tenant-1" })]
+    [InlineData("agent", new[] { "agent", "role_agent_tenant-1" })] // setup copies no Agent role
+    public void CopyRoleIdsFor_ShouldNameEveryIdTheProductGivesTheCopy_WhenGivenATemplate(string templateId, string[] expected) =>
+        DefaultTenantRole.CopyRoleIdsFor(templateId, s_tenant).Should().BeEquivalentTo(expected);
+
     [Fact]
     public void RolesGrantedWith_ShouldNameEveryShapeOfTheTenantsCopy_WhenTheRoleIsAnAgent()
     {
