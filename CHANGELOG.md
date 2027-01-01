@@ -54,6 +54,35 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A tenant with a payment warning is served in full.** Queue distribution, conversation timeouts, the realtime
+  reconciliation and the wrap-up refresh process a tenant at `Warning` or `Degraded` as they process an `Active` one. The
+  host's MFA user listing (`GET /api/v1/management/mfa/users` with no tenant named) includes those tenants, and first-run
+  setup adopts one that has no parent. Tenants at `Suspended`, `PendingDeletion` or `Deleted` are still left out.
+
+  **When you upgrade:** in a tenant at `Warning` or `Degraded`, conversations past the queue timeout are abandoned and
+  wrap-ups past theirs are closed in the first minutes; conversations idle past the inactivity window are closed too, with
+  no survey. A WebChat, email or SMS wrap-up closed then can send its CSAT survey, even if the conversation is days old.
+  If autonomous disposition is on (`Distribution:AutonomousDispositionEnabled`, off by default) and the tenant has it
+  active, a wrap-up that qualifies is closed with its AI disposition; those over the limit of each cycle
+  (`Distribution:AutonomousDispositionPerCycleCap`, 50 by default) wait for a later one. This read-only query, on the
+  Platform database (`ConnectionStrings:Postgres`), counts the abandoned conversations and the wrap-ups with the
+  default timeouts:
+
+  ```sql
+  SELECT t.tenant_id, c.state, (c.channel = 0) AS is_voice, count(*) AS conversations, min(c.created_at) AS oldest
+  FROM tenants t
+  JOIN conversations c ON c.tenant_id = t.tenant_id
+  WHERE t.status IN (3, 4)
+    AND ((c.state IN (0, 1) AND c.created_at < now() - interval '300 seconds')
+      OR (c.state = 20 AND COALESCE(c.updated_at, c.created_at) < now() - interval '120 seconds'))
+  GROUP BY t.tenant_id, c.state, (c.channel = 0)
+  ORDER BY t.tenant_id, c.state;
+  ```
+
+  State 0 is queued, 1 is offered and 20 is wrap-up. The counts are an upper limit: a conversation that went back to a
+  queue waits from that later moment, and a call that the voice rescue holds in wrap-up is not closed. To send no surveys,
+  turn CSAT off in the queues of the tenants the query lists before you upgrade, and on again some minutes after it returns
+  no row in state 20 with `is_voice` false. (#852)
 - **A tenant's status follows its worst overdue invoice.** With several overdue invoices, the most advanced dunning stage
   sets the tenant's status, and paying that invoice moves the tenant to the next one's stage. The tenant is `Active` when
   nothing overdue is left. An invoice that becomes overdue while all of a tenant's dunning is paused starts paused. The
@@ -88,35 +117,6 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Active` with the activate route. The dunning sweep runs the suspension handlers, which remove the tenant's realtime
   objects, only when it moves the tenant to `Suspended` itself. A tenant set to `Suspended` with `PUT` does not get them
   when a record reaches that stage; the suspend route runs them, whatever the tenant's status. (#857)
-- **A tenant with a payment warning is served in full.** Queue distribution, conversation timeouts, the realtime
-  reconciliation and the wrap-up refresh process a tenant at `Warning` or `Degraded` as they process an `Active` one. The
-  host's MFA user listing (`GET /api/v1/management/mfa/users` with no tenant named) includes those tenants, and first-run
-  setup adopts one that has no parent. Tenants at `Suspended`, `PendingDeletion` or `Deleted` are still left out.
-
-  **When you upgrade:** in a tenant at `Warning` or `Degraded`, conversations past the queue timeout are abandoned and
-  wrap-ups past theirs are closed in the first minutes; conversations idle past the inactivity window are closed too, with
-  no survey. A WebChat, email or SMS wrap-up closed then can send its CSAT survey, even if the conversation is days old.
-  If autonomous disposition is on (`Distribution:AutonomousDispositionEnabled`, off by default) and the tenant has it
-  active, a wrap-up that qualifies is closed with its AI disposition; those over the limit of each cycle
-  (`Distribution:AutonomousDispositionPerCycleCap`, 50 by default) wait for a later one. This read-only query, on the
-  Platform database (`ConnectionStrings:Postgres`), counts the abandoned conversations and the wrap-ups with the
-  default timeouts:
-
-  ```sql
-  SELECT t.tenant_id, c.state, (c.channel = 0) AS is_voice, count(*) AS conversations, min(c.created_at) AS oldest
-  FROM tenants t
-  JOIN conversations c ON c.tenant_id = t.tenant_id
-  WHERE t.status IN (3, 4)
-    AND ((c.state IN (0, 1) AND c.created_at < now() - interval '300 seconds')
-      OR (c.state = 20 AND COALESCE(c.updated_at, c.created_at) < now() - interval '120 seconds'))
-  GROUP BY t.tenant_id, c.state, (c.channel = 0)
-  ORDER BY t.tenant_id, c.state;
-  ```
-
-  State 0 is queued, 1 is offered and 20 is wrap-up. The counts are an upper limit: a conversation that went back to a
-  queue waits from that later moment, and a call that the voice rescue holds in wrap-up is not closed. To send no surveys,
-  turn CSAT off in the queues of the tenants the query lists before you upgrade, and on again some minutes after it returns
-  no row in state 20 with `is_voice` false. (#852)
 - **Deleting a tenant now closes its billing.** `DELETE /api/v1/management/tenants/{id}` sets the tenant's `Draft` and
   `Issued` invoices to `Void` and closes its active dunning records. Before, they stayed open as money owed. This cannot
   be undone: to stop a tenant for a while, suspend it. The payment status of an issued invoice becomes `WrittenOff`,
