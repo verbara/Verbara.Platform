@@ -129,15 +129,7 @@ internal sealed class InMemoryTenantDunningWriter : ITenantDunningWriter
             await RunHookAsync(_beforeRecordWritten, ct).ConfigureAwait(false);
             var paid = open.Where(r => r.InvoiceId == invoiceId.Value).ToList();
             foreach (var record in paid)
-            {
-                var closed = _dunning.ChangeActive(record.DunningId, r =>
-                {
-                    r.IsActive = false;
-                    r.ResolvedAt = paidAt;
-                });
-                if (closed is not null)
-                    undo.Push(() => _dunning.Restore(closed));
-            }
+                Close(record.DunningId);
 
             var unpaid = _invoices.Change(tenantId, invoiceId, i => i.Status != InvoiceStatus.Void, i =>
             {
@@ -157,6 +149,17 @@ internal sealed class InMemoryTenantDunningWriter : ITenantDunningWriter
             }
 
             return new DunningPaymentResult(DunningWriteOutcome.Applied, stored, after, invoice.Status, invoice.PaymentStatus);
+
+            void Close(string dunningId)
+            {
+                var closed = _dunning.ChangeActive(dunningId, r =>
+                {
+                    r.IsActive = false;
+                    r.ResolvedAt = paidAt;
+                });
+                if (closed is not null)
+                    undo.Push(() => _dunning.Restore(closed));
+            }
         }
     }
 

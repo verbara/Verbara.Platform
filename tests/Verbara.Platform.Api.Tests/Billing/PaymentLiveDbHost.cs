@@ -225,8 +225,10 @@ public sealed class PaymentLiveDbHost : IAsyncLifetime, IDisposable
 
         static string SideOf(JsonElement? side)
         {
+            if (side is not { } value)
+                throw new InvalidOperationException("The entry has no such side.");
             var (payment, invoice, status) = (
-                side!.Value.GetProperty("payment_status"), side.Value.GetProperty("invoice_status"), side.Value.GetProperty("tenant_status"));
+                value.GetProperty("payment_status"), value.GetProperty("invoice_status"), value.GetProperty("tenant_status"));
             return $"{payment} {invoice} {status}";
         }
     }

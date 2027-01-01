@@ -109,7 +109,8 @@ internal sealed class PostgresDunningStore : IDunningStore
         var changes = new List<DunningPauseChange>();
         foreach (var id in await ListActiveIdsAsync(conn, tx, tenantId, ct).ConfigureAwait(false))
         {
-            if (await SetPausedOneAsync(conn, tx, id, isPaused, ct).ConfigureAwait(false) is { } change)
+            var change = await SetPausedOneAsync(conn, tx, id, isPaused, ct).ConfigureAwait(false);
+            if (change is not null)
                 changes.Add(change);
         }
 
