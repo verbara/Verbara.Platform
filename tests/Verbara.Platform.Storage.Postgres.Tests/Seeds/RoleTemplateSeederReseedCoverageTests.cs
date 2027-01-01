@@ -235,10 +235,10 @@ public sealed class RoleTemplateSeederReseedCoverageTests(PinnedPostgres18Migrat
 
         var report = await ReseedAsync(tenant);
 
-        report.Results.Select(r => (r.Role?.RoleId, r.Outcome)).Should().BeEquivalentTo(
+        report.Results.Select(r => (r.Role!.RoleId, r.Outcome)).Should().BeEquivalentTo(
         [
-            ((string?)$"role_platform_admin_{tenant}", ReseedOutcome.Changed),
-            ((string?)"0a1b2c3d4e5f", ReseedOutcome.Skipped),
+            ($"role_platform_admin_{tenant}", ReseedOutcome.Changed),
+            ("0a1b2c3d4e5f", ReseedOutcome.Skipped),
         ]);
     }
 
