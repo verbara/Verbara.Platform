@@ -88,7 +88,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The exit code is 1 when a tenant fails, a named tenant does not exist or the run does not finish. The output names the
   database. A `CONNECTION_STRING` set in the shell is used before the one in `.env`, which is now read as text: a value there
   that needs expansion, such as `${POSTGRES_PASSWORD}`, is refused, so export it in the shell. Steps:
-  `docs/operations/v1.11-release-runbook.md`.
+  `docs/operations/v1.11-release-runbook.md`. (#860)
 
 ### Changed
 
@@ -227,7 +227,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The RBAC reseed reaches the Platform Admin roles that setup and provisioning create**, in every tenant that is not
   deleted, and it no longer removes a permission. A role that was renamed, or that an administrator made from the template,
   is listed with what it lacks and does not change. Nothing changes until an operator runs the command, after the new
-  version has started.
+  version has started. (#860)
 - **The password-recovery e-mail goes to the address on the account,** and its text shows that address. (#849)
 - **Dunning works for a tenant with several overdue invoices.** Each overdue invoice opens its own dunning record, and with
   two active ones `GET /api/v1/management/tenants/{id}/dunning`, its `pause` and `resume` routes and the tenant settings
