@@ -98,16 +98,17 @@ public sealed partial class OidcTokenExchangeService : IOidcTokenExchangeService
         };
 
         ClaimsPrincipal principal;
+        SecurityToken validatedToken;
         try
         {
-            principal = handler.ValidateToken(idToken, validationParameters, out _);
+            principal = handler.ValidateToken(idToken, validationParameters, out validatedToken);
         }
         catch (SecurityTokenSignatureKeyNotFoundException)
         {
             LogJwksKeyNotFound(_logger, authority);
             jwks = await GetJwksAsync(discovery.JwksUri, authority, forceRefresh: true, ct);
             validationParameters.IssuerSigningKeys = jwks;
-            principal = handler.ValidateToken(idToken, validationParameters, out _);
+            principal = handler.ValidateToken(idToken, validationParameters, out validatedToken);
         }
 
         var nonceClaim = principal.FindFirst("nonce")?.Value;
@@ -115,21 +116,55 @@ public sealed partial class OidcTokenExchangeService : IOidcTokenExchangeService
             throw new SecurityTokenValidationException(
                 "ID token nonce does not match expected value — possible replay attack");
 
-        var subject = principal.FindFirst(JwtRegisteredClaimNames.Sub)?.Value
-            ?? principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? throw new SecurityTokenValidationException("ID token missing sub claim");
+        // The subject and the address are read from the payload, by their own names: among the principal's claims other
+        // members share their claim types, and an array is one claim per element.
+        var token = (JwtSecurityToken)validatedToken;
+        var subject = ReadSubject(token.RawPayload)
+            ?? throw new SecurityTokenValidationException("ID token has no usable sub claim");
 
-        var email = principal.FindFirst(JwtRegisteredClaimNames.Email)?.Value
+        // An address that the token carries in another form is still read, because an account linked to the subject signs
+        // in with any address. It is marked, because it links no account.
+        var payload = token.Payload;
+        var address = payload.TryGetValue(JwtRegisteredClaimNames.Email, out var member) ? member as string : null;
+        var email = address
+            ?? principal.FindFirst(JwtRegisteredClaimNames.Email)?.Value
             ?? principal.FindFirst(ClaimTypes.Email)?.Value
             ?? throw new SecurityTokenValidationException("ID token missing email claim");
 
         var name = principal.FindFirst("name")?.Value
             ?? principal.FindFirst(ClaimTypes.Name)?.Value;
 
-        var emailVerifiedClaim = principal.FindFirst("email_verified")?.Value;
-        var emailVerified = string.Equals(emailVerifiedClaim, "true", StringComparison.OrdinalIgnoreCase);
+        return new OidcClaimsResult(subject, email, name, ReadEmailVerified(payload)) { EmailIsOneText = address is not null };
+    }
 
-        return new OidcClaimsResult(subject, email, name, emailVerified);
+    // Read from the JSON itself: the token library turns a number into a CLR number first, and a long one loses its
+    // digits. A string counts as it is, an integer by its digits, and nothing else is a subject. Of a repeated member
+    // the last one counts (RFC 7519, section 4), as in the library.
+    private static string? ReadSubject(string rawPayload)
+    {
+        using var payload = JsonDocument.Parse(Base64UrlEncoder.DecodeBytes(rawPayload));
+        if (!payload.RootElement.TryGetProperty(JwtRegisteredClaimNames.Sub, out var sub))
+            return null;
+
+        var subject = sub.ValueKind switch
+        {
+            JsonValueKind.String => sub.GetString(),
+            JsonValueKind.Number when sub.GetRawText() is var digits && !digits.AsSpan().ContainsAny('.', 'e', 'E') => digits,
+            _ => null,
+        };
+        return string.IsNullOrEmpty(subject) ? null : subject;
+    }
+
+    // Read from the validated token's payload: among the principal's claims an array is one claim per element, so [true]
+    // looks like true and [] like a claim that is not there. A null member is present in the payload.
+    private static OidcEmailVerification ReadEmailVerified(JwtPayload payload)
+    {
+        if (!payload.TryGetValue("email_verified", out var value))
+            return OidcEmailVerification.Missing;
+
+        return value is true || (value is string text && string.Equals(text, "true", StringComparison.OrdinalIgnoreCase))
+            ? OidcEmailVerification.Verified
+            : OidcEmailVerification.NotVerified;
     }
 
     public static string GenerateCodeVerifier() =>

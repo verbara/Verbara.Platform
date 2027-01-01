@@ -25,7 +25,7 @@ public sealed partial class OidcUserProvisioningService : IOidcUserProvisioningS
         _logger = logger;
     }
 
-    public async Task<User?> ProvisionOrUpdateAsync(
+    public async Task<OidcProvisioningResult> ProvisionOrUpdateAsync(
         string tenantId, OidcClaimsResult claims,
         TenantAuthConfig config, CancellationToken ct)
     {
@@ -38,66 +38,86 @@ public sealed partial class OidcUserProvisioningService : IOidcUserProvisioningS
         {
             // Only the profile fields the IdP vouches for, only when they differ, and only on the
             // existing row: this sign-in neither recreates a user deleted since the lookup nor writes
-            // back anything else it read.
+            // back anything else it read. The flag speaks of the stored address, so a verified claim about
+            // another address does not raise it.
             var change = new UserProfileChange
             {
                 DisplayName = claims.Name is not null && !string.Equals(user.DisplayName, claims.Name, StringComparison.Ordinal)
                     ? claims.Name
                     : null,
-                EmailVerified = claims.EmailVerified && !user.EmailVerified ? true : null,
+                EmailVerified = !user.EmailVerified
+                    && claims.EmailVerified == OidcEmailVerification.Verified
+                    && HasAddress(claims)
+                    && IsSameAddress(user.Email, claims.Email)
+                        ? true
+                        : null,
             };
 
             var now = DateTimeOffset.UtcNow;
             if (change.DisplayName is not null || change.EmailVerified is not null)
             {
                 if (!await _userStore.UpdateProfileAsync(tid, user.UserId, change, now, ct))
-                    return null; // deleted since the lookup
+                    return OidcProvisioningResult.NoUser; // deleted since the lookup
                 user.DisplayName = change.DisplayName ?? user.DisplayName;
                 user.EmailVerified = change.EmailVerified ?? user.EmailVerified;
                 user.UpdatedAt = now;
             }
 
             if (!await _userStore.SetLastLoginAtAsync(tid, user.UserId, now, ct))
-                return null;
+                return OidcProvisioningResult.NoUser;
             user.LastLoginAt = now;
 
             LogOidcUserMatched(_logger, claims.Subject, user.UserId.Value, tenantId);
 
-            return user;
+            return OidcProvisioningResult.SignedIn(user);
         }
 
-        // 2. Fallback: look up by email (for users created before OIDC linking)
+        // 2. Fallback: look up by email (for users created before OIDC linking). An address the claim does not
+        // vouch for links nothing, and with creation off the answer is the same whether or not an account has it.
         user = await _userStore.GetByEmailAsync(tid, claims.Email, ct);
+
+        if ((user is not null || !config.OidcAutoCreateUsers) && LinkRefusal(claims, config) is { } refusal)
+            return OidcProvisioningResult.Refused(refusal);
 
         if (user is not null)
         {
+            // Checked on the account found, whatever the look-up treats as equal.
+            if (!IsSameAddress(user.Email, claims.Email))
+                return OidcProvisioningResult.Refused(OidcLinkRefusal.EmailAddressDiffers);
+
+            var verified = claims.EmailVerified == OidcEmailVerification.Verified;
+            var link = new OidcAccountLink(
+                verified ? OidcEmailBasis.Verified : OidcEmailBasis.Trusted,
+                ReplacedSubject: user.OidcSubject is not null
+                    && !string.Equals(user.OidcSubject, claims.Subject, StringComparison.Ordinal));
+
             var now = DateTimeOffset.UtcNow;
-            var link = new UserProfileChange
+            var change = new UserProfileChange
             {
                 OidcSubject = claims.Subject,
                 AuthProvider = "oidc",
-                EmailVerified = claims.EmailVerified ? true : null,
+                EmailVerified = verified ? true : null,
             };
-            if (!await _userStore.UpdateProfileAsync(tid, user.UserId, link, now, ct)
+            if (!await _userStore.UpdateProfileAsync(tid, user.UserId, change, now, ct)
                 || !await _userStore.SetLastLoginAtAsync(tid, user.UserId, now, ct))
-                return null; // deleted since the lookup
+                return OidcProvisioningResult.NoUser; // deleted since the lookup
 
             user.OidcSubject = claims.Subject;
             user.AuthProvider = "oidc";
-            user.EmailVerified = user.EmailVerified || claims.EmailVerified;
+            user.EmailVerified = user.EmailVerified || verified;
             user.LastLoginAt = now;
             user.UpdatedAt = now;
 
             LogOidcUserLinked(_logger, claims.Subject, user.UserId.Value, tenantId);
 
-            return user;
+            return OidcProvisioningResult.Linked(user, link);
         }
 
         // 3. Auto-create new user if enabled
         if (!config.OidcAutoCreateUsers)
         {
             LogOidcAutoCreateDisabled(_logger, claims.Subject, claims.Email, tenantId);
-            return null;
+            return OidcProvisioningResult.NoUser;
         }
 
         var role = Enum.TryParse<UserRole>(config.OidcDefaultRole, ignoreCase: true, out var parsed)
@@ -115,7 +135,7 @@ public sealed partial class OidcUserProvisioningService : IOidcUserProvisioningS
             CreatedAt = DateTimeOffset.UtcNow,
             AuthProvider = "oidc",
             OidcSubject = claims.Subject,
-            EmailVerified = claims.EmailVerified,
+            EmailVerified = claims.EmailVerified == OidcEmailVerification.Verified && HasAddress(claims),
             LastLoginAt = DateTimeOffset.UtcNow,
         };
 
@@ -125,7 +145,39 @@ public sealed partial class OidcUserProvisioningService : IOidcUserProvisioningS
 
         await GrantDefaultRoleAsync(newUser, ct);
 
-        return newUser;
+        return OidcProvisioningResult.SignedIn(newUser);
+    }
+
+    // What the token alone decides, in the order of the reasons. The setting stands in for a claim the provider does not
+    // send; a claim that is there and not true is an answer.
+    private static OidcLinkRefusal? LinkRefusal(OidcClaimsResult claims, TenantAuthConfig config) => claims.EmailVerified switch
+    {
+        OidcEmailVerification.Missing when !config.OidcTrustEmailWithoutVerifiedClaim => OidcLinkRefusal.EmailClaimMissing,
+        OidcEmailVerification.Missing or OidcEmailVerification.Verified =>
+            HasAddress(claims) ? null : OidcLinkRefusal.EmailAddressDiffers,
+        _ => OidcLinkRefusal.EmailNotVerified,
+    };
+
+    // A blank address names nobody, and one that is not one text value is not an address: neither is an account's own,
+    // not even that of an account stored with the same text.
+    private static bool HasAddress(OidcClaimsResult claims) =>
+        claims.EmailIsOneText && !string.IsNullOrWhiteSpace(claims.Email);
+
+    // Only the letters A to Z compare without case. OrdinalIgnoreCase and lower-casing also equate other letters, and
+    // Ascii.EqualsIgnoreCase never equates two texts with a letter outside ASCII, not even identical ones.
+    private static bool IsSameAddress(string stored, string claimed)
+    {
+        if (stored.Length != claimed.Length)
+            return false;
+
+        for (var i = 0; i < stored.Length; i++)
+        {
+            var (a, b) = (stored[i], claimed[i]);
+            if (a != b && !(char.IsAsciiLetter(a) && (a ^ b) == 0x20))
+                return false;
+        }
+
+        return true;
     }
 
     // The new user's server-side permissions come from its RBAC role, which would otherwise be attached

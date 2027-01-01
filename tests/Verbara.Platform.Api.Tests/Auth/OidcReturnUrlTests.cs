@@ -1,3 +1,7 @@
+using Verbara.Platform.Identity;
+using Verbara.Platform.Identity.OidcTokenExchange;
+using NSubstitute;
+
 namespace Verbara.Platform.Api.Tests.Auth;
 
 /// <summary>
@@ -94,5 +98,21 @@ public sealed class OidcReturnUrlTests
         var location = await factory.CompleteWithFlowStateAsync("https://attacker.example/steal");
 
         location.Should().StartWith("/#oidc_callback&access_token=");
+    }
+
+    [Theory]
+    [InlineData("https://attacker.example/steal", "/")]
+    [InlineData("/admin/tenants/acme", "/admin/tenants/acme")]
+    public async Task OidcCallback_ShouldSendARefusedLinkToTheConsole_WhenTheFlowStateCarriesAReturnUrl(string returnUrl, string expected)
+    {
+        using var factory = new OidcSignInApiFactory();
+        _ = factory.Services; // the host sets the default provisioning answer when it is built
+        factory.Provisioning.ProvisionOrUpdateAsync(
+                Arg.Any<string>(), Arg.Any<OidcClaimsResult>(), Arg.Any<TenantAuthConfig>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OidcProvisioningResult.Refused(OidcLinkRefusal.EmailNotVerified)));
+
+        var location = await factory.CompleteWithFlowStateAsync(returnUrl);
+
+        location.Should().Be($"{expected}#oidc_refused&code=oidc-email-not-verified&tenant_id={OidcSignInApiFactory.TenantId}");
     }
 }

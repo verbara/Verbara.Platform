@@ -48,6 +48,17 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Deleted` status in the write itself, so no other writer, and no rename that read the tenant before a delete,
   moves it out (measured on PostgreSQL 16 and 18 as verbara-lab `PLT-TLC-01`). A client that reactivated a deleted
   tenant, or set `Deleted` through `PUT`, now gets 409 or 400; the console offers neither. (#805)
+- **Single sign-on links an existing account only through a verified address.** The first time a person signs in with
+  single sign-on, their existing account is linked when the identity provider's ID token carries `email_verified: true`
+  and the account's own address. The person's id is the token's `sub`, a text or an integer with all its digits, and the
+  address is its `email`, one text value. Accounts already linked to that id keep signing in; an account stored with
+  another identifier (a `nameid`, or a number written with an exponent) is linked again by the same rule at its next
+  single sign-on. New users are created as before. If your provider does not send `email_verified`, configure it to do
+  so, or turn on the new tenant setting `oidcTrustEmailWithoutVerifiedClaim` (off by default). It does not apply to a
+  provider that sends `false`, and a new provider address turns it off. A sign-in that cannot be linked returns to the
+  console with the code `oidc-email-not-verified`, and the authentication events give the reason. Until a console
+  release shows a text for that code, the person sees the sign-in form with no message. Before upgrading, run the query
+  in `docs/operations/sso-account-linking.md`. (#855)
 - **The bundled object store (`--profile s3`) runs Silo and needs your own password.** The `minio/minio` image the
   full, production and reference SMB stacks used can no longer be pulled. The service keeps the name `minio`, its
   volume and its `MINIO_*` variables, and now runs `pgsty/silo`, the maintained fork of MinIO, pinned by tag and
