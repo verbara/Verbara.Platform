@@ -51,6 +51,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `--set api.replicas=2 --set api.hpa.enabled=true --set api.hpa.minReplicas=2`. With one replica an upgrade stops the
   Api until the new pod is ready, because the chart replaces Api pods without adding one first. The chart README,
   § Replicas, says what two or more replicas change (WebChat answers, partial call records). (#819)
+- **The RBAC reseed shows its changes first.** `scripts/reseed-rbac.sh` writes only with `--apply`; `--only` limits the
+  permissions. It can give back a permission that an administrator removed from a Platform Admin role: read the preview.
+  The exit code is 1 when a tenant fails or a named tenant does not exist. Steps: `docs/operations/v1.11-release-runbook.md`.
 
 ### Changed
 
@@ -149,6 +152,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The RBAC reseed reaches the Platform Admin roles that setup and provisioning create**, in every tenant that is not
+  deleted, and it no longer removes a permission. A role that was renamed, or that an administrator made from the template,
+  is listed with what it lacks and does not change. Nothing changes until an operator runs the command, after the new
+  version has started.
 - **The password-recovery e-mail goes to the address on the account,** and its text shows that address. (#849)
 - **Dunning works for a tenant with several overdue invoices.** Each overdue invoice opens its own dunning record, and with
   two active ones `GET /api/v1/management/tenants/{id}/dunning`, its `pause` and `resume` routes and the tenant settings
