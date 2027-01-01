@@ -19,11 +19,12 @@ internal static class BillingRows
         PaymentStatus payment = PaymentStatus.Current,
         EntityId? id = null,
         decimal total = 7m,
-        DateTimeOffset? dueDate = null) => new()
+        DateTimeOffset? dueDate = null,
+        DateTimeOffset? periodStart = null) => new()
     {
         InvoiceId = id ?? EntityId.New(),
         TenantId = tenant,
-        PeriodStart = T0.AddMonths(-1),
+        PeriodStart = periodStart ?? T0.AddMonths(-1),
         PeriodEnd = T0,
         Currency = "USD",
         LineItems =

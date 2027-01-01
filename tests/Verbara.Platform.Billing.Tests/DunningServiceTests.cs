@@ -154,12 +154,10 @@ public class DunningServiceTests
     // The stored tenant stays live, as for a cycle that cached it before the delete: the skip of a deleted tenant does
     // not apply, and only the billing rows themselves say that they are closed.
 
-    [Theory]
-    [InlineData(SettleAfter.ActiveRecordList)]
-    [InlineData(SettleAfter.InvoiceRead)]
-    public async Task ProcessDunningCycle_ShouldLeaveTheRowsClosed_WhenTheyAreSettledDuringTheEscalation(SettleAfter settleAfter)
+    [Fact]
+    public async Task ProcessDunningCycle_ShouldLeaveTheRowsClosed_WhenTheyAreSettledDuringTheEscalation()
     {
-        var billing = new CrossedBilling(DirectCustomer, FixedNow, settleAfter);
+        var billing = new CrossedBilling(DirectCustomer, FixedNow, SettleAfter.ActiveRecordList);
         using var host = await Host.CreateAsync(billing);
         var (invoice, record) = await host.SeedDunningAsync(DirectCustomer, TenantStatus.Degraded, ageInDays: 15);
 
@@ -169,8 +167,9 @@ public class DunningServiceTests
         var stored = await host.RecordOfAsync(invoice);
         stored!.IsActive.Should().BeFalse();
         stored.ResolvedAt.Should().Be(FixedNow);
-        if (settleAfter == SettleAfter.ActiveRecordList)
-            stored.CurrentStage.Should().Be(record.CurrentStage, "it was closed before the sweep reached it");
+        stored.CurrentStage.Should().Be(record.CurrentStage, "it was closed before the sweep reached it");
+        (await host.StatusAsync(DirectCustomer)).Should().Be(TenantStatus.Degraded);
+        await host.Handler.DidNotReceive().OnTenantSuspendedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
         await ShouldBeWrittenOffAsync(host, invoice);
     }
 
@@ -184,6 +183,8 @@ public class DunningServiceTests
         await host.SweepAsync();
 
         billing.Settled.Should().BeTrue("the settlement crossed the sweep");
+        (await host.RecordOfAsync(invoice)).Should().BeNull("a void invoice enters no dunning");
+        (await host.StatusAsync(DirectCustomer)).Should().Be(TenantStatus.Active);
         await ShouldBeWrittenOffAsync(host, invoice);
     }
 

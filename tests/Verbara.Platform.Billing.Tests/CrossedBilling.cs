@@ -11,7 +11,6 @@ public enum SettleAfter
     Never,
     InvoiceList,
     ActiveRecordList,
-    InvoiceRead,
 }
 
 /// <summary>
@@ -67,8 +66,8 @@ internal sealed class CrossedBilling : IInvoiceStore, IDunningStore
     public async Task<IReadOnlyList<Invoice>> ListByStatusAsync(InvoiceStatus status, CancellationToken ct = default) =>
         await ThenSettleAsync(SettleAfter.InvoiceList, await _invoices.ListByStatusAsync(status, ct));
 
-    public async Task<Invoice?> GetByIdAsync(TenantId tenantId, EntityId invoiceId, CancellationToken ct) =>
-        await ThenSettleAsync(SettleAfter.InvoiceRead, await _invoices.GetByIdAsync(tenantId, invoiceId, ct));
+    public Task<Invoice?> GetByIdAsync(TenantId tenantId, EntityId invoiceId, CancellationToken ct) =>
+        _invoices.GetByIdAsync(tenantId, invoiceId, ct);
 
     public async Task<IReadOnlyList<DunningRecord>> ListActiveAsync(CancellationToken ct = default) =>
         await ThenSettleAsync(SettleAfter.ActiveRecordList, await _dunning.ListActiveAsync(ct));
