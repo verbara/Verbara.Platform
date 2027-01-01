@@ -10,7 +10,8 @@
   The CLI (Verbara.Platform.Cli, a tool outside the shipped images) is excluded for the
   same reason: its only tests (cli-migrate-prints-migration-notices, #711) run it as a
   process from Storage.Postgres.Tests, so the unit subset would count it at 0%. It was
-  not in the report before either: no test project referenced it.
+  not in the report before either: no test project referenced it. The RbacReseed tool is
+  excluded for the same reason (rbac-reseed-reaches-every-platform-admin).
   See docs/specs/2026-06-14-coverage-ratchet-pilot.md.
 -->
 <RunSettings>
@@ -20,7 +21,7 @@
         <Configuration>
           <Format>cobertura</Format>
           <ExcludeByAttribute>GeneratedCodeAttribute,CompilerGeneratedAttribute,ExcludeFromCodeCoverageAttribute</ExcludeByAttribute>
-          <Exclude>[*.Tests]*,[*.Tests.*]*,[Verbara.Platform.Storage.Postgres]*,[Verbara.Platform.Identity.Redis]*,[Verbara.Platform.Cli]*</Exclude>
+          <Exclude>[*.Tests]*,[*.Tests.*]*,[Verbara.Platform.Storage.Postgres]*,[Verbara.Platform.Identity.Redis]*,[Verbara.Platform.Cli]*,[RbacReseed]*</Exclude>
           <ExcludeByFile>**/Migrations/*.cs</ExcludeByFile>
           <SkipAutoProps>true</SkipAutoProps>
         </Configuration>

@@ -101,10 +101,7 @@ public static class DefaultTenantRole
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var templateId in TemplatesGrantedWith(role))
         {
-            ids.Add(templateId);
-            ids.Add($"role_{templateId}_{tenantId.Value}");
-            if (SetupRoleIdFor(templateId, tenantId) is { } setupRoleId)
-                ids.Add(setupRoleId);
+            ids.UnionWith(CopyRoleIdsFor(templateId, tenantId));
             if (templateNames.TryGetValue(templateId, out var name))
                 names.Add(name);
         }
@@ -128,8 +125,21 @@ public static class DefaultTenantRole
         _ => null,
     };
 
-    private static string? SetupRoleIdFor(string templateId, TenantId tenantId) =>
-        SetupRoleIdPrefixFor(templateId) is { } prefix ? prefix + tenantId.Value : null;
+    /// <summary>
+    /// The ids the product gives the copy of <paramref name="templateId"/> in <paramref name="tenantId"/>: the
+    /// template id, the provisioned <c>role_{template}_{tenant}</c> and, for a template setup copies, the id setup
+    /// gives it (<see cref="SetupRoleIdPrefixFor"/>). An id alone does not say that the role is still that copy: an
+    /// administrator can rename it and change its permissions.
+    /// </summary>
+    public static IReadOnlyList<string> CopyRoleIdsFor(string templateId, TenantId tenantId)
+    {
+        ArgumentNullException.ThrowIfNull(templateId);
+
+        var provisionedId = $"role_{templateId}_{tenantId.Value}";
+        return SetupRoleIdPrefixFor(templateId) is { } prefix
+            ? [templateId, provisionedId, prefix + tenantId.Value]
+            : [templateId, provisionedId];
+    }
 
     /// <summary>
     /// Grants <paramref name="userId"/> the tenant role <paramref name="role"/> maps to, cloning the role

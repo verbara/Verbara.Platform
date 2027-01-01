@@ -188,7 +188,7 @@ public sealed class RbacSeedIntegrityTests
 
         await SeedRbacAsync(dataSource)();
 
-        var stored = await ReadTemplateGrantsAsync(dataSource, RoleTemplateSeeder.PlatformAdminRoleId);
+        var stored = await ReadTemplateGrantsAsync(dataSource, RoleTemplateSeeder.PlatformAdminTemplateId);
 
         stored.Should().NotBeEmpty(
             "platform_admin is the last-but-three template emitted, so it is the first casualty of " +

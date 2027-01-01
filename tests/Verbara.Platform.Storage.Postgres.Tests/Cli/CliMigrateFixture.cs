@@ -71,10 +71,14 @@ public sealed class CliMigrateFixture : IAsyncLifetime
     }
 
     /// <summary>Runs <c>Verbara.Platform.Cli</c> with <paramref name="arguments"/> and returns its exit code and output.</summary>
-    public static async Task<CliRun> RunCliAsync(params string[] arguments)
+    public static Task<CliRun> RunCliAsync(params string[] arguments) =>
+        RunToolAsync("Verbara.Platform.Cli.dll", arguments);
+
+    /// <summary>How to start a console tool this project references, as its own process with its output redirected.</summary>
+    public static ProcessStartInfo ToolStartInfo(string assembly, params string[] arguments)
     {
-        var cli = Path.Join(AppContext.BaseDirectory, "Verbara.Platform.Cli.dll");
-        File.Exists(cli).Should().BeTrue("the test project references the CLI, so its build output carries it");
+        var cli = Path.Join(AppContext.BaseDirectory, assembly);
+        File.Exists(cli).Should().BeTrue("the test project references the tool, so its build output carries it");
 
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
@@ -82,11 +86,19 @@ public sealed class CliMigrateFixture : IAsyncLifetime
             RedirectStandardError = true,
             UseShellExecute = false,
         };
+        // A tool takes its connection string from the arguments only, whatever the shell that runs the tests exports.
+        start.Environment.Remove("CONNECTION_STRING");
         start.ArgumentList.Add(cli);
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
 
-        using var process = Process.Start(start)!;
+        return start;
+    }
+
+    /// <summary>Runs a console tool this project references, as its own process, until it ends.</summary>
+    public static async Task<CliRun> RunToolAsync(string assembly, params string[] arguments)
+    {
+        using var process = Process.Start(ToolStartInfo(assembly, arguments))!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
@@ -96,7 +108,7 @@ public sealed class CliMigrateFixture : IAsyncLifetime
         }
         catch (OperationCanceledException)
         {
-            // A hung CLI must not outlive the test run.
+            // A hung tool must not outlive the test run.
             process.Kill(entireProcessTree: true);
             throw;
         }

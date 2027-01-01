@@ -8,6 +8,8 @@
     <ProjectReference Include="..\..\src\Verbara.Platform.Switchboard\Verbara.Platform.Switchboard.csproj" />
     <!-- cli-migrate-prints-migration-notices (#711): CliMigrateNoticeTests run the built CLI as its own process. -->
     <ProjectReference Include="..\..\tools\Verbara.Platform.Cli\Verbara.Platform.Cli.csproj" />
+    <!-- rbac-reseed-reaches-every-platform-admin: RbacReseedCommandTests run the built tool as its own process. -->
+    <ProjectReference Include="..\..\tools\RbacReseed\RbacReseed.csproj" />
   </ItemGroup>
 
   <ItemGroup>

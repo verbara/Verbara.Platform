@@ -3,13 +3,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>Verbara.Platform.Tools.RbacReseed</RootNamespace>
-    <Description>R5.2 PC.3 (B.7) — Re-seed the platform_admin role permissions for existing tenants when the canonical RBAC catalog grows.</Description>
+    <Description>Adds to the Platform Admin roles that already exist the permissions their template gained (Platform/ADR-0037).</Description>
     <IsPackable>false</IsPackable>
-    <IsAotCompatible>false</IsAotCompatible>
-    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
-    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
-    <EnableAotAnalyzer>false</EnableAotAnalyzer>
-    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
   </PropertyGroup>
 
   <ItemGroup>
