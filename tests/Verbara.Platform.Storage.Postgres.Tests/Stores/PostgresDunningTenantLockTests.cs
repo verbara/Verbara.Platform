@@ -109,7 +109,7 @@ public sealed class PostgresDunningTenantLockTests(BillingSettlementFixture fixt
             cmd.Parameters.Add(new NpgsqlParameter("Holder", holder));
             if ((bool)(await cmd.ExecuteScalarAsync())!)
                 return;
-            await Task.Delay(100);
+            await Task.Delay(100); // fence-allow: LOOP-DRIVER — bounded poll until pg_blocking_pids shows the write waiting on the holder
         }
 
         write.IsCompleted.Should().BeFalse("the write must wait for the transaction that holds the tenant's row");

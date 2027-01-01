@@ -221,7 +221,7 @@ public sealed class PostgresTenantDunningOverlapTests(BillingSettlementFixture f
                 return;
             }
 
-            await Task.Delay(50);
+            await Task.Delay(50); // fence-allow: LOOP-DRIVER — bounded poll until pg_stat_activity shows the second writer waiting for a lock
         }
 
         if (!_second.IsCompleted)
