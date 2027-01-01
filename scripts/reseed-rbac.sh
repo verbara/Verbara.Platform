@@ -12,19 +12,23 @@
 #   ./scripts/reseed-rbac.sh --all --apply --only perm-a,perm-b # limit the permissions
 #   ./scripts/reseed-rbac.sh --help                             # every option
 #
-# Reads CONNECTION_STRING from env or .env if present. The CLI also accepts
-# --connection / -c overrides which are forwarded to the tool.
+# Reads CONNECTION_STRING from the environment, or else from .env if present. The
+# CLI also accepts --connection / -c overrides which are forwarded to the tool.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-# Allow .env override (only if no explicit --connection passed).
+# A value that is already set wins over .env. Only this variable is exported: the
+# build that `dotnet run` starts reads environment variables as properties.
+GIVEN_CONNECTION_STRING="${CONNECTION_STRING:-}"
 if [[ -f "${ROOT_DIR}/.env" ]]; then
   # shellcheck disable=SC1091
   source "${ROOT_DIR}/.env"
 fi
+CONNECTION_STRING="${GIVEN_CONNECTION_STRING:-${CONNECTION_STRING:-}}"
+export CONNECTION_STRING
 
 # Skip the connection guard for help/no-args paths so usage is always printable.
 NEEDS_CONN=true
