@@ -531,6 +531,10 @@ jobs:
       # in `AOT Publish (Api)`; a check that cannot fail reads there exactly like a clean stop.
       - name: Run graceful-stop check unit tests
         run: bash scripts/tests/test_check_graceful_stop.sh
+      # Verified-stack start check, with a stub in place of the Api: one case per failure, and the proof that the binary
+      # gets the settings of docker/docker-compose.verified.yml and no other. Calls `docker compose config` only.
+      - name: Run verified-stack start check unit tests
+        run: bash scripts/tests/test_check_verified_stack_start.sh
 
   # AOT-at-PR gate (verbara-meta/ADR-0012 gate #1): run the REAL Native AOT publish
   # of Verbara.Platform.Api on every PR and fail on any IL trim/AOT warning. Until now
@@ -551,7 +555,8 @@ jobs:
     # false-fail without masking a genuine hang.
     timeout-minutes: 30
     # The stop check below needs a host that reaches the cluster transport, and Postgres
-    # alone gets it there: no Asterisk, no licence. Same image as build-and-test.
+    # alone gets it there: no Asterisk, no licence. Same image as build-and-test. Redis is
+    # for the verified-stack check: that stack hands the Api one.
     services:
       postgres:
         image: postgres:18-alpine
@@ -563,6 +568,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -636,6 +650,16 @@ jobs:
           Services__ServiceKey="$(openssl rand -hex 32)"
           export Services__ServiceKey
           bash "$GITHUB_WORKSPACE/scripts/check-graceful-stop.sh" ./Verbara.Platform.Api http://127.0.0.1:8099 60
+
+      - name: Start of the published binary with the verified stack's settings
+        # The same binary, started with the environment docker/docker-compose.verified.yml renders from
+        # docker/.env.verified.example and nothing else, must become ready. It fails when the Api refuses to start
+        # without a setting those two files do not name: add it there, never here. Fast static counterpart for every
+        # stack: scripts/check-env-example-startup-settings.py (Invariant Gates).
+        env:
+          VERIFIED_STACK_POSTGRES: "Host=127.0.0.1;Port=5432;Database=platform_ci;Username=platform_ci;Password=platform_ci"
+          VERIFIED_STACK_REDIS: 127.0.0.1:6379
+        run: bash scripts/check-verified-stack-start.sh src/Verbara.Platform.Api/bin/Release/net10.0/linux-x64/publish/Verbara.Platform.Api
 
   # Endpoint invariant gates (verbara-meta/ADR-0012 Ola 2 — gates #6 + #9). Two
   # deterministic checks with no model in the loop, both freeze-current/ratchet:
