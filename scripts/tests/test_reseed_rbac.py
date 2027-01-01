@@ -63,6 +63,77 @@ class ReseedRbacScriptTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("args=run --project tools/RbacReseed -- --tenants a,b --apply --connection Host=from-argument\n", run.stdout)
 
+    def test_dotenv_is_not_read_when_the_shell_or_an_argument_gives_the_value(self):
+        for name, args, exported in (("shell", ["--all"], "Host=given"), ("argument", ["--all", "-c", "Host=given"], None)):
+            with self.subTest(name):
+                run = self._run(*args, dotenv="APP_NAME=My App\nX=$undefined\nCONNECTION_STRING='open\n", exported=exported)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(run.stderr, "")
+                self.assertIn("Host=given", run.stdout)
+
+    def test_dotenv_is_never_executed(self):
+        lines = "APP_NAME=My App\nX=$undefined\necho executed\n$(echo executed)\nexit 7\n"
+        run = self._run("--all", dotenv=f"{lines}CONNECTION_STRING='Host=h'\n{lines}")
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertIn("connection=Host=h\n", run.stdout)
+        self.assertNotIn("executed", run.stdout)
+
+    def test_dotenv_value_is_taken_as_text(self):
+        plain = "Host=h;User Id=u;Password=my p=w;Database=x"
+        for line, expected in (
+            (plain, plain),
+            (f'"{plain}"', plain),
+            (f"'{plain}'", plain),
+            (f"  '{plain}'  ", plain),
+            (f"'{plain}' # it's the main one", plain),
+            (r"""'Password=a b$c=d"e`f\g;Database=x'""", r"""Password=a b$c=d"e`f\g;Database=x"""),
+            ("'Password=${NAME}$(id);Database=x'", "Password=${NAME}$(id);Database=x"),
+            ("\"Password='a;b';Database=x\"", "Password='a;b';Database=x"),
+            ("Password='a;b';Database=x", "Password='a;b';Database=x"),
+            ("'Password=a'b;Database=x'", "Password=a'b;Database=x"),
+            ("Password=a#b;Database=x", "Password=a#b;Database=x"),
+        ):
+            for end in ("\n", "\r\n", ""):
+                with self.subTest(line=line, end=end):
+                    run = self._run("--all", dotenv=f"CONNECTION_STRING={line}{end}")
+                    self.assertEqual((run.returncode, run.stderr), (0, ""))
+                    self.assertIn(f"connection={expected}\n", run.stdout)
+
+    def test_last_dotenv_line_wins_and_a_comment_is_not_one(self):
+        run = self._run("--all", dotenv=(
+            "CONNECTION_STRING='Host=first'\n  export  CONNECTION_STRING='Host=last'\n"
+            "#CONNECTION_STRING='Host=comment'\nPG_CONNECTION_STRING='Host=other'\n"))
+        self.assertIn("connection=Host=last\n", run.stdout)
+
+    def test_dotenv_value_a_shell_would_have_changed_is_refused_without_showing_it(self):
+        for line in (
+            "Host=h;Password=${SECRETVAR};Database=x",
+            '"Host=h;Password=$SECRETVAR;Database=x"',
+            '"Host=h;Password=sec$(SECRET)ret;Database=x"',
+            '"Host=h;Password=sec`SECRET`ret;Database=x"',
+            r'"Host=h;Password=sec\"SECRET;Database=x"',
+            r"Host=h;Password=sec\ SECRET;Database=x",
+            "'Host=h;Password='\"$SECRETVAR\"';Database=x'",
+            r"'Host=h;Password=sec'\''SECRET;Database=x'",
+            "'Host=h;Password=sec SECRET;Database=x",
+            "\"Host=h;Password=sec SECRET;Database=x'",
+            "'Host=h;Password=sec'SECRET",
+            "Host=h;Password=sec #SECRET;Database=x",
+        ):
+            with self.subTest(line=line):
+                run = self._run("--all", dotenv=f"CONNECTION_STRING={line}\n")
+                self.assertEqual(run.returncode, 1)
+                self.assertEqual(run.stdout, "", "the command did not run")
+                self.assertIn("single quotes", run.stderr)
+                for part in ("SECRET", "sec", "Host=h"):
+                    self.assertNotIn(part, run.stderr)
+
+    def test_usage_needs_no_connection_string(self):
+        for args in ([], ["--help"], ["--all", "-h"]):
+            with self.subTest(args=args):
+                run = self._run(*args, dotenv="CONNECTION_STRING='open\n")
+                self.assertEqual((run.returncode, run.stderr), (0, ""))
+
 
 if __name__ == "__main__":
     unittest.main()
