@@ -26,7 +26,8 @@ default). A service with an `env_file:` passes a required key when it is in one 
 (the operator's file, or its `.example` copy when the operator's own is not in the tree) or in the service's
 `environment:`; an empty placeholder is the operator's to fill, but a value the Api's production check refuses fails,
 whether it is in the env file (or its `.example`) or set inline in `environment:` (the service key: one of
-ServiceKeyPolicy.ShippedKeys, or shorter than ServiceKeyPolicy.MinimumBytes bytes of UTF-8). A setting needed while a switch is true is checked even
+ServiceKeyPolicy.ShippedKeys, or shorter than ServiceKeyPolicy.MinimumBytes bytes of UTF-8; a list such as
+CORS_ORIGINS: one that holds an item the block tests with `x.Contains("*")`). A setting needed while a switch is true is checked even
 when the file leaves the switch off: the file must carry a line for the switch and one for each such setting, set or
 commented out (`# Key=`), so the operator who turns the switch on finds them next to it; when the file sets the switch
 to true, each setting must have a value (an empty `Key=`, or one that interpolates to empty, fails, as the service
@@ -44,16 +45,25 @@ has no line for its variable; or when the value is empty, the check refuses an e
 (`string.IsNullOrEmpty(x)` in the production block, not as a condition) and only `${VAR:?...}` makes compose refuse
 it first (`${VAR}`, `${VAR:-}` and `${VAR?...}` start the service empty when the example leaves VAR empty). Otherwise
 a variable the example lists, set, empty or commented out, is the operator's to fill, as an empty `Key=` in an
-env_file is. A key the check refuses empty whatever else is set (the service key) that the service does not set
-inline, with no value in the Api's appsettings.json, fails: the service would stop at start. Any other required key the
-service does not set inline, and the switch settings, are left to the service's own defaults. A service with neither `build:` nor `image:` is an overlay and is left to the file
-it is layered on.
+env_file is.
+
+A key such a service leaves out is not left to the service's own default when the check refuses that default. It fails:
+  - when the key is needed whatever else is set, appsettings.json gives it no value the check takes, and the check
+    refuses it empty (the service key) or refuses the literal the code falls back to (`?? new[] { "*" }` with
+    `x.Contains("*")`: CORS_ORIGINS);
+  - when the key is needed only while another has a value (the AMI user and password, while the host is set), and that
+    other value comes from appsettings.json or from the file itself. Setting the pair, or the host empty, fixes it;
+  - when the file takes that other value from a variable, whatever the example gives it: each dependent key must come
+    from variables the example lists, or an operator who fills the host has nowhere to put the credentials. A host
+    variable compose requires (`${VAR?...}`) must be in the example too.
+Any other required key the service does not set inline, and the switch settings, are left to the service's own defaults.
+A service with neither `build:` nor `image:` is an overlay and is left to the file it is layered on.
 Each failure line names the file, the service, the setting, where the code requires it and what to add.
 
 The production block hands the service key to `ServiceKeyPolicy.RefusalFor(x)`; the policy's lists are read from
 src/Verbara.Platform.Api/ServiceKeyPolicy.cs (`MinimumBytes = N`, the string literals of `ShippedKeys = [...]`).
 
-Limits: a key is found only through the `builder.Configuration["Key"]` indexer; a refusal that reads its key with
+Limits: a code default is seen only as a string literal after `??` in the statement that reads the key. A key is found only through the `builder.Configuration["Key"]` indexer; a refusal that reads its key with
 GetValue, GetConnectionString or GetSection is not seen. Refusals outside the production block (such as the Api's
 ConnectionStrings:Postgres) are left to scripts/check-compose-postgres-password.py.
 
@@ -118,6 +128,8 @@ _REQUIRE = re.compile(r"\bRequire\(\s*\w+\s*,\s*\$?\"([^\"]+)\"")
 _INDEX = re.compile(r"\{[^}]*\}")
 _REFUSED_LITERAL = re.compile(r"\b(\w+)\s*==\s*\"([^\"]*)\"")
 _REFUSED_EMPTY = re.compile(r"(!\s*)?\bstring\.IsNullOr(?:Empty|WhiteSpace)\(\s*(\w+)\s*\)")
+_REFUSED_ITEM = re.compile(r"(!\s*)?\b(\w+)\.Contains\(\s*\"([^\"]+)\"")
+_SPLIT = re.compile(r"\.Split\(\s*(?:'(.)'|\"(.)\")")
 _POLICY_CALL = re.compile(r"\bServiceKeyPolicy\.RefusalFor\(\s*(\w+)\s*\)")
 _POLICY_MINIMUM = re.compile(r"\bMinimumBytes\s*=\s*(\d+)\s*;")
 _POLICY_SHIPPED = re.compile(r"\bShippedKeys\s*=\s*\[(.*?)\]\s*;", re.DOTALL)
@@ -129,7 +141,7 @@ class Requirement:
     `switch` a key whose true value it applies under (the env file must still list it while the switch is off)."""
 
     def __init__(self, key, where, when=None, production=False, switch=None, refused=(), refuses_empty=False,
-                 shipped=(), min_bytes=0):
+                 shipped=(), min_bytes=0, refused_items=(), separator=None, fallbacks=()):
         self.key = key
         self.where = where
         self.when = when
@@ -139,6 +151,10 @@ class Requirement:
         self.refuses_empty = refuses_empty  # the check tests it with string.IsNullOrEmpty (not as a condition)
         self.shipped = frozenset(shipped)  # keys ServiceKeyPolicy refuses as shipped by this repository
         self.min_bytes = min_bytes  # ServiceKeyPolicy's minimum length in UTF-8 bytes, 0 when no policy applies
+        self.refused_items = tuple(refused_items)  # texts the check refuses the value to contain (`x.Contains("*")`)
+        self.separator = separator  # the code splits the value on it, so Contains compares whole items
+        # The code falls back to a literal (`?? "literal"`) the check refuses: leaving the key out stops the service.
+        self.default_refused = any(f and self.refusal(f) for f in fallbacks)
 
     def refusal(self, value):
         """Why the production check refuses this non-empty value, as words after the setting's name, or None. The
@@ -149,7 +165,16 @@ class Requirement:
             return "set to a key this repository has shipped"
         if self.min_bytes and len(value.encode("utf-8")) < self.min_bytes:
             return f"shorter than {self.min_bytes} bytes"
+        held = value.split(self.separator) if self.separator else value
+        for item in self.refused_items:
+            if item in held:
+                return f"containing '{item}'"
         return None
+
+    @property
+    def filled_with(self):
+        """What the operator fills the key with, as words in a fix."""
+        return "a generated key (openssl rand -hex 32)" if self.shipped or self.min_bytes else "a value it accepts"
 
     @property
     def env_name(self):
@@ -179,6 +204,13 @@ def _block(text, brace):
 
 def _line_of(text, index):
     return text.count("\n", 0, index) + 1
+
+
+def _statement(text, start):
+    """The statement at `start`, up to its `;` outside a string."""
+    masked = _STRING.sub(lambda m: " " * len(m.group(0)), text[start:])
+    end = masked.find(";")
+    return text[start:start + end] if end >= 0 else text[start:]
 
 
 def api_production_requirements(root):
@@ -232,6 +264,17 @@ def api_production_requirements(root):
     for lm in _REFUSED_LITERAL.finditer(body):
         if lm.group(1) in var_keys:
             refused.setdefault(var_keys[lm.group(1)][0], set()).add(lm.group(2))
+    # `x.Contains("value")`: the check refuses a value that holds it, as one whole item when the code splits the value.
+    refused_items = {}
+    for cm in _REFUSED_ITEM.finditer(body):
+        if not cm.group(1) and cm.group(2) in var_keys:
+            refused_items.setdefault(var_keys[cm.group(2)][0], []).append(cm.group(3))
+    separators, fallbacks = {}, {}
+    for key, defined_at in var_keys.values():
+        statement = _statement(text, defined_at)
+        split = _SPLIT.search(statement)
+        separators[key] = (split.group(1) or split.group(2)) if split else None
+        fallbacks[key] = [m_.group(0)[1:-1] for m_ in _STRING.finditer(statement.partition("??")[2])]
     # `string.IsNullOrEmpty(x)` (not negated, so not a condition): the check refuses an empty value of x's key.
     refuses_empty = {var_keys[em.group(2)][0] for em in _REFUSED_EMPTY.finditer(body)
                      if not em.group(1) and em.group(2) in var_keys}
@@ -242,7 +285,9 @@ def api_production_requirements(root):
             policy[var_keys[pm.group(1)][0]] = service_key_policy(root)
     return [Requirement(key, f"the production check, {API_PROGRAM.replace(os.sep, '/')}:{line}", when, production=True,
                         refused=refused.get(key, ()), refuses_empty=key in refuses_empty,
-                        shipped=policy.get(key, ((), 0))[0], min_bytes=policy.get(key, ((), 0))[1])
+                        shipped=policy.get(key, ((), 0))[0], min_bytes=policy.get(key, ((), 0))[1],
+                        refused_items=refused_items.get(key, ()), separator=separators.get(key),
+                        fallbacks=fallbacks.get(key, ()))
             for key, (when, line) in sorted(found.items())]
 
 
@@ -371,10 +416,11 @@ def _read_variables(path):
 def check_inline(rel, name, kind, service, root, requirements, example):
     """A service that passes its settings inline (`environment:` with `${VAR:-default}`), interpolated with the stack's
     example as an operator copies it. Returns (checked, failure lines); a setting the service does not set inline is
-    left to its own defaults."""
+    left to its own default unless the production check refuses that default."""
     env = {str(k).lower(): (str(k), None if v is None else str(v)) for k, v in _env(service).items()}
     values, listed = _read_variables(example) if example else ({}, set())
     shown = os.path.relpath(example, root).replace(os.sep, "/") if example else None
+    example_name = shown or f"the stack's .env example (.env.<name>.example next to {rel})"
 
     def value_of(raw):
         try:
@@ -390,26 +436,23 @@ def check_inline(rel, name, kind, service, root, requirements, example):
             continue
         if req.production and environment not in ("", "Production"):
             continue
-        if req.env_name.lower() not in env:
-            # Not set inline and no env_file: the service starts without it unless appsettings gives it a value. A
-            # key the check refuses empty, needed whatever else is set, then stops the service at start.
-            if (req.refuses_empty and req.when is None
-                    and not (kind == "api" and _appsettings_value(root, req.key))):
+        default = _appsettings_value(root, req.key) if kind == "api" else None
+        if req.when is not None:
+            applies, found = check_condition(rel, name, req, env, values, listed, example_name, default,
+                                             _appsettings_value(root, req.when) if kind == "api" else None)
+            checked = checked or applies or bool(found)
+            failures += [line for line in found if line not in failures]  # one host, several dependent keys
+            if not applies or found:
+                continue
+        elif req.env_name.lower() not in env:
+            # Not set inline and no env_file: the service starts on appsettings' value, else on the code's default.
+            if req.refusal(default) if default else req.refuses_empty or (default is None and req.default_refused):
                 checked = True
-                example_name = shown or f"the stack's .env example (.env.<name>.example next to {rel})"
-                failures.append(f"{rel}: {name} refuses to start without {req.env_name} ({req.where}), and {rel} "
+                why = ", whose own default it refuses" if req.default_refused else ""
+                failures.append(f"{rel}: {name} refuses to start without {req.env_name}{why} ({req.where}), and {rel} "
                                 f"does not set it; set it inline from a variable compose refuses to start without "
                                 f"(${{VAR:?...}}) and list that variable in {example_name}")
             continue
-        if req.when is not None:
-            when = env.get(req.when.replace(":", "__").lower())
-            if when is None:
-                when_set = bool(_appsettings_value(root, req.when)) if kind == "api" else False
-            else:
-                when_value = value_of(when[1]) if when[1] is not None else None
-                when_set = when_value is None or bool(when_value)
-            if not when_set:
-                continue
         checked = True
         raw = env[req.env_name.lower()][1]
         if raw is None:
@@ -428,15 +471,14 @@ def check_inline(rel, name, kind, service, root, requirements, example):
         bare = value.strip().strip("\"'")
         refusal = req.refusal(bare) if bare else None
         if refusal is not None and bare not in req.refused:
-            example_name = shown or "the stack's .env example"
             if not names:
                 fix = "set it from a variable the stack's .env example names, ${VAR:?...}"
             elif re.search(r"\$\{" + re.escape(names[0]) + r":\?", raw):
-                fix = (f"leave {names[0]}= empty in {example_name} for the operator to fill with a generated key "
-                       "(openssl rand -hex 32)")
+                fix = (f"leave {names[0]}= empty in {example_name} for the operator to fill with "
+                       f"{req.filled_with}")
             else:
                 fix = (f"make compose refuse to start without {names[0]} (${{{names[0]}:?...}}), list {names[0]}= in "
-                       f"{example_name} and generate it (openssl rand -hex 32)")
+                       f"{example_name} and fill it with {req.filled_with}")
             failures.append(f"{rel}: {name} refuses to start with {req.env_name} {refusal} ({req.where}), and {rel} "
                             f"sets it that way (read with {where}); {fix}")
         elif value in req.refused:
@@ -458,6 +500,51 @@ def check_inline(rel, name, kind, service, root, requirements, example):
                             f"empty, and {where} has no {missing} line; add {missing}= to it with a comment on what "
                             f"it is")
     return checked, failures
+
+
+def check_condition(rel, name, req, env, values, listed, example_name, default, when_default):
+    """A key needed only while another (`req.when`, the AMI host) has a value. Returns (applies, failure lines): applies
+    when the key is set inline and the other one has a value in the file as copied, so its own value must be judged."""
+    when_name = req.when.replace(":", "__")
+    when = env.get(when_name.lower())
+    needs = f"{rel}: {name} refuses to start without {req.env_name} while {when_name} is set ({req.where})"
+    variables = []
+    if when is None:
+        when_set = bool(when_default)
+    else:
+        variables = [a or b for a, b in _VARIABLE.findall(when[1] or "")]
+        try:
+            when_set = when[1] is None or bool(interpolate(when[1], values))
+        except Refused as e:
+            when_set = True
+            if str(e) not in listed:
+                return False, [f"{rel}: {name} sets {when_name} from {e}, compose refuses to start without {e}, and "
+                               f"{example_name} has no {e} line; add {e}= to it with a comment on what it is"]
+    if not when_set and not variables:
+        return False, []
+    nowhere = (f"{when_name} comes from {', '.join(variables)}, so an operator who fills it must find this one next to "
+               f"it; set it from a variable and list that variable in {example_name}")
+    if req.env_name.lower() not in env:
+        if default:
+            return False, []
+        if variables:
+            fix = nowhere
+        else:
+            source = f"{API_APPSETTINGS.replace(os.sep, '/')} sets {when_name}; " if when is None else ""
+            fix = (f"{source}set {req.env_name} from a variable listed in {example_name}, or set {when_name} empty to "
+                   f"run without it")
+        return False, [f"{needs}, and {rel} does not set it; {fix}"]
+    if when_set:
+        return True, []
+    raw = env[req.env_name.lower()][1]
+    if raw is None:
+        return False, []  # `KEY` with no value: passed through from the shell that runs compose
+    names = [a or b for a, b in _VARIABLE.findall(raw)]
+    unlisted = [n for n in names if n not in listed]
+    if names and not unlisted:
+        return False, []
+    got = f"takes it from {', '.join(unlisted)}, which {example_name} does not list" if unlisted else "fixes its value"
+    return False, [f"{needs}, and {rel} {got}; {nowhere}"]
 
 
 def check_service(rel, name, service, compose_dir, root, requirements, example=None):
@@ -536,8 +623,7 @@ def _check_env_file_value(rel, name, req, inline, from_file, shown):
     if refusal is None:
         return []
     return [f"{rel}: {name} refuses to start with {req.env_name} {refusal} ({req.where}), and {source} that way; "
-            f"leave {req.env_name}= empty in the tracked file for the operator to fill with a generated key "
-            "(openssl rand -hex 32)"]
+            f"leave {req.env_name}= empty in the tracked file for the operator to fill with {req.filled_with}"]
 
 
 def _has_value(seen, key):

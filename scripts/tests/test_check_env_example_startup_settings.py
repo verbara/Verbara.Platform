@@ -261,14 +261,18 @@ class CheckEnvExampleStartupSettingsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("mail reads Imap__Enabled", r.stdout)
 
-    def test_a_stack_without_env_file_that_sets_the_service_key_inline_is_left_its_other_defaults(self):
-        # CORS_ORIGINS and the AMI pair are not set inline: the Api starts on its own defaults for them.
+    def test_a_stack_without_env_file_that_sets_only_the_service_key_fails_for_the_defaults_the_api_refuses(self):
+        # docker/docker-compose.verified.yml of v2.45.0: CORS_ORIGINS falls back to `*` in Program.cs and the AMI host
+        # comes from appsettings.json with no credentials, so the Api refuses its own defaults for both.
         api = _service("platform-api", "Dockerfile", env_file=None,
                        environment=["ASPNETCORE_ENVIRONMENT=Production", "Services__ServiceKey=${SERVICE_KEY:?set it}"])
         self._stack(api + _MAIL_SVC, example=_COMPLETE)
         self._write("docker/.env.production.example", _COMPLETE.replace("Services__ServiceKey=", "SERVICE_KEY="))
         r = self._run()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        for key in ("CORS_ORIGINS", "Asterisk__Ami__Username", "Asterisk__Ami__Password"):
+            self.assertIn(f"docker/docker-compose.production.yml: platform-api refuses to start without {key}", r.stdout)
+        self.assertNotIn("without Services__ServiceKey", r.stdout)
 
     def test_a_stack_without_env_file_that_never_sets_the_service_key_fails(self):
         # docker/docker-compose.verified.yml before it set one: the Api, in Production, stops at start.
@@ -453,10 +457,15 @@ class CheckEnvExampleStartupSettingsTests(unittest.TestCase):
     # A stack that passes its settings inline (#689): docker/docker-compose.full.yml sets Services__ServiceKey from
     # ${SERVICE_KEY:-<the default the Api refuses>}, and an operator copies docker/.env.full.example to run it.
     def _inline(self, environment, example=None, rel="docker/docker-compose.full.yml",
-                example_rel="docker/.env.full.example"):
+                example_rel="docker/.env.full.example", leave_out=()):
         if not any(e.startswith("Services__ServiceKey") for e in environment):
             # Passed through from the shell that runs compose, so the case's own setting is the only one in question.
             environment = environment + ["Services__ServiceKey"]
+        # The Api refuses its own defaults for these two, so a case that is not about them gives them a value it takes.
+        if not any(e.startswith("CORS_ORIGINS") for e in environment) and "CORS_ORIGINS" not in leave_out:
+            environment = environment + ["CORS_ORIGINS=https://console.example.test"]
+        if not any(e.startswith("Asterisk__Ami__Hostname") for e in environment) and "Asterisk__Ami__Hostname" not in leave_out:
+            environment = environment + ["Asterisk__Ami__Hostname="]
         api = _service("platform-api", "Dockerfile", env_file=None,
                        environment=["ASPNETCORE_ENVIRONMENT=Production"] + environment)
         self._write(rel, "services:\n" + api)
@@ -602,6 +611,135 @@ class CheckEnvExampleStartupSettingsTests(unittest.TestCase):
         # Only the service key (passed through from the shell) is checked: the AMI pair is not, with no hostname.
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("refuses to start without Asterisk__Ami__Password", r.stdout)
+
+    # A setting the file leaves out, whose own default the Api refuses (the-verified-stack-starts-as-shipped).
+    def test_an_inline_stack_that_leaves_out_a_key_whose_code_default_is_refused_fails(self):
+        self._inline([], leave_out=("CORS_ORIGINS",))
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("docker/docker-compose.full.yml: platform-api refuses to start without CORS_ORIGINS", r.stdout)
+        self.assertIn("src/Verbara.Platform.Api/Program.cs:3", r.stdout)
+        self.assertNotIn("Asterisk__Ami", r.stdout)
+
+    def test_the_refused_code_default_is_read_from_the_code(self):
+        # The same file passes when the code falls back to a value the production block takes, and when the block
+        # refuses another value than the fallback.
+        for old, new in (('new[] { "*" }', 'new[] { "https://default.example.test" }'),
+                         ('corsOrigins.Contains("*")', 'corsOrigins.Contains("http://insecure")')):
+            with self.subTest(new=new):
+                self.assertIn(old, _PROGRAM)
+                self._write("src/Verbara.Platform.Api/Program.cs", _PROGRAM.replace(old, new))
+                self._inline([], leave_out=("CORS_ORIGINS",))
+                r = self._run()
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_refused_code_default_passes_when_appsettings_sets_the_key(self):
+        self._write("src/Verbara.Platform.Api/appsettings.json", '{ "CORS_ORIGINS": "https://console.example.test" }\n')
+        self._inline([], leave_out=("CORS_ORIGINS",))
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_appsettings_value_the_check_refuses_fails_like_the_code_default(self):
+        self._write("src/Verbara.Platform.Api/appsettings.json", '{ "CORS_ORIGINS": "*" }\n')
+        self._inline([], leave_out=("CORS_ORIGINS",))
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api refuses to start without CORS_ORIGINS", r.stdout)
+
+    def test_an_inline_stack_may_leave_the_pair_out_when_appsettings_sets_it(self):
+        self._write("src/Verbara.Platform.Api/appsettings.json",
+                    '{ "Asterisk": { "Ami": { "Hostname": "localhost", "Username": "u", "Password": "p" } } }\n')
+        self._inline([], leave_out=("Asterisk__Ami__Hostname",))
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_inline_value_that_contains_a_refused_item_fails(self):
+        for raw in ("*", "${CORS_ORIGINS:-*}", "https://console.example.test,*"):
+            with self.subTest(raw=raw):
+                self._inline(["CORS_ORIGINS=" + raw], example="CORS_ORIGINS=\n")
+                r = self._run()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("platform-api refuses to start with CORS_ORIGINS", r.stdout)
+                self.assertNotIn("openssl", r.stdout)
+
+    def test_an_inline_value_that_holds_the_refused_text_inside_an_item_passes(self):
+        # Program.cs splits the value, so `Contains("*")` compares whole origins.
+        self._inline(["CORS_ORIGINS=https://*.example.test"])
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_env_file_branch_a_value_that_contains_a_refused_item_fails(self):
+        self._stack(_API, example=_COMPLETE.replace("CORS_ORIGINS=https://your-domain.com", "CORS_ORIGINS=*"))
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("platform-api refuses to start with CORS_ORIGINS", r.stdout)
+        self.assertIn("docker/.env.production.example", r.stdout)
+        self.assertNotIn("openssl", r.stdout)
+
+    def test_an_inline_stack_that_leaves_out_the_pair_appsettings_makes_necessary_fails(self):
+        self._inline([], leave_out=("Asterisk__Ami__Hostname",))
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        for key in ("Asterisk__Ami__Username", "Asterisk__Ami__Password"):
+            self.assertIn(f"platform-api refuses to start without {key} while Asterisk__Ami__Hostname is set", r.stdout)
+        # Both ways out: the pair, or an empty host.
+        self.assertIn("or set Asterisk__Ami__Hostname empty", r.stdout)
+        self.assertNotIn("CORS_ORIGINS", r.stdout)
+
+    def test_an_inline_stack_may_leave_the_pair_out_when_no_host_is_configured(self):
+        self._write("src/Verbara.Platform.Api/appsettings.json", '{ "Asterisk": { "Ami": { "Port": 5038 } } }\n')
+        self._inline([], leave_out=("Asterisk__Ami__Hostname",))
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_inline_host_without_its_pair_fails(self):
+        self._inline(["Asterisk__Ami__Hostname=asterisk"])
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("refuses to start without Asterisk__Ami__Username", r.stdout)
+
+    def test_an_inline_empty_host_passes(self):
+        self._inline(["Asterisk__Ami__Hostname="])
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    _HOST = "Asterisk__Ami__Hostname=${AMI_HOST?set AMI_HOST, empty for no telephony}"
+
+    def test_a_host_from_a_variable_needs_its_pair_from_listed_variables(self):
+        # The example starts with an empty host, so the file starts as copied; the operator who fills the host must
+        # find where to put the credentials.
+        pair = ["Asterisk__Ami__Username=${AMI_USER:-}", "Asterisk__Ami__Password=${AMI_PASSWORD:-}"]
+        for case, environment, example, missing in (
+                ("the pair is left out", [], "AMI_HOST=\n", "Asterisk__Ami__Username"),
+                ("the example lacks a variable", pair, "AMI_HOST=\nAMI_USER=\n", "Asterisk__Ami__Password"),
+                ("a fixed value", [pair[0], "Asterisk__Ami__Password=fixed"], "AMI_HOST=\nAMI_USER=\n",
+                 "Asterisk__Ami__Password")):
+            with self.subTest(case=case):
+                self._inline([self._HOST] + environment, example=example)
+                r = self._run()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(missing, r.stdout)
+                self.assertIn("AMI_HOST", r.stdout)
+        self._inline([self._HOST] + pair, example="AMI_HOST=\nAMI_USER=\nAMI_PASSWORD=\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_host_from_a_required_variable_the_example_lacks_fails(self):
+        self._inline([self._HOST, "Asterisk__Ami__Username=${AMI_USER:-}", "Asterisk__Ami__Password=${AMI_PASSWORD:-}"],
+                     example="AMI_USER=\nAMI_PASSWORD=\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose refuses to start without AMI_HOST, and docker/.env.full.example has no AMI_HOST line",
+                      r.stdout)
+
+    def test_an_inline_overlay_is_left_to_its_base(self):
+        # Neither `build:` nor `image:`: the base file carries the settings.
+        self._inline([])
+        self._write("docker/docker-compose.overlay.yml",
+                    "services:\n  platform-api:\n    environment:\n      - ASPNETCORE_ENVIRONMENT=Production\n")
+        r = self._run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("overlay", r.stdout)
 
     # The service-key policy (service-routes-stay-inside): Program.cs keeps the empty test inline and asks
     # ServiceKeyPolicy for the rest, a key shorter than MinimumBytes of UTF-8 or one of ShippedKeys.

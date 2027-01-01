@@ -704,6 +704,10 @@ jobs:
       # file, or its .example, every setting the services refuse to start without. The settings are read from the
       # code (the Api's production check in Program.cs, an options value the mail service hands a constructor that
       # refuses an empty one), not from a list, so a new refusal is seen. Found by scanning, not by a list.
+      # A stack that passes its settings inline must name every setting whose own default the Api refuses: one the code
+      # falls back to (CORS_ORIGINS to `*`), and the AMI user and password while appsettings.json names a host. A host
+      # taken from a variable needs its user and password in the stack's example. `AOT Publish (Api)` starts the
+      # verified stack's settings for real.
       - name: Env example lists start-up settings
         run: python3 scripts/check-env-example-startup-settings.py
       # Agent Assist audio on Kubernetes: the chart declares and advertises the audio port, every container port
