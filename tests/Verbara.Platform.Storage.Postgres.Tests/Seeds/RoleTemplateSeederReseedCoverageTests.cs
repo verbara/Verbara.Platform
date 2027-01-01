@@ -339,6 +339,32 @@ public sealed class RoleTemplateSeederReseedCoverageTests(PinnedPostgres18Migrat
         (await ReadPermissionsAsync(tenant, TemplateId)).Should().BeEquivalentTo(s_outdated);
     }
 
+    [Fact]
+    public async Task ReseedExistingTenantsAsync_ShouldFinishAndReportTheTenantAndThenEndTheRun_WhenItIsCancelledDuringTheCommit()
+    {
+        var tenant = NewTenantId();
+        var next = NewTenantId();
+        await CreateRoleAsync(tenant, TemplateId, TemplateName, TemplateId, s_outdated);
+        await CreateRoleAsync(next, TemplateId, TemplateName, TemplateId, s_outdated);
+        using var cts = new CancellationTokenSource();
+        await using var conn = await fixture.DataSource.OpenConnectionAsync();
+        // The notice says that the commit has begun. The sleep only gives a cancellable commit the time to be cut short.
+        conn.Notice += (_, _) => cts.CancelAfter(TimeSpan.Zero);
+        var reported = new List<ReseedResult>();
+
+        var act = () => WithInsertTriggerAsync(
+            tenant,
+            "RAISE NOTICE 'committing'; PERFORM pg_sleep(2); RETURN NULL;",
+            () => ReseedExistingTenantsAsync([tenant, next], conn, apply: true, onTenantDone: reported.AddRange, ct: cts.Token),
+            atCommit: true);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        reported.Select(r => (r.TenantId, r.Outcome)).Should().Equal((tenant, ReseedOutcome.Changed));
+        reported[0].Permissions.Should().BeEquivalentTo(s_missing);
+        (await ReadPermissionsAsync(tenant, TemplateId)).Should().BeEquivalentTo(s_template);
+        (await ReadPermissionsAsync(next, TemplateId)).Should().BeEquivalentTo(s_outdated);
+    }
+
     [Theory]
     [InlineData("PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NULL;", true)]
     [InlineData("RAISE EXCEPTION 'commit refused by the test trigger';", false)]
