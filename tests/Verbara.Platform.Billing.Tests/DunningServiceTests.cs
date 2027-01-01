@@ -1,495 +1,364 @@
-using NSubstitute.ReturnsExtensions;
-using Verbara.Platform.Billing;
-using Verbara.Platform.Core;
-using Verbara.Sdk.Pro.MultiTenant;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Verbara.Platform.Core;
+using Verbara.Platform.Storage.InMemory;
+using Verbara.Sdk.Pro.MultiTenant;
 
 namespace Verbara.Platform.Billing.Tests;
 
+/// <summary>
+/// The dunning sweep over the real in-memory stores. Every tenant a test names is stored, and each test reads the state
+/// the cycle left, not the calls it made.
+/// </summary>
 public class DunningServiceTests
 {
     private static readonly DateTimeOffset FixedNow = new(2026, 4, 7, 12, 0, 0, TimeSpan.Zero);
-    private static readonly DunningConfig DefaultConfig = new();
 
-    private static (DunningService Service, IServiceProvider Provider) Build(
-        IInvoiceStore invoiceStore,
-        IDunningStore dunningStore,
-        ITenantStore tenantStore,
-        IClock clock,
-        IEnumerable<ITenantLifecycleHandler>? handlers = null,
-        DunningConfig? config = null)
-    {
-        var services = new ServiceCollection();
-        services.AddSingleton(invoiceStore);
-        services.AddSingleton(dunningStore);
-        services.AddSingleton(tenantStore);
-        services.AddSingleton(clock);
-
-        foreach (var handler in handlers ?? [])
-            services.AddSingleton<ITenantLifecycleHandler>(handler);
-        services.AddSingleton<ITenantLifecycleDispatcher, EveryHandlerDispatcher>();
-
-        var sp = services.BuildServiceProvider();
-        var svc = new DunningService(
-            sp.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<DunningService>.Instance,
-            Options.Create(config ?? DefaultConfig));
-
-        return (svc, sp);
-    }
-
-    private static Invoice MakeIssuedInvoice(string tenantId, DateTimeOffset dueDate) => new()
-    {
-        InvoiceId = EntityId.New(),
-        TenantId = new TenantId(tenantId),
-        PeriodStart = FixedNow.AddMonths(-1),
-        PeriodEnd = FixedNow,
-        Currency = "USD",
-        LineItems = [],
-        Subtotal = 100m,
-        Total = 100m,
-        GeneratedAt = FixedNow.AddDays(-35),
-        IssuedAt = FixedNow.AddDays(-32),
-        DueDate = dueDate,
-        Status = InvoiceStatus.Issued,
-    };
-
-    private static DunningRecord MakeActiveRecord(
-        string tenantId,
-        string invoiceId,
-        TenantStatus stage,
-        double ageInDays,
-        bool isPaused = false) => new()
-    {
-        DunningId = EntityId.New().Value,
-        TenantId = tenantId,
-        InvoiceId = invoiceId,
-        CurrentStage = stage,
-        StartedAt = FixedNow.AddDays(-ageInDays),
-        IsActive = true,
-        IsPaused = isPaused,
-    };
+    private const string Partner = "p1";
+    private const string PartnerCustomer = "pc1";
+    private const string DirectCustomer = "dc1";
 
     [Fact]
     public async Task ProcessDunningCycle_ShouldCreateDunningRecord_WhenInvoiceOverdue()
     {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = Substitute.For<ITenantStore>();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
+        using var host = await Host.CreateAsync();
+        var invoice = await host.SeedInvoiceAsync(DirectCustomer, overdueDays: 3);
 
-        var invoice = MakeIssuedInvoice("tenant-1", FixedNow.AddDays(-3));
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>())
-            .Returns([invoice]);
-        dunningStore.GetByInvoiceAsync(invoice.InvoiceId.Value, Arg.Any<CancellationToken>())
-            .Returns((DunningRecord?)null);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>())
-            .Returns([]);
+        await host.SweepAsync();
 
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        await dunningStore.Received(1).UpsertAsync(
-            Arg.Is<DunningRecord>(r => r != null && r.TenantId == "tenant-1" && r.CurrentStage == TenantStatus.Warning),
-            Arg.Any<CancellationToken>());
-        await tenantStore.Received(1).UpdateStatusAsync("tenant-1", TenantStatus.Warning, Arg.Any<CancellationToken>());
+        var record = await host.RecordOfAsync(invoice);
+        record.Should().NotBeNull();
+        record!.TenantId.Should().Be(DirectCustomer);
+        record.CurrentStage.Should().Be(TenantStatus.Warning);
+        record.StartedAt.Should().Be(invoice.DueDate!.Value);
+        record.IsActive.Should().BeTrue();
+        record.IsPaused.Should().BeFalse();
+        (await host.StoredAsync(invoice)).PaymentStatus.Should().Be(PaymentStatus.Overdue);
+        (await host.StatusAsync(DirectCustomer)).Should().Be(TenantStatus.Warning);
     }
 
-    [Fact]
-    public async Task ProcessDunningCycle_ShouldEscalateToDegraded_WhenPast7Days()
+    [Theory]
+    [InlineData(TenantStatus.Warning, 8, TenantStatus.Degraded, PaymentStatus.Overdue)]             // past DegradedDays
+    [InlineData(TenantStatus.Degraded, 15, TenantStatus.Suspended, PaymentStatus.Delinquent)]       // past SuspendedDays
+    [InlineData(TenantStatus.Suspended, 31, TenantStatus.PendingDeletion, PaymentStatus.WrittenOff)] // past PendingDeletionDays
+    public async Task ProcessDunningCycle_ShouldMoveTheRecordItsInvoiceAndTheTenant_WhenTheNextThresholdIsPassed(
+        TenantStatus stage, int ageInDays, TenantStatus nextStage, PaymentStatus nextPayment)
     {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = Substitute.For<ITenantStore>();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
+        using var host = await Host.CreateAsync();
+        var (invoice, _) = await host.SeedDunningAsync(DirectCustomer, stage, ageInDays);
 
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>())
-            .Returns([]);
+        await host.SweepAsync();
 
-        var record = MakeActiveRecord("tenant-2", EntityId.New().Value, TenantStatus.Warning, ageInDays: 8);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>())
-            .Returns([record]);
-
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        await dunningStore.Received(1).UpsertAsync(
-            Arg.Is<DunningRecord>(r => r != null && r.TenantId == "tenant-2" && r.CurrentStage == TenantStatus.Degraded),
-            Arg.Any<CancellationToken>());
-        await tenantStore.Received(1).UpdateStatusAsync("tenant-2", TenantStatus.Degraded, Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task ProcessDunningCycle_ShouldEscalateToSuspended_WhenPast14Days()
-    {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = Substitute.For<ITenantStore>();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
-
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>())
-            .Returns([]);
-
-        var invoiceId = EntityId.New().Value;
-        var record = MakeActiveRecord("tenant-3", invoiceId, TenantStatus.Degraded, ageInDays: 15);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>())
-            .Returns([record]);
-
-        var invoice = MakeIssuedInvoice("tenant-3", FixedNow.AddDays(-15));
-        invoiceStore.GetByIdAsync(
-                Arg.Is<TenantId>(t => t.Value == "tenant-3"),
-                Arg.Is<EntityId>(e => e.Value == invoiceId),
-                Arg.Any<CancellationToken>())
-            .Returns(invoice);
-
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        await dunningStore.Received(1).UpsertAsync(
-            Arg.Is<DunningRecord>(r => r != null && r.TenantId == "tenant-3" && r.CurrentStage == TenantStatus.Suspended),
-            Arg.Any<CancellationToken>());
-        await tenantStore.Received(1).UpdateStatusAsync("tenant-3", TenantStatus.Suspended, Arg.Any<CancellationToken>());
-        invoice.PaymentStatus.Should().Be(PaymentStatus.Delinquent);
-    }
-
-    [Fact]
-    public async Task ProcessDunningCycle_ShouldEscalateToPendingDeletion_WhenPast30Days()
-    {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = Substitute.For<ITenantStore>();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
-
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>())
-            .Returns([]);
-
-        var invoiceId = EntityId.New().Value;
-        var record = MakeActiveRecord("tenant-4", invoiceId, TenantStatus.Suspended, ageInDays: 31);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>())
-            .Returns([record]);
-
-        var invoice = MakeIssuedInvoice("tenant-4", FixedNow.AddDays(-31));
-        invoiceStore.GetByIdAsync(
-                Arg.Is<TenantId>(t => t.Value == "tenant-4"),
-                Arg.Is<EntityId>(e => e.Value == invoiceId),
-                Arg.Any<CancellationToken>())
-            .Returns(invoice);
-
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        await dunningStore.Received(1).UpsertAsync(
-            Arg.Is<DunningRecord>(r => r != null && r.TenantId == "tenant-4" && r.CurrentStage == TenantStatus.PendingDeletion),
-            Arg.Any<CancellationToken>());
-        await tenantStore.Received(1).UpdateStatusAsync("tenant-4", TenantStatus.PendingDeletion, Arg.Any<CancellationToken>());
-        invoice.PaymentStatus.Should().Be(PaymentStatus.WrittenOff);
+        var record = await host.RecordOfAsync(invoice);
+        record!.CurrentStage.Should().Be(nextStage);
+        record.EscalatedAt.Should().Be(FixedNow);
+        (await host.StoredAsync(invoice)).PaymentStatus.Should().Be(nextPayment);
+        (await host.StatusAsync(DirectCustomer)).Should().Be(nextStage);
     }
 
     [Fact]
     public async Task ProcessDunningCycle_ShouldSkipPausedRecords()
     {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = Substitute.For<ITenantStore>();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
+        using var host = await Host.CreateAsync();
+        var (invoice, record) = await host.SeedDunningAsync(DirectCustomer, TenantStatus.Warning, ageInDays: 10, isPaused: true);
 
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>())
-            .Returns([]);
+        await host.SweepAsync();
 
-        var record = MakeActiveRecord("tenant-5", EntityId.New().Value, TenantStatus.Warning, ageInDays: 10, isPaused: true);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>())
-            .Returns([record]);
-
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        await dunningStore.DidNotReceive().UpsertAsync(Arg.Any<DunningRecord>(), Arg.Any<CancellationToken>());
-        await tenantStore.DidNotReceive().UpdateStatusAsync(Arg.Any<string>(), Arg.Any<TenantStatus>(), Arg.Any<CancellationToken>());
+        await host.ShouldBeUnchangedAsync(invoice, record, TenantStatus.Warning);
     }
 
     [Fact]
     public async Task ProcessDunningCycle_ShouldNotBlockOnSingleTenantFailure()
     {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = Substitute.For<ITenantStore>();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
+        // The first status write fails, whichever tenant the sweep reaches first.
+        using var host = await Host.CreateAsync(failFirstStatusWrite: true);
+        await host.SeedTenantAsync("dc2", TenantType.Customer, "platform");
+        await host.SeedDunningAsync(DirectCustomer, TenantStatus.Warning, ageInDays: 8);
+        await host.SeedDunningAsync("dc2", TenantStatus.Warning, ageInDays: 8);
 
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>())
-            .Returns([]);
+        await host.SweepAsync();
 
-        var record1 = MakeActiveRecord("tenant-fail", EntityId.New().Value, TenantStatus.Warning, ageInDays: 8);
-        var record2 = MakeActiveRecord("tenant-ok", EntityId.New().Value, TenantStatus.Warning, ageInDays: 8);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>())
-            .Returns([record1, record2]);
-
-#pragma warning disable CA2012 // ValueTask used in NSubstitute mock setup
-        tenantStore.UpdateStatusAsync("tenant-fail", Arg.Any<TenantStatus>(), Arg.Any<CancellationToken>())
-            .Returns(callInfo => new ValueTask(Task.FromException(new InvalidOperationException("store error"))));
-#pragma warning restore CA2012
-
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock);
-        var act = () => svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        await act.Should().NotThrowAsync();
-        await tenantStore.Received(1).UpdateStatusAsync("tenant-ok", TenantStatus.Degraded, Arg.Any<CancellationToken>());
+        new[] { await host.StatusAsync(DirectCustomer), await host.StatusAsync("dc2") }
+            .Should().BeEquivalentTo([TenantStatus.Warning, TenantStatus.Degraded], "the other tenant still moves");
     }
 
     // ─── partner-channel-pilot-fixes D16: the sweep never runs dunning on a Partner's Customer ─────
 
-    // A Partner p1 under the host, its Customer pc1, and a direct Customer dc1.
-    private static ITenantStore HierarchyStore()
-    {
-        var tenantStore = Substitute.For<ITenantStore>();
-#pragma warning disable CA2012 // ValueTask used in NSubstitute mock setup
-        tenantStore.GetAsync("platform", Arg.Any<CancellationToken>()).Returns(Tenant("platform", TenantType.Platform, null));
-        tenantStore.GetAsync("p1", Arg.Any<CancellationToken>()).Returns(Tenant("p1", TenantType.Partner, "platform"));
-        tenantStore.GetAsync("pc1", Arg.Any<CancellationToken>()).Returns(Tenant("pc1", TenantType.Customer, "p1"));
-        tenantStore.GetAsync("dc1", Arg.Any<CancellationToken>()).Returns(Tenant("dc1", TenantType.Customer, "platform"));
-#pragma warning restore CA2012
-        return tenantStore;
-    }
-
-    private static Tenant? Tenant(string id, TenantType type, string? parent) => new()
-    {
-        TenantId = id,
-        Name = id,
-        Status = TenantStatus.Active,
-        Type = type,
-        ParentTenantId = parent,
-    };
-
     [Fact]
     public async Task ProcessDunningCycle_ShouldNotOpenDunning_WhenOverdueInvoiceBelongsToPartnerCustomer()
     {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = HierarchyStore();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
+        using var host = await Host.CreateAsync();
+        var invoice = await host.SeedInvoiceAsync(PartnerCustomer, overdueDays: 3);
 
-        var invoice = MakeIssuedInvoice("pc1", FixedNow.AddDays(-3));
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>()).Returns([invoice]);
-        dunningStore.GetByInvoiceAsync(invoice.InvoiceId.Value, Arg.Any<CancellationToken>()).ReturnsNull();
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>()).Returns([]);
+        await host.SweepAsync();
 
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        await dunningStore.DidNotReceive().UpsertAsync(Arg.Any<DunningRecord>(), Arg.Any<CancellationToken>());
-        await invoiceStore.DidNotReceive().SaveAsync(Arg.Any<Invoice>(), Arg.Any<CancellationToken>());
-        invoice.PaymentStatus.Should().Be(PaymentStatus.Current, "the invoice's payment status is unchanged");
-        await tenantStore.DidNotReceive().UpdateStatusAsync(Arg.Any<string>(), Arg.Any<TenantStatus>(), Arg.Any<CancellationToken>());
+        await host.ShouldBeUnchangedAsync(invoice, record: null, TenantStatus.Active);
     }
 
     [Theory]
-    [InlineData(TenantStatus.Degraded, 15)]   // past SuspendedDays
     [InlineData(TenantStatus.Warning, 8)]     // past DegradedDays
-    public async Task ProcessDunningCycle_ShouldNotSuspend_WhenRecordBelongsToPartnerCustomer(TenantStatus stage, double ageInDays)
+    [InlineData(TenantStatus.Degraded, 15)]   // past SuspendedDays
+    [InlineData(TenantStatus.Suspended, 31)]  // past PendingDeletionDays
+    public async Task ProcessDunningCycle_ShouldNotEscalate_WhenRecordBelongsToPartnerCustomer(TenantStatus stage, int ageInDays)
     {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = HierarchyStore();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
-        var handler = Substitute.For<ITenantLifecycleHandler>();
+        using var host = await Host.CreateAsync();
+        var (invoice, record) = await host.SeedDunningAsync(PartnerCustomer, stage, ageInDays);
 
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>()).Returns([]);
-        var invoice = MakeIssuedInvoice("pc1", FixedNow.AddDays(-ageInDays));
-        invoice.PaymentStatus = PaymentStatus.Overdue;
-        var record = MakeActiveRecord("pc1", invoice.InvoiceId.Value, stage, ageInDays);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>()).Returns([record]);
-        invoiceStore.GetByIdAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>()).Returns(invoice);
+        await host.SweepAsync();
 
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock, [handler]);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        record.CurrentStage.Should().Be(stage, "the record keeps its stage");
-        await dunningStore.DidNotReceive().UpsertAsync(Arg.Any<DunningRecord>(), Arg.Any<CancellationToken>());
-        await tenantStore.DidNotReceive().UpdateStatusAsync(Arg.Any<string>(), Arg.Any<TenantStatus>(), Arg.Any<CancellationToken>());
-        invoice.PaymentStatus.Should().Be(PaymentStatus.Overdue, "the invoice keeps its payment status");
-        await invoiceStore.DidNotReceive().SaveAsync(Arg.Any<Invoice>(), Arg.Any<CancellationToken>());
-        await handler.DidNotReceive().OnTenantSuspendedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await host.ShouldBeUnchangedAsync(invoice, record, stage);
+        await host.Handler.DidNotReceive().OnTenantSuspendedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task ProcessDunningCycle_ShouldNotMarkPendingDeletion_WhenRecordBelongsToPartnerCustomer()
+    public async Task ProcessDunningCycle_ShouldRunTheSuspensionHandlers_WhenRecordBelongsToDirectCustomer()
     {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = HierarchyStore();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
+        using var host = await Host.CreateAsync();
+        await host.SeedDunningAsync(DirectCustomer, TenantStatus.Degraded, ageInDays: 15);
 
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>()).Returns([]);
-        var invoice = MakeIssuedInvoice("pc1", FixedNow.AddDays(-31));
-        invoice.PaymentStatus = PaymentStatus.Delinquent;
-        var record = MakeActiveRecord("pc1", invoice.InvoiceId.Value, TenantStatus.Suspended, ageInDays: 31);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>()).Returns([record]);
-        invoiceStore.GetByIdAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>()).Returns(invoice);
+        await host.SweepAsync();
 
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        record.CurrentStage.Should().Be(TenantStatus.Suspended);
-        await tenantStore.DidNotReceive().UpdateStatusAsync("pc1", TenantStatus.PendingDeletion, Arg.Any<CancellationToken>());
-        invoice.PaymentStatus.Should().Be(PaymentStatus.Delinquent, "the invoice is not written off");
-    }
-
-    [Fact]
-    public async Task ProcessDunningCycle_ShouldSuspend_WhenRecordBelongsToDirectCustomer()
-    {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = HierarchyStore();
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
-        var handler = Substitute.For<ITenantLifecycleHandler>();
-
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>()).Returns([]);
-        var record = MakeActiveRecord("dc1", EntityId.New().Value, TenantStatus.Degraded, ageInDays: 15);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>()).Returns([record]);
-
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock, [handler]);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        await tenantStore.Received(1).UpdateStatusAsync("dc1", TenantStatus.Suspended, Arg.Any<CancellationToken>());
-        await handler.Received(1).OnTenantSuspendedAsync("dc1", Arg.Any<CancellationToken>());
+        (await host.StatusAsync(DirectCustomer)).Should().Be(TenantStatus.Suspended);
+        await host.Handler.Received(1).OnTenantSuspendedAsync(DirectCustomer, Arg.Any<CancellationToken>());
     }
 
     // ─── deleted-tenant-stays-deleted (design D4, task 2.6): the sweep leaves a deleted tenant alone ─────
 
-    private static ITenantStore StoreWithDeleted(string tenantId)
-    {
-        var tenantStore = HierarchyStore();
-        var deleted = Tenant(tenantId, TenantType.Customer, "platform")!;
-        deleted.Status = TenantStatus.Deleted;
-#pragma warning disable CA2012 // ValueTask used in NSubstitute mock setup
-        tenantStore.GetAsync(tenantId, Arg.Any<CancellationToken>()).Returns(deleted);
-#pragma warning restore CA2012
-        return tenantStore;
-    }
-
     [Fact]
     public async Task ProcessDunningCycle_ShouldNotOpenDunning_WhenOverdueInvoiceBelongsToDeletedTenant()
     {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = StoreWithDeleted("gone1");
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
+        using var host = await Host.CreateAsync();
+        var invoice = await host.SeedInvoiceAsync(DirectCustomer, overdueDays: 3);
+        await host.SetStatusAsync(DirectCustomer, TenantStatus.Deleted);
 
-        var invoice = MakeIssuedInvoice("gone1", FixedNow.AddDays(-3));
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>()).Returns([invoice]);
-        dunningStore.GetByInvoiceAsync(invoice.InvoiceId.Value, Arg.Any<CancellationToken>()).ReturnsNull();
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>()).Returns([]);
+        await host.SweepAsync();
 
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        await dunningStore.DidNotReceive().UpsertAsync(Arg.Any<DunningRecord>(), Arg.Any<CancellationToken>());
-        await invoiceStore.DidNotReceive().SaveAsync(Arg.Any<Invoice>(), Arg.Any<CancellationToken>());
-        invoice.PaymentStatus.Should().Be(PaymentStatus.Current, "the invoice's payment status is unchanged");
-        await tenantStore.DidNotReceive().UpdateStatusAsync(Arg.Any<string>(), Arg.Any<TenantStatus>(), Arg.Any<CancellationToken>());
+        await host.ShouldBeUnchangedAsync(invoice, record: null, TenantStatus.Deleted);
     }
 
     [Fact]
     public async Task ProcessDunningCycle_ShouldNotEscalate_WhenRecordBelongsToTenantDeletedLater()
     {
-        var invoiceStore = Substitute.For<IInvoiceStore>();
-        var dunningStore = Substitute.For<IDunningStore>();
-        var tenantStore = StoreWithDeleted("gone2");
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
-        var handler = Substitute.For<ITenantLifecycleHandler>();
+        using var host = await Host.CreateAsync();
+        var (invoice, record) = await host.SeedDunningAsync(DirectCustomer, TenantStatus.Warning, ageInDays: 15);
+        await host.SetStatusAsync(DirectCustomer, TenantStatus.Deleted);
 
-        invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, Arg.Any<CancellationToken>()).Returns([]);
-        var invoice = MakeIssuedInvoice("gone2", FixedNow.AddDays(-15));
-        invoice.PaymentStatus = PaymentStatus.Overdue;
-        var record = MakeActiveRecord("gone2", invoice.InvoiceId.Value, TenantStatus.Warning, ageInDays: 15);
-        dunningStore.ListActiveAsync(Arg.Any<CancellationToken>()).Returns([record]);
-        invoiceStore.GetByIdAsync(Arg.Any<TenantId>(), Arg.Any<EntityId>(), Arg.Any<CancellationToken>()).Returns(invoice);
+        await host.SweepAsync();
 
-        var (svc, _) = Build(invoiceStore, dunningStore, tenantStore, clock, [handler]);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        record.CurrentStage.Should().Be(TenantStatus.Warning, "the record keeps its stage");
-        await dunningStore.DidNotReceive().UpsertAsync(Arg.Any<DunningRecord>(), Arg.Any<CancellationToken>());
-        await tenantStore.DidNotReceive().UpdateStatusAsync(Arg.Any<string>(), Arg.Any<TenantStatus>(), Arg.Any<CancellationToken>());
-        invoice.PaymentStatus.Should().Be(PaymentStatus.Overdue, "the invoice keeps its payment status");
-        await handler.DidNotReceive().OnTenantSuspendedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await host.ShouldBeUnchangedAsync(invoice, record, TenantStatus.Deleted);
+        await host.Handler.DidNotReceive().OnTenantSuspendedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     // ─── tenant-delete-settles-billing (task 2.4): a sweep that read before the delete changes no closed row ─────
-    // The tenant store still answers a live dc1, as for a cycle that cached it before the delete: the skip of a deleted
-    // tenant does not apply, and only the guard of the real in-memory stores keeps the rows closed.
+    // The stored tenant stays live, as for a cycle that cached it before the delete: the skip of a deleted tenant does
+    // not apply, and only the billing rows themselves say that they are closed.
 
     [Fact]
-    public async Task ProcessDunningCycle_ShouldLeaveTheRecordClosed_WhenItIsClosedAfterTheSweepListedIt()
+    public async Task ProcessDunningCycle_ShouldLeaveTheRowsClosed_WhenTheyAreSettledDuringTheEscalation()
     {
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
-        var billing = new CrossedBilling("dc1", FixedNow, SettleAfter.ActiveRecordList);
-        var record = MakeActiveRecord("dc1", EntityId.New().Value, TenantStatus.Degraded, ageInDays: 15);
-        await billing.SeedAsync(record);
+        var billing = new CrossedBilling(DirectCustomer, FixedNow, SettleAfter.ActiveRecordList);
+        using var host = await Host.CreateAsync(billing);
+        var (invoice, record) = await host.SeedDunningAsync(DirectCustomer, TenantStatus.Degraded, ageInDays: 15);
 
-        var (svc, _) = Build(billing, billing, HierarchyStore(), clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
+        await host.SweepAsync();
 
-        billing.RecordWrites.Should().Equal(TenantStatus.Suspended);
-        record.IsActive = false;
-        record.ResolvedAt = FixedNow;
-        (await billing.StoredAsync(record)).Should().BeEquivalentTo(record);
-    }
-
-    [Theory]
-    [InlineData(SettleAfter.ActiveRecordList, InvoiceStatus.Void)]
-    [InlineData(SettleAfter.InvoiceRead, InvoiceStatus.Issued)]
-    public async Task ProcessDunningCycle_ShouldLeaveTheInvoiceWrittenOff_WhenItIsVoidedDuringTheEscalation(
-        SettleAfter settleAfter, InvoiceStatus statusTheSweepRead)
-    {
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
-        var billing = new CrossedBilling("dc1", FixedNow, settleAfter);
-        var invoice = MakeIssuedInvoice("dc1", FixedNow.AddDays(-15));
-        invoice.PaymentStatus = PaymentStatus.Overdue;
-        await billing.SeedAsync(invoice);
-        await billing.SeedAsync(MakeActiveRecord("dc1", invoice.InvoiceId.Value, TenantStatus.Degraded, ageInDays: 15));
-
-        var (svc, _) = Build(billing, billing, HierarchyStore(), clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
-
-        billing.InvoiceWrites.Should().Equal((statusTheSweepRead, PaymentStatus.Delinquent));
-        invoice.Status = InvoiceStatus.Void;
-        invoice.PaymentStatus = PaymentStatus.WrittenOff;
-        (await billing.StoredAsync(invoice)).Should().BeEquivalentTo(invoice);
+        billing.Settled.Should().BeTrue("the settlement crossed the sweep");
+        var stored = await host.RecordOfAsync(invoice);
+        stored!.IsActive.Should().BeFalse();
+        stored.ResolvedAt.Should().Be(FixedNow);
+        stored.CurrentStage.Should().Be(record.CurrentStage, "it was closed before the sweep reached it");
+        (await host.StatusAsync(DirectCustomer)).Should().Be(TenantStatus.Degraded);
+        await host.Handler.DidNotReceive().OnTenantSuspendedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await ShouldBeWrittenOffAsync(host, invoice);
     }
 
     [Fact]
     public async Task ProcessDunningCycle_ShouldLeaveTheInvoiceWrittenOff_WhenItIsVoidedAfterTheSweepListedItAsOverdue()
     {
-        var clock = Substitute.For<IClock>();
-        clock.UtcNow.Returns(FixedNow);
-        var billing = new CrossedBilling("dc1", FixedNow, SettleAfter.InvoiceList);
-        var invoice = MakeIssuedInvoice("dc1", FixedNow.AddDays(-3));
-        await billing.SeedAsync(invoice);
+        var billing = new CrossedBilling(DirectCustomer, FixedNow, SettleAfter.InvoiceList);
+        using var host = await Host.CreateAsync(billing);
+        var invoice = await host.SeedInvoiceAsync(DirectCustomer, overdueDays: 3);
 
-        var (svc, _) = Build(billing, billing, HierarchyStore(), clock);
-        await svc.ProcessDunningCycleAsync(CancellationToken.None);
+        await host.SweepAsync();
 
-        // The record this sweep inserts after the delete is the accepted case of design Q4, so it is not asserted.
-        billing.InvoiceWrites.Should().Equal((InvoiceStatus.Issued, PaymentStatus.Overdue));
-        invoice.Status = InvoiceStatus.Void;
-        invoice.PaymentStatus = PaymentStatus.WrittenOff;
-        (await billing.StoredAsync(invoice)).Should().BeEquivalentTo(invoice);
+        billing.Settled.Should().BeTrue("the settlement crossed the sweep");
+        (await host.RecordOfAsync(invoice)).Should().BeNull("a void invoice enters no dunning");
+        (await host.StatusAsync(DirectCustomer)).Should().Be(TenantStatus.Active);
+        await ShouldBeWrittenOffAsync(host, invoice);
+    }
+
+    private static async Task ShouldBeWrittenOffAsync(Host host, Invoice seeded)
+    {
+        seeded.Status = InvoiceStatus.Void;
+        seeded.PaymentStatus = PaymentStatus.WrittenOff;
+        (await host.StoredAsync(seeded)).Should().BeEquivalentTo(seeded);
+    }
+
+    /// <summary>
+    /// The sweep with the in-memory storage as a host composes it, and four stored tenants: the Platform tenant, a
+    /// Partner, that Partner's Customer and a direct Customer.
+    /// </summary>
+    private sealed class Host : IDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly DunningService _service;
+
+        private Host(CrossedBilling? billing, bool failFirstStatusWrite)
+        {
+            var clock = Substitute.For<IClock>();
+            clock.UtcNow.Returns(FixedNow);
+            var services = new ServiceCollection();
+            services.AddInMemoryStorage();
+            services.AddSingleton(clock);
+            services.AddSingleton(Handler);
+            services.AddSingleton<ITenantLifecycleDispatcher, EveryHandlerDispatcher>();
+            if (failFirstStatusWrite)
+                services.AddSingleton<ITenantStore>(new FirstStatusWriteFails(new InMemoryTenantStore()));
+            if (billing is not null)
+            {
+                services.AddSingleton(billing.InvoiceStore);
+                services.AddSingleton(billing.DunningStore);
+                services.AddSingleton<IInvoiceStore>(billing);
+                services.AddSingleton<IDunningStore>(billing);
+            }
+
+            _provider = services.BuildServiceProvider();
+            _service = new DunningService(
+                _provider.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<DunningService>.Instance,
+                Options.Create(new DunningConfig()));
+        }
+
+        public ITenantLifecycleHandler Handler { get; } = Substitute.For<ITenantLifecycleHandler>();
+
+        private ITenantStore Tenants => _provider.GetRequiredService<ITenantStore>();
+
+        // The stores themselves, so that a test's own reads and writes never trigger a CrossedBilling settlement.
+        private InMemoryInvoiceStore Invoices => _provider.GetRequiredService<InMemoryInvoiceStore>();
+
+        private InMemoryDunningStore Dunning => _provider.GetRequiredService<InMemoryDunningStore>();
+
+        public static async Task<Host> CreateAsync(CrossedBilling? billing = null, bool failFirstStatusWrite = false)
+        {
+            var host = new Host(billing, failFirstStatusWrite);
+            await host.SeedTenantAsync("platform", TenantType.Platform, null);
+            await host.SeedTenantAsync(Partner, TenantType.Partner, "platform");
+            await host.SeedTenantAsync(PartnerCustomer, TenantType.Customer, Partner);
+            await host.SeedTenantAsync(DirectCustomer, TenantType.Customer, "platform");
+            return host;
+        }
+
+        public Task SweepAsync() => _service.ProcessDunningCycleAsync(CancellationToken.None);
+
+        public ValueTask SeedTenantAsync(
+            string id, TenantType type, string? parent, TenantStatus status = TenantStatus.Active) => Tenants.UpsertAsync(new Tenant
+            {
+                TenantId = id,
+                Name = id,
+                Status = status,
+                Type = type,
+                ParentTenantId = parent,
+            });
+
+        /// <summary>Writes the stored tenant's status without going through <see cref="ITenantStore.UpdateStatusAsync"/>.</summary>
+        public async Task SetStatusAsync(string id, TenantStatus status)
+        {
+            var tenant = (await Tenants.GetAsync(id))!;
+            await SeedTenantAsync(id, tenant.Type, tenant.ParentTenantId, status);
+        }
+
+        /// <summary>An <c>Issued</c> invoice that is <paramref name="overdueDays"/> past its due date.</summary>
+        public async Task<Invoice> SeedInvoiceAsync(
+            string tenant, int overdueDays, PaymentStatus payment = PaymentStatus.Current)
+        {
+            var invoice = new Invoice
+            {
+                InvoiceId = EntityId.New(),
+                TenantId = new TenantId(tenant),
+                PeriodStart = FixedNow.AddMonths(-1),
+                PeriodEnd = FixedNow,
+                Currency = "USD",
+                LineItems = [],
+                Subtotal = 100m,
+                Total = 100m,
+                GeneratedAt = FixedNow.AddDays(-35),
+                IssuedAt = FixedNow.AddDays(-32),
+                DueDate = FixedNow.AddDays(-overdueDays),
+                Status = InvoiceStatus.Issued,
+                PaymentStatus = payment,
+            };
+            await Invoices.SaveAsync(invoice, default);
+            return invoice;
+        }
+
+        /// <summary>An overdue invoice with its open record at <paramref name="stage"/>, and its tenant at that status.</summary>
+        public async Task<(Invoice Invoice, DunningRecord Record)> SeedDunningAsync(
+            string tenant, TenantStatus stage, int ageInDays, bool isPaused = false)
+        {
+            var invoice = await SeedInvoiceAsync(
+                tenant, ageInDays, stage == TenantStatus.Suspended ? PaymentStatus.Delinquent : PaymentStatus.Overdue);
+            var record = new DunningRecord
+            {
+                DunningId = EntityId.New().Value,
+                TenantId = tenant,
+                InvoiceId = invoice.InvoiceId.Value,
+                CurrentStage = stage,
+                StartedAt = invoice.DueDate!.Value,
+                IsPaused = isPaused,
+            };
+            await Dunning.UpsertAsync(record);
+            await SetStatusAsync(tenant, stage);
+            return (invoice, record);
+        }
+
+        public async Task<Invoice> StoredAsync(Invoice seeded) =>
+            (await Invoices.GetByIdAsync(seeded.TenantId, seeded.InvoiceId, default))!;
+
+        public Task<DunningRecord?> RecordOfAsync(Invoice invoice) => Dunning.GetByInvoiceAsync(invoice.InvoiceId.Value);
+
+        public async Task<TenantStatus> StatusAsync(string tenant) => (await Tenants.GetAsync(tenant))!.Status;
+
+        public async Task ShouldBeUnchangedAsync(Invoice invoice, DunningRecord? record, TenantStatus status)
+        {
+            (await StoredAsync(invoice)).Should().BeEquivalentTo(invoice);
+            (await RecordOfAsync(invoice)).Should().BeEquivalentTo(record);
+            (await StatusAsync(invoice.TenantId.Value)).Should().Be(status);
+        }
+
+        public void Dispose()
+        {
+            _service.Dispose();
+            _provider.Dispose();
+        }
+    }
+
+    private sealed class FirstStatusWriteFails(InMemoryTenantStore inner) : ITenantStore
+    {
+        private bool _failed;
+
+        public ValueTask UpdateStatusAsync(string tenantId, TenantStatus status, CancellationToken cancellationToken = default)
+        {
+            if (_failed)
+                return inner.UpdateStatusAsync(tenantId, status, cancellationToken);
+            _failed = true;
+            return ValueTask.FromException(new InvalidOperationException("store error"));
+        }
+
+        public ValueTask<Tenant?> GetAsync(string tenantId, CancellationToken cancellationToken = default) =>
+            inner.GetAsync(tenantId, cancellationToken);
+
+        public ValueTask<IReadOnlyList<Tenant>> GetAllActiveAsync(CancellationToken cancellationToken = default) =>
+            inner.GetAllActiveAsync(cancellationToken);
+
+        public ValueTask UpsertAsync(Tenant tenant, CancellationToken cancellationToken = default) =>
+            inner.UpsertAsync(tenant, cancellationToken);
+
+        public ValueTask<Tenant?> GetHostTenantAsync(CancellationToken cancellationToken = default) =>
+            inner.GetHostTenantAsync(cancellationToken);
+
+        public ValueTask<IReadOnlyList<Tenant>> GetChildrenAsync(string parentTenantId, CancellationToken cancellationToken = default) =>
+            inner.GetChildrenAsync(parentTenantId, cancellationToken);
     }
 }
 

@@ -85,12 +85,14 @@ public sealed partial class DunningService : BackgroundService
         var invoiceStore = sp.GetRequiredService<IInvoiceStore>();
         var dunningStore = sp.GetRequiredService<IDunningStore>();
         var tenantStore = sp.GetRequiredService<ITenantStore>();
+        var writer = sp.GetRequiredService<ITenantDunningWriter>();
         var lifecycle = sp.GetRequiredService<ITenantLifecycleDispatcher>();
         var clock = sp.GetRequiredService<IClock>();
 
         var now = clock.UtcNow;
 
-        // Two tenants the sweep never touches, decided once per distinct tenant per cycle and cached for the cycle:
+        // The tenants the sweep never touches, decided once per distinct tenant per cycle and cached for the cycle:
+        // - an id under which no tenant is stored: dunning runs only for a stored tenant;
         // - a Deleted tenant (deleted-tenant-stays-deleted, design D4): Deleted is terminal, so no record, no stage
         //   change, no status write and no suspension handler;
         // - a Partner's Customer (partner-channel-pilot-fixes, design D16): the Partner bills it outside Verbara.
@@ -100,7 +102,13 @@ public sealed partial class DunningService : BackgroundService
             if (skipped.TryGetValue(tenantId, out var cached))
                 return cached;
             bool skip;
-            if ((await tenantStore.GetAsync(tenantId, ct))?.Status == TenantStatus.Deleted)
+            var tenant = await tenantStore.GetAsync(tenantId, ct);
+            if (tenant is null)
+            {
+                skip = true;
+                LogUnknownTenantSkipped(_logger, tenantId);
+            }
+            else if (tenant.Status == TenantStatus.Deleted)
             {
                 skip = true;
                 LogDeletedTenantSkipped(_logger, tenantId);
@@ -116,6 +124,9 @@ public sealed partial class DunningService : BackgroundService
             return skip;
         }
 
+        // Both phases: the lists, the skip and the checks here only leave out work that is not due. The writer decides
+        // again on what is stored when its turn comes, and writes the record, its invoice and the tenant's status together.
+
         // Phase 1: Detect new overdue invoices
         var issuedInvoices = await invoiceStore.ListByStatusAsync(InvoiceStatus.Issued, ct);
         foreach (var invoice in issuedInvoices)
@@ -123,14 +134,12 @@ public sealed partial class DunningService : BackgroundService
             if (invoice.DueDate is null || invoice.DueDate >= now)
                 continue;
 
-            var existing = await dunningStore.GetByInvoiceAsync(invoice.InvoiceId.Value, ct);
-            if (existing is not null)
-                continue;
-
             try
             {
-                // Skip (a Deleted tenant or a Partner's Customer) before the invoice is marked Overdue, the record is
-                // opened or the tenant moves to Warning.
+                // Inside the try: the lookup fails for an invoice with two stored records, and the others still go on.
+                if (await dunningStore.GetByInvoiceAsync(invoice.InvoiceId.Value, ct) is not null)
+                    continue;
+
                 if (await SkipAsync(invoice.TenantId.Value))
                     continue;
 
@@ -143,10 +152,9 @@ public sealed partial class DunningService : BackgroundService
                     StartedAt = invoice.DueDate.Value,
                 };
 
-                invoice.PaymentStatus = PaymentStatus.Overdue;
-                await invoiceStore.SaveAsync(invoice, ct);
-                await dunningStore.UpsertAsync(record, ct);
-                await tenantStore.UpdateStatusAsync(invoice.TenantId.Value, TenantStatus.Warning, ct);
+                var opened = await writer.OpenAsync(record, ct);
+                if (opened.Outcome == DunningWriteOutcome.Applied && record.IsPaused)
+                    LogOpenedPaused(_logger, record.TenantId, record.InvoiceId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -163,9 +171,7 @@ public sealed partial class DunningService : BackgroundService
 
             try
             {
-                // Skip before any stage change: no record upsert, no tenant status, no invoice payment status and no
-                // suspension handler for a Deleted tenant or a Customer the Partner bills (a record opened before
-                // either rule stays as is).
+                // A record of a skipped tenant stays as it is.
                 if (await SkipAsync(record.TenantId))
                     continue;
 
@@ -191,28 +197,14 @@ public sealed partial class DunningService : BackgroundService
                 if (newStage is null)
                     continue;
 
-                record.CurrentStage = newStage.Value;
-                record.EscalatedAt = now;
-                await dunningStore.UpsertAsync(record, ct);
-                await tenantStore.UpdateStatusAsync(record.TenantId, newStage.Value, ct);
-
-                if (newPayment is not null)
-                {
-                    var invoice = await invoiceStore.GetByIdAsync(
-                        new TenantId(record.TenantId),
-                        EntityId.From(record.InvoiceId),
-                        ct);
-
-                    if (invoice is not null)
-                    {
-                        invoice.PaymentStatus = newPayment.Value;
-                        await invoiceStore.SaveAsync(invoice, ct);
-                    }
-                }
+                var moved = await writer.MoveStageAsync(
+                    new TenantId(record.TenantId), record.DunningId, record.CurrentStage, newStage.Value, newPayment, now, ct);
 
                 // Dispatch the suspension (cleans up realtime rows) through the one lifecycle dispatcher, which logs
                 // each handler's failure and keeps a tenant whose id breaks the tenant-id rule out of prefix sweeps.
-                if (newStage == TenantStatus.Suspended)
+                // Only when this unit moved the tenant to Suspended, not for every record that reaches that stage.
+                if (moved is { Outcome: DunningWriteOutcome.Applied, StatusAfter: TenantStatus.Suspended }
+                    && moved.StatusBefore != TenantStatus.Suspended)
                     await lifecycle.SuspendedAsync(record.TenantId, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -221,6 +213,12 @@ public sealed partial class DunningService : BackgroundService
             }
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Dunning skipped for tenant {TenantId}: no tenant is stored under this id")]
+    private static partial void LogUnknownTenantSkipped(ILogger logger, string tenantId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Dunning of tenant {TenantId} is paused: the record of invoice {InvoiceId} opened paused")]
+    private static partial void LogOpenedPaused(ILogger logger, string tenantId, string invoiceId);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Dunning skipped for tenant {TenantId}: the tenant is deleted")]
     private static partial void LogDeletedTenantSkipped(ILogger logger, string tenantId);

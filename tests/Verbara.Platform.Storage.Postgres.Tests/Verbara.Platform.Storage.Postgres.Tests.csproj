@@ -46,6 +46,10 @@
     <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\BillingRows.cs" Link="Stores\BillingRows.cs" />
     <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\BillingClosedRowStoreContract.cs" Link="Stores\BillingClosedRowStoreContract.cs" />
     <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\TenantBillingSettlementWriterContract.cs" Link="Stores\TenantBillingSettlementWriterContract.cs" />
+    <!-- tenant-status-follows-the-worst-overdue-invoice 2.1: the dunning unit on both stores. -->
+    <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\TenantDunningWriterContract.cs" Link="Stores\TenantDunningWriterContract.cs" />
+    <!-- tenant-status-follows-the-worst-overdue-invoice 2.3: the sweep over both stores. -->
+    <Compile Include="..\Verbara.Platform.Storage.InMemory.Tests\DunningSweepContract.cs" Link="Stores\DunningSweepContract.cs" />
   </ItemGroup>
 
   <ItemGroup>

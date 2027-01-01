@@ -22,6 +22,36 @@ public sealed class InMemoryTenantBillingSettlementWriterTests : TenantBillingSe
         new InMemoryTenantBillingSettlementWriter(_invoices, _dunning, _audit, beforeEntryWritten);
 
     [Fact]
+    public async Task SettleAsyncAndSetPausedAsync_ShouldWaitForTheGate_WhenAnotherWriterOfTheRecordsHoldsIt()
+    {
+        var billing = await SeedAsync();
+        await _dunning.Gate.WaitAsync();
+
+        var pause = _dunning.SetPausedAsync(billing.Tenant.Value, false);
+        var settlement = SettleAsync(NewWriter(), billing.Tenant);
+
+        pause.IsCompleted.Should().BeFalse();
+        settlement.IsCompleted.Should().BeFalse();
+        await ShouldBeUntouchedAsync(billing);
+
+        _dunning.Gate.Release();
+        await Task.WhenAll(pause, settlement).WaitAsync(TimeSpan.FromSeconds(30));
+        (await _dunning.GetActiveAsync(billing.Tenant.Value)).Should().BeNull("the settlement closed it");
+        _dunning.Gate.CurrentCount.Should().Be(1, "each lets the gate go");
+    }
+
+    [Fact]
+    public async Task SettleAsync_ShouldLetTheGateGo_WhenItFails()
+    {
+        var billing = await SeedAsync();
+
+        var act = () => SettleAsync(NewWriter(_ => throw new IOException("the audit store is down")), billing.Tenant);
+
+        await act.Should().ThrowAsync<IOException>();
+        _dunning.Gate.CurrentCount.Should().Be(1);
+    }
+
+    [Fact]
     public async Task AddInMemoryStorage_ShouldGiveTheWriterTheStoresBehindTheInterfaces_WhenTheHostIsComposed()
     {
         var services = new ServiceCollection();

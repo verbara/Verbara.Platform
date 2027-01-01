@@ -272,6 +272,9 @@ public static class ServiceCollectionExtensions
         // tenant-delete-settles-billing (D3): a deleted tenant's invoices and dunning records closed with their audit
         // entries, in one transaction on the data source the three stores share.
         services.AddSingleton<ITenantBillingSettlementWriter, PostgresTenantBillingSettlementWriter>();
+        // One step of a tenant's dunning: the record, its invoice and the tenant's status, in one transaction that holds the
+        // tenant's row.
+        services.AddSingleton<ITenantDunningWriter, PostgresTenantDunningWriter>();
 
         // Tenant Add-Ons
         services.AddSingleton<ITenantAddOnStore, PostgresTenantAddOnStore>();

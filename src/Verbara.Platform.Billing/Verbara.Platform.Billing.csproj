@@ -6,6 +6,9 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Verbara.Platform.Billing.Tests" />
+    <!-- One cycle of DunningService over each storage (DunningSweepContract). -->
+    <InternalsVisibleTo Include="Verbara.Platform.Storage.InMemory.Tests" />
+    <InternalsVisibleTo Include="Verbara.Platform.Storage.Postgres.Tests" />
     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
   </ItemGroup>
 
