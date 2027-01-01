@@ -655,7 +655,8 @@ jobs:
         # The same binary, started with the environment docker/docker-compose.verified.yml renders from
         # docker/.env.verified.example and nothing else, must become ready. It fails when the Api refuses to start
         # without a setting those two files do not name: add it there, never here. Fast static counterpart for every
-        # stack: scripts/check-env-example-startup-settings.py (Invariant Gates).
+        # stack: scripts/check-env-example-startup-settings.py (Invariant Gates). The step before already migrated this
+        # database, so this is not a first start on an empty one.
         env:
           VERIFIED_STACK_POSTGRES: "Host=127.0.0.1;Port=5432;Database=platform_ci;Username=platform_ci;Password=platform_ci"
           VERIFIED_STACK_REDIS: 127.0.0.1:6379

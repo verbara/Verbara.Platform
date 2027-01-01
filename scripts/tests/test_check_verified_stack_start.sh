@@ -130,6 +130,8 @@ fresh not-ready; check 2; expect not-ready 1 'not ready within 2 s'
 fresh ready
 sed -i 's|^    environment:$|&\n      New__Setting: ${NEW_SETTING:?NEW_SETTING is required}|' "$WORK/stack.yml"
 check; expect new-variable 1 'NEW_SETTING'; not_started new-variable
+# ASTERISK_AMI_HOSTNAME is the only guard of the `?` in the compose file: check-env-example-startup-settings.py also accepts
+# `${ASTERISK_AMI_HOSTNAME:-}`, which would turn telephony off without a word for an operator who lacks the line.
 for name in CORS_ORIGINS ASTERISK_AMI_HOSTNAME; do
   fresh ready
   sed -i "/^$name=/d" "$WORK/stack.env.example"

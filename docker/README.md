@@ -68,8 +68,25 @@ The stack runs the Api and the console; PostgreSQL 18, Redis and Asterisk are yo
 | `PG_CONNECTION_STRING`, `REDIS_CONNECTION_STRING` | Your PostgreSQL and Redis. |
 | `PUBLIC_BASE_URL` | The console's address, for the links the Api builds ([public address](#public-address-of-the-console-platform__publicbaseurl)). |
 | `CORS_ORIGINS` | The console's origin: scheme, host and port, with no path and no final slash, such as `https://contact.example.com`. Separate several with commas, without spaces. Compose refuses to start while it is empty, and the Api refuses `*`. |
-| `ASTERISK_AMI_HOSTNAME` | Your Asterisk's host. Empty means no telephony. Compose refuses to start if the line is missing, so telephony never turns off because of a forgotten line. |
+| `ASTERISK_AMI_HOSTNAME` | Your Asterisk's host, as the Api's container reaches it: not `localhost`, see below. Empty means no telephony. Compose refuses to start if the line is missing, so telephony never turns off because of a forgotten line. |
 | `ASTERISK_AMI_USERNAME`, `ASTERISK_AMI_PASSWORD` | A manager account from your Asterisk's `manager.conf`. Required with a host: the Api does not start without them. |
+
+**Values with `$` or `#`.** Put them in single quotes in `.env`: `ASTERISK_AMI_PASSWORD='pa$word'`. Without the quotes Compose
+reads `$word` as a variable and hands the Api `pa`, with only a warning; it also drops a `#` that follows a space, and the rest.
+In `.env`, write one `$`, not the `$$` of a compose file. This holds for a whole connection string too.
+
+**An Asterisk on the same machine.** The Api runs in a container on a bridge network, where `localhost` is the container itself:
+with `ASTERISK_AMI_HOSTNAME=localhost` the Api starts healthy and never reaches your Asterisk. Give the machine's LAN address,
+or `host.docker.internal` with this in the override:
+
+```yaml
+services:
+  platform-api:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+```
+
+Asterisk must listen on that address and its `manager.conf` must permit the container's. `localhost` is right only when an
+override puts the Api on the host network.
 
 **Telephony.** The Api does not wait for Asterisk to start. `/health/voice` on the console's port says whether it is connected;
 with an empty host it reports `NotConfigured`. Calls also need the Asterisk REST interface (ARI), which you add in an override:
@@ -100,10 +117,12 @@ over the directory would put the file inside it.
 `.env`:
 
 - `CORS_ORIGINS`, the value your override sets today;
-- `ASTERISK_AMI_HOSTNAME`, `ASTERISK_AMI_USERNAME` and `ASTERISK_AMI_PASSWORD`. If your override sets the `Asterisk__Ami__*`
-  keys under `environment:`, it still wins, and an empty `ASTERISK_AMI_HOSTNAME=` line is enough. If it reads them from an
-  `env_file:`, move the values to `.env`. If it sets only the user and the password, the host is `localhost`. An empty host with
-  none of these means no telephony, also when you replace `.env` with a fresh copy of the example.
+- `ASTERISK_AMI_HOSTNAME`, `ASTERISK_AMI_USERNAME` and `ASTERISK_AMI_PASSWORD`. If your override sets the
+  `Asterisk__Ami__*` keys under `environment:`, it still wins, and an empty `ASTERISK_AMI_HOSTNAME=` line is enough. If
+  it reads them from an `env_file:`, move the values to `.env`, in single quotes if they hold `$` or `#`. If it sets
+  only the user and the password, it used the Api's default host: write `localhost` if the override also puts the Api on
+  the host network, and your Asterisk's address if it does not. An empty host with none of these means no telephony,
+  also when you replace `.env` with a fresh copy of the example.
 
 Running `verbara-quickstart.sh` again for the same version overwrites that version's file: keep your changes in an override.
 
