@@ -467,8 +467,9 @@ public sealed class PostgresCreditLedgerStoreTests
         await store.PostMeteredDebitAsync(tenant, 5m, "u1", CancellationToken.None);
         await store.PostMeteredDebitAsync(tenant, 4m, "u2", CancellationToken.None);
 
-        var periodStart = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        var periodEnd = new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        // The store dates a debit with the clock, so the window goes around the present.
+        var periodStart = DateTimeOffset.UtcNow.AddDays(-1);
+        var periodEnd = DateTimeOffset.UtcNow.AddDays(1);
         var total = await store.GetPostPaidDebitsTotalAsync(tenant, periodStart, periodEnd, CancellationToken.None);
 
         // PostPaid tail 2 + PostPaid 4 = 6 (the -3 covered Subscription debit is excluded).
@@ -502,8 +503,9 @@ public sealed class PostgresCreditLedgerStoreTests
         // A further 500 exhausts the remaining 400 Partner + 100 Subscription → +400 Partner, +100 Subscription.
         await store.PostMeteredDebitAsync(tenant, 500m, "u2", CancellationToken.None);
 
-        var periodStart = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        var periodEnd = new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        // The store dates a debit with the clock, so the window goes around the present.
+        var periodStart = DateTimeOffset.UtcNow.AddDays(-1);
+        var periodEnd = DateTimeOffset.UtcNow.AddDays(1);
         var total = await store.GetPartnerSourceDebitsTotalAsync(tenant, periodStart, periodEnd, CancellationToken.None);
 
         // Partner draws 600 + 400 = 1000; the 100 Subscription draw is excluded.
@@ -536,8 +538,9 @@ public sealed class PostgresCreditLedgerStoreTests
         (await _fixture.DebitRowCountBySourceAsync(tenant.Value, (short)CreditSource.Subscription)).Should().Be(1);
         (await _fixture.DebitRowCountBySourceAsync(tenant.Value, (short)CreditSource.PostPaid)).Should().Be(1);
 
-        var periodStart = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        var periodEnd = new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        // The store dates a debit with the clock, so the window goes around the present.
+        var periodStart = DateTimeOffset.UtcNow.AddDays(-1);
+        var periodEnd = DateTimeOffset.UtcNow.AddDays(1);
         (await store.GetPostPaidDebitsTotalAsync(tenant, periodStart, periodEnd, CancellationToken.None)).Should().Be(2m);
     }
 
