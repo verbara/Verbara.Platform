@@ -21,8 +21,10 @@ A required key `A:B` is the environment variable `A__B`.
 Every compose file under docker/ and at the repository root is scanned, so a new stack is checked without being listed.
 A service is recognised by what it runs: the Api built from the root Dockerfile or an image named `.../api` or
 `...-api`; the mail, realtime and renderer services by their Dockerfile.<name> or an image named after them. The Api's
-production check counts only when the service's ASPNETCORE_ENVIRONMENT is Production or unset (ASP.NET Core's
-default). A service with an `env_file:` passes a required key when it is in one of those files
+production check counts only when the service's ASPNETCORE_ENVIRONMENT is Production, in any case, or unset (ASP.NET
+Core's default). An image given by a variable is read with the stack's example, and a service with `extends:` together
+with the service it extends; one that sets a key the production check always needs while its image names no service
+fails, because nothing says what it runs. A service with an `env_file:` passes a required key when it is in one of those files
 (the operator's file, or its `.example` copy when the operator's own is not in the tree) or in the service's
 `environment:`; an empty placeholder is the operator's to fill, but a value the Api's production check refuses fails,
 whether it is in the env file (or its `.example`) or set inline in `environment:` (the service key: one of
@@ -37,7 +39,8 @@ A service with no `env_file:` passes its settings inline (`environment:` with `$
 fills the variables from the stack's example: docker-compose.<name>.yml reads .env.<name>.example next to it
 (docker-compose.yml and compose.yml read .env.example). Each required key the service sets inline is interpolated with
 that example as given. It fails when the value is a default the check refuses besides an empty one (`key ==
-"value"` in the production block, or for the service key a key ServiceKeyPolicy refuses, one it lists in ShippedKeys or
+"value"` in the production block, alone or together with other keys: `string.Equals(x, "admin", ...) &&
+string.Equals(y, "admin", ...)`, or for the service key a key ServiceKeyPolicy refuses, one it lists in ShippedKeys or
 one shorter than its MinimumBytes: `${VAR:-default}` falls back to it also when the example leaves VAR empty, so the
 stack must refuse to start without VAR, `${VAR:?...}`, instead); when compose refuses
 to start without a variable (`${VAR:?...}`) the example has no line for; or when the value is empty and the example
@@ -56,14 +59,17 @@ A key such a service leaves out is not left to the service's own default when th
   - when the file takes that other value from a variable the example leaves empty: each dependent key must come from
     variables the example lists, or an operator who fills the host has nowhere to put the credentials. A host variable
     compose requires (`${VAR?...}`) must be in the example too.
+A key with no value (`KEY` alone, passed through from the shell) counts as left out: compose does not stop without it.
 Any other required key the service does not set inline, and the switch settings, are left to the service's own defaults.
-A service with neither `build:` nor `image:` is an overlay and is left to the file it is layered on.
+A service with neither `build:` nor `image:` is an overlay: what it leaves out is left to the file it is layered on, and
+a value it does set fails when the check refuses it. It is recognised by its name, which another file gives a service.
 Each failure line names the file, the service, the setting, where the code requires it and what to add.
 
 The production block hands the service key to `ServiceKeyPolicy.RefusalFor(x)`; the policy's lists are read from
 src/Verbara.Platform.Api/ServiceKeyPolicy.cs (`MinimumBytes = N`, the string literals of `ShippedKeys = [...]`).
 
-Limits: a code default is seen only as a string literal after `??` in the statement that reads the key. A key is found
+Limits: an overlay that names an image is checked as a stack of its own, so it repeats the settings of its base
+(docker/docker-compose.soak-aot.yml does); DOTNET_ENVIRONMENT is not read. A code default is seen only as a string literal after `??` in the statement that reads the key. A key is found
 only through the `builder.Configuration["Key"]` indexer; a refusal that reads its key with
 GetValue, GetConnectionString or GetSection is not seen. Refusals outside the production block (such as the Api's
 ConnectionStrings:Postgres) are left to scripts/check-compose-postgres-password.py.
@@ -128,6 +134,9 @@ _SWITCH_KEY = re.compile(r"\bconst\s+string\s+SwitchKey\s*=\s*\"([^\"]+)\"")
 _REQUIRE = re.compile(r"\bRequire\(\s*\w+\s*,\s*\$?\"([^\"]+)\"")
 _INDEX = re.compile(r"\{[^}]*\}")
 _REFUSED_LITERAL = re.compile(r"\b(\w+)\s*==\s*\"([^\"]*)\"")
+_EQUALS = r'string\.Equals\(\s*(\w+)\s*,\s*"([^"]*)"[^()]*\)'
+_EQUALS_CALL = re.compile(_EQUALS)
+_REFUSED_TOGETHER = re.compile(rf"if\s*\(\s*({_EQUALS}(?:\s*&&\s*{_EQUALS})*)\s*\)")
 _REFUSED_EMPTY = re.compile(r"(!\s*)?\bstring\.IsNullOr(?:Empty|WhiteSpace)\(\s*(\w+)\s*\)")
 _REFUSED_ITEM = re.compile(r"(!\s*)?\b(\w+)\.Contains\(\s*\"([^\"]+)\"")
 _SPLIT = re.compile(r"\.Split\(\s*(?:'(.)'|\"(.)\")")
@@ -154,6 +163,7 @@ class Requirement:
         self.min_bytes = min_bytes  # ServiceKeyPolicy's minimum length in UTF-8 bytes, 0 when no policy applies
         self.refused_items = tuple(refused_items)  # texts the check refuses the value to contain (`x.Contains("*")`)
         self.separator = separator  # the code splits the value on it, so Contains compares whole items
+        self.refused_together = []  # {key: value} sets the check refuses when every key has its value
         # The code falls back to a literal (`?? "literal"`) the check refuses: leaving the key out stops the service.
         self.default_refused = any(f and self.refusal(f) for f in fallbacks)
 
@@ -284,12 +294,20 @@ def api_production_requirements(root):
     for pm in _POLICY_CALL.finditer(body):
         if pm.group(1) in var_keys:
             policy[var_keys[pm.group(1)][0]] = service_key_policy(root)
-    return [Requirement(key, f"the production check, {API_PROGRAM.replace(os.sep, '/')}:{line}", when, production=True,
-                        refused=refused.get(key, ()), refuses_empty=key in refuses_empty,
-                        shipped=policy.get(key, ((), 0))[0], min_bytes=policy.get(key, ((), 0))[1],
-                        refused_items=refused_items.get(key, ()), separator=separators.get(key),
-                        fallbacks=fallbacks.get(key, ()))
-            for key, (when, line) in sorted(found.items())]
+    requirements = [Requirement(key, f"the production check, {API_PROGRAM.replace(os.sep, '/')}:{line}", when, production=True,
+                                refused=refused.get(key, ()), refuses_empty=key in refuses_empty,
+                                shipped=policy.get(key, ((), 0))[0], min_bytes=policy.get(key, ((), 0))[1],
+                                refused_items=refused_items.get(key, ()), separator=separators.get(key),
+                                fallbacks=fallbacks.get(key, ()))
+                    for key, (when, line) in sorted(found.items())]
+    # `if (string.Equals(x, "admin", ...) && string.Equals(y, "admin", ...))`: refused only together. Judged once, with
+    # the first key.
+    for tm in _REFUSED_TOGETHER.finditer(body):
+        together = {var_keys[var][0]: value for var, value in _EQUALS_CALL.findall(tm.group(1)) if var in var_keys}
+        first = next((req for req in requirements if req.key in together), None)
+        if first is not None and len(together) == len(_EQUALS_CALL.findall(tm.group(1))):
+            first.refused_together.append(together)
+    return requirements
 
 
 def service_key_policy(root):
@@ -339,7 +357,37 @@ def _appsettings_value(root, key):
     return None if node is None or isinstance(node, (dict, list)) else str(node)
 
 
-def _kind(service, compose_dir, root):
+def _resolve(services, name, path, seen=()):
+    """The service with what it `extends:` merged under it. Only what this check reads is merged."""
+    service = services.get(name)
+    if not isinstance(service, dict) or not service.get("extends"):
+        return service
+    ref = service["extends"]
+    base_name = ref if isinstance(ref, str) else str(ref.get("service") or name)
+    base_file = None if isinstance(ref, str) else ref.get("file")
+    base_path = os.path.normpath(os.path.join(os.path.dirname(path), str(base_file))) if base_file else path
+    seen = seen + ((path, name),)
+    if os.path.dirname(base_path) != os.path.dirname(path) or (base_path, base_name) in seen:
+        raise InputError(f"{path}: {name} extends {base_name} of {base_path}; a loop, or a file in another directory, "
+                         f"is not read")
+    base_services = services if base_path == path else load(base_path)
+    if not isinstance(base_services.get(base_name), dict):
+        raise InputError(f"{path}: {name} extends {base_name}, which {base_path} does not have")
+    base = _resolve(base_services, base_name, base_path, seen)
+    merged = {**base, **service, "environment": {**_env(base), **_env(service)}}
+    merged["env_file"] = list(_env_file_paths(base)) + list(_env_file_paths(service))
+    return merged
+
+
+def _is_overlay(service):
+    return not service.get("build") and not service.get("image")
+
+
+def _in_production(environment):
+    return (environment or "production").lower() == "production"  # IsProduction() ignores the case
+
+
+def _kind(service, compose_dir, root, variables=None):
     build = service.get("build")
     if build is not None and not isinstance(build, (str, dict)):
         build = None  # `build: !reset []` in an overlay: the image below decides
@@ -351,7 +399,10 @@ def _kind(service, compose_dir, root):
             if built == os.path.normpath(os.path.join(root, dockerfile_rel)):
                 return kind
         return None
-    image = str(service.get("image") or "")
+    try:
+        image = interpolate(service.get("image"), variables or {}) or ""
+    except Refused:
+        image = ""  # only whoever runs compose knows it
     for kind, (_, _, pattern) in SERVICES.items():
         if pattern.search(image):
             return kind
@@ -429,13 +480,17 @@ def check_inline(rel, name, kind, service, root, requirements, example):
         except Refused:
             return None  # compose refuses to start without it, so it has a value whenever the service runs
 
-    environment = value_of(env.get("aspnetcore_environment", (None, ""))[1] or "") or ""
+    def effective(key):
+        name_ = key.replace(":", "__").lower()
+        return value_of(env[name_][1]) if name_ in env else _appsettings_value(root, key) if kind == "api" else None
+
+    environment = value_of(env.get("aspnetcore_environment", (None, ""))[1] or "")
     checked = False
     failures = []
     for req in requirements.get(kind, []):
         if req.switch is not None:
             continue
-        if req.production and environment not in ("", "Production"):
+        if req.production and not _in_production(environment):
             continue
         default = _appsettings_value(root, req.key) if kind == "api" else None
         if req.when is not None:
@@ -445,19 +500,20 @@ def check_inline(rel, name, kind, service, root, requirements, example):
             failures += [line for line in found if line not in failures]  # one host, several dependent keys
             if not applies or found:
                 continue
-        elif req.env_name.lower() not in env:
-            # Not set inline and no env_file: the service starts on appsettings' value, else on the code's default.
+        elif env.get(req.env_name.lower(), (None, None))[1] is None:
+            # Not set inline (or passed through from a shell that may not have it) and no env_file: the service starts on appsettings' value, else on the code's default.
             if req.refusal(default) if default else req.refuses_empty or (default is None and req.default_refused):
                 checked = True
                 why = ", whose own default it refuses" if req.default_refused else ""
                 failures.append(f"{rel}: {name} refuses to start without {req.env_name}{why} ({req.where}), and {rel} "
-                                f"does not set it; set it inline from a variable compose refuses to start without "
+                                f"does not set it{' to a value' if req.env_name.lower() in env else ''}; set it inline from a variable compose refuses to start without "
                                 f"(${{VAR:?...}}) and list that variable in {example_name}")
             continue
         checked = True
         raw = env[req.env_name.lower()][1]
         if raw is None:
             continue  # `KEY` with no value: passed through from the shell that runs compose
+        failures += _check_together(rel, name, req, effective)
         names = [a or b for a, b in _VARIABLE.findall(raw)]
         unlisted = [n for n in names if n not in listed]
         where = shown or f"no .env example next to {rel}"
@@ -501,6 +557,42 @@ def check_inline(rel, name, kind, service, root, requirements, example):
                             f"empty, and {where} has no {missing} line; add {missing}= to it with a comment on what "
                             f"it is")
     return checked, failures
+
+
+def _check_together(rel, name, req, effective):
+    """Values the check refuses only together (the development AMI credentials). `effective` gives a key's value."""
+    return [f"{rel}: {name} refuses to start with {' and '.join(k.replace(':', '__') for k in together)} at the values "
+            f"the production check refuses together ({req.where}); set them from variables the operator fills"
+            for together in req.refused_together if all(effective(k) == v for k, v in together.items())]
+
+
+def check_overlay(rel, name, kind, service, requirements):
+    """An overlay (neither `build:` nor `image:`): only the values it sets are judged, its base carries the rest."""
+    env = {str(k).lower(): None if v is None else str(v) for k, v in _env(service).items()}
+    failures = []
+
+    def value_of(raw):
+        try:
+            return interpolate(raw, {})
+        except Refused:
+            return None
+
+    if not _in_production(value_of(env.get("aspnetcore_environment"))):
+        return failures
+    for req in requirements.get(kind, []):
+        raw = env.get(req.env_name.lower())
+        value = value_of(raw)
+        if value is None or not req.production:
+            continue
+        bare = value.strip().strip("\"'")
+        # An empty value is refused whatever the base sets only when the key has no condition; one from a variable is
+        # the operator's to fill.
+        refusal = req.refusal(bare) if bare else \
+            "empty" if req.refuses_empty and req.when is None and not _VARIABLE.search(raw) else None
+        if refusal:
+            failures.append(f"{rel}: {name} refuses to start with {req.env_name} {refusal} ({req.where}), and {rel} "
+                            f"sets it that way over the stack it is layered on; leave it out, or set {req.filled_with}")
+    return failures
 
 
 def check_condition(rel, name, req, env, values, listed, example_name, default, when_default):
@@ -548,12 +640,22 @@ def check_condition(rel, name, req, env, values, listed, example_name, default, 
     return False, [f"{needs}, and {rel} {got}; {nowhere}"]
 
 
-def check_service(rel, name, service, compose_dir, root, requirements, example=None):
-    """Returns (checked, failure lines) for one service."""
-    kind = _kind(service, compose_dir, root)
+def check_service(rel, name, service, compose_dir, root, requirements, example=None, kinds=None):
+    """Returns (checked, failure lines) for one service. `kinds` names what a service of each name runs elsewhere."""
+    kind = _kind(service, compose_dir, root, _read_variables(example)[0] if example else {})
     files = list(_env_file_paths(service))
+    if kind is None and _is_overlay(service):
+        return False, check_overlay(rel, name, (kinds or {}).get(name), service, requirements)
     if kind is None:
-        return False, []
+        if service.get("build"):
+            return False, []
+        keys = {str(k).lower() for k in _env(service)}
+        named = [r.env_name for r in requirements["api"] if r.production and r.when is None and r.env_name.lower() in keys]
+        if not named or not _VARIABLE.search(str(service.get("image"))):
+            return False, []
+        return False, [f"{rel}: {name} sets {named[0]}, and its image {service['image']} does not say which service it "
+                       f"runs, so its start-up settings cannot be checked; give the variable a default that names the "
+                       f"image (${{VAR:-ghcr.io/verbara/platform/api:<tag>}})"]
     if not files:
         return check_inline(rel, name, kind, service, root, requirements, example)
     seen = {}
@@ -579,13 +681,22 @@ def check_service(rel, name, service, compose_dir, root, requirements, example=N
         environment = interpolate(seen.get("aspnetcore_environment") or "", {})
     except Refused:
         environment = ""
+
+    def effective(key):
+        raw = seen.get(key.replace(":", "__").lower())
+        try:
+            value = interpolate(raw, {}) if raw is not None else _appsettings_value(root, key) if kind == "api" else None
+        except Refused:
+            return None
+        return value.strip().strip("\"'") if value else value
+
     failures = []
     switches_reported = set()
     for req in requirements.get(kind, []):
         if req.switch is not None:
             failures += _check_switched(rel, name, req, seen, commented, shown, switches_reported)
             continue
-        if req.production and environment not in ("", "Production"):
+        if req.production and not _in_production(environment):
             continue
         if req.when is not None:
             value = seen.get(req.when.replace(":", "__").lower())
@@ -595,6 +706,7 @@ def check_service(rel, name, service, compose_dir, root, requirements, example=N
                 continue
         if req.env_name.lower() in seen:
             failures += _check_env_file_value(rel, name, req, inline, from_file, shown)
+            failures += _check_together(rel, name, req, effective)
             continue
         cond = f" while {req.when.replace(':', '__')} is set" if req.when else ""
         failures.append(f"{rel}: {name} refuses to start without {req.env_name}{cond} ({req.where}), and "
@@ -605,7 +717,8 @@ def check_service(rel, name, service, compose_dir, root, requirements, example=N
 
 def _check_env_file_value(rel, name, req, inline, from_file, shown):
     """A value set for a required key in a service with an env_file: inline in `environment:` (it wins) or in the env
-    file. An empty one is the operator's placeholder; a value the production check refuses fails."""
+    file. An empty one is the operator's placeholder in the env file, and hides the operator's value inline; a value the
+    production check refuses fails."""
     key = req.env_name.lower()
     if key in inline:
         raw = inline[key]
@@ -616,6 +729,9 @@ def _check_env_file_value(rel, name, req, inline, from_file, shown):
         except Refused:
             return []  # compose refuses to start without the variable, so the operator supplies it
         source = f"{rel} sets it inline in {name}'s environment"
+        if not raw.strip() and req.refuses_empty:
+            return [f"{rel}: {name} refuses to start with {req.env_name} empty ({req.where}), and {source} that way, "
+                    f"which wins over {', '.join(shown)}; remove the line"]
     else:
         value = from_file.get(key) or ""
         source = f"{', '.join(shown)} sets it"
@@ -686,14 +802,25 @@ def main(argv=None):
             + glob.glob(os.path.join(root, "docker-compose*.yaml"))
             + glob.glob(os.path.join(root, "compose*.yml"))
             + glob.glob(os.path.join(root, "compose*.yaml"))))
+        # What a service of each name runs, for the overlays, which do not say it.
+        models, kinds = {}, {}
+        for path in files:
+            services = load(path)
+            models[path] = {name: _resolve(services, name, path) for name in services}
+            for name, service in models[path].items():
+                if isinstance(service, dict):
+                    kind = _kind(service, os.path.dirname(path), root)
+                    if kind is not None:
+                        kinds.setdefault(name, kind)
         for path in files:
             rel = os.path.relpath(path, root).replace(os.sep, "/")
             compose_dir = os.path.dirname(path)
             example = stack_example(path)
-            for name, service in load(path).items():
+            for name, service in models[path].items():
                 if not isinstance(service, dict):
                     continue
-                was_checked, found = check_service(rel, name, service, compose_dir, root, requirements, example)
+                was_checked, found = check_service(rel, name, service, compose_dir, root, requirements, example,
+                                                   kinds)
                 if was_checked:
                     checked.append(f"{rel}:{name}")
                 failures += found
