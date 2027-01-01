@@ -149,23 +149,6 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **The verified Compose stack starts as shipped, and the Api accepts the settings of the root and load-test stacks.**
-  The Api refuses to start in Production without `CORS_ORIGINS`, or with an Asterisk host and no user and password for
-  it, and these three files named neither. `docker/docker-compose.verified.yml` now reads `CORS_ORIGINS`,
-  `ASTERISK_AMI_HOSTNAME`, `ASTERISK_AMI_USERNAME` and `ASTERISK_AMI_PASSWORD` from `.env`; `docker-compose.yml` and
-  `docker/docker-compose.loadtest.yml` set a local origin and no telephony. Those two still need what they needed
-  before: the root stack builds the Api image, which takes access to the private `Verbara.Sdk.Pro` package feed, and the
-  load-test stack runs two images you build yourself (`docs/operations/load-test-baseline.md`). CI now fails a stack
-  that leaves out a setting whose own default the Api refuses, and starts the published Api with the verified stack's
-  settings.
-
-  **When you generate the verified file again** (`docker/verbara-quickstart.sh`), add to `docker/.env` `CORS_ORIGINS`,
-  the console's origin, and `ASTERISK_AMI_HOSTNAME`: empty means no telephony. `localhost` is right only when your
-  override puts the Api on the host network; otherwise it is the Api's own container, so give the address of your
-  Asterisk. Put a value that holds `$` in single quotes in `.env`: Compose cuts it otherwise. Compose stops and names
-  the setting until both lines are there. If your override reads `Asterisk__Ami__*` from an `env_file:`, move the host,
-  user and password to `docker/.env`, because the stack's own `environment:` wins over it. Steps: `docker/README.md`,
-  "Settings of the verified stack".
 - **The password-recovery e-mail goes to the address on the account,** and its text shows that address. (#849)
 - **Dunning works for a tenant with several overdue invoices.** Each overdue invoice opens its own dunning record, and with
   two active ones `GET /api/v1/management/tenants/{id}/dunning`, its `pause` and `resume` routes and the tenant settings
@@ -277,6 +260,23 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as `+911` or `1234`, the field is empty. A log query or alert that reads the `Number` field of these two messages must
   read `NumberLast4`. (#839)
 
+- **The verified Compose stack starts as shipped, and the Api accepts the settings of the root and load-test stacks.**
+  The Api refuses to start in Production without `CORS_ORIGINS`, or with an Asterisk host and no user and password for
+  it, and these three files named neither. `docker/docker-compose.verified.yml` now reads `CORS_ORIGINS`,
+  `ASTERISK_AMI_HOSTNAME`, `ASTERISK_AMI_USERNAME` and `ASTERISK_AMI_PASSWORD` from `.env`; `docker-compose.yml` and
+  `docker/docker-compose.loadtest.yml` set a local origin and no telephony. Those two still need what they needed
+  before: the root stack builds the Api image, which takes access to the private `Verbara.Sdk.Pro` package feed, and the
+  load-test stack runs two images you build yourself (`docs/operations/load-test-baseline.md`). CI now fails a stack
+  that leaves out a setting whose own default the Api refuses, and starts the published Api with the verified stack's
+  settings.
+
+  **When you generate the verified file again** (`docker/verbara-quickstart.sh`), add to `docker/.env` `CORS_ORIGINS`,
+  the console's origin, and `ASTERISK_AMI_HOSTNAME`: empty means no telephony. `localhost` is right only when your
+  override puts the Api on the host network; otherwise it is the Api's own container, so give the address of your
+  Asterisk. Put a value that holds `$` in single quotes in `.env`: Compose cuts it otherwise. Compose stops and names
+  the setting until both lines are there. If your override reads `Asterisk__Ami__*` from an `env_file:`, move the host,
+  user and password to `docker/.env`, because the stack's own `environment:` wins over it. Steps: `docker/README.md`,
+  "Settings of the verified stack".
 - **Media files reach the bundled object store, and survive an Api update in production.** With `--profile s3` the
   store started but nothing used it: no stack created the bucket, the full and reference SMB stacks passed the Api no
   S3 setting, and the production example named no credentials, so every upload answered 500. The store now creates the
