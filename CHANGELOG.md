@@ -83,6 +83,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `status_by_dunning` is the status the rule gives. To set it, use `POST /api/v1/management/tenants/{id}/suspend` for
   `Suspended`, `POST /api/v1/management/tenants/{id}/activate` for `Active`, and `PUT /api/v1/management/tenants/{id}` with
   `status` for the others. Deleted tenants and the customers of a Partner are not listed.
+
+  Paying an invoice that is already paid changes no status: a tenant left `Suspended` with no open dunning record becomes
+  `Active` with the activate route. The dunning sweep runs the suspension handlers, which remove the tenant's realtime
+  objects, only when it moves the tenant to `Suspended` itself. A tenant set to `Suspended` with `PUT` does not get them
+  when a record reaches that stage; the suspend route runs them, whatever the tenant's status.
 - **A tenant with a payment warning is served in full.** Queue distribution, conversation timeouts, the realtime
   reconciliation and the wrap-up refresh process a tenant at `Warning` or `Degraded` as they process an `Active` one. The
   host's MFA user listing (`GET /api/v1/management/mfa/users` with no tenant named) includes those tenants, and first-run
