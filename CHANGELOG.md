@@ -53,7 +53,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   § Replicas, says what two or more replicas change (WebChat answers, partial call records). (#819)
 - **The RBAC reseed shows its changes first.** `scripts/reseed-rbac.sh` writes only with `--apply`; `--only` limits the
   permissions. It can give back a permission that an administrator removed from a Platform Admin role: read the preview.
-  The exit code is 1 when a tenant fails or a named tenant does not exist. Steps: `docs/operations/v1.11-release-runbook.md`.
+  The exit code is 1 when a tenant fails or a named tenant does not exist. The output names the database, and a
+  `CONNECTION_STRING` set in the shell is used before the one in `.env`. Steps: `docs/operations/v1.11-release-runbook.md`.
 
 ### Changed
 
