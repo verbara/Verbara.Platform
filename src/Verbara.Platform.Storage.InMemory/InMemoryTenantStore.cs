@@ -82,13 +82,13 @@ public sealed class InMemoryTenantStore : ITenantStore
         // deleted-tenant-stays-deleted (design D3): a Deleted tenant is terminal; the write skips it.
         if (_tenants.TryGetValue(tenantId, out var existing) && existing.Status != TenantStatus.Deleted)
         {
-            // Block deletion if active children exist
+            // A child that is not Deleted blocks the delete: it can come back, and a delete cannot be undone
             if (status == TenantStatus.Deleted)
             {
-                var activeChildren = _tenants.Values
-                    .Any(t => t.ParentTenantId == tenantId && t.Status == TenantStatus.Active);
-                if (activeChildren)
-                    throw new InvalidOperationException("Cannot delete tenant with active children.");
+                var hasChildren = _tenants.Values
+                    .Any(t => t.ParentTenantId == tenantId && t.Status != TenantStatus.Deleted);
+                if (hasChildren)
+                    throw new TenantHasChildrenException(tenantId);
             }
 
             existing.Status = status;

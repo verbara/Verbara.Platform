@@ -104,19 +104,19 @@ internal sealed class PostgresTenantStore : ITenantStore
 
     public async ValueTask UpdateStatusAsync(string tenantId, TenantStatus status, CancellationToken cancellationToken = default)
     {
-        // Block deletion if active children exist
+        // A child that is not Deleted blocks the delete: it can come back, and a delete cannot be undone
         if (status == TenantStatus.Deleted)
         {
-            var hasActiveChildren = await _dataSource.ExecuteScalarAsync<bool?>(
-                "SELECT EXISTS(SELECT 1 FROM tenants WHERE parent_tenant_id = @TenantId AND status = @ActiveStatus)",
+            var hasChildren = await _dataSource.ExecuteScalarAsync<bool?>(
+                "SELECT EXISTS(SELECT 1 FROM tenants WHERE parent_tenant_id = @TenantId AND status <> @Deleted)",
                 p =>
                 {
                     p.Add(new NpgsqlParameter("TenantId", tenantId));
-                    p.Add(new NpgsqlParameter("ActiveStatus", (object)(int)TenantStatus.Active));
+                    p.Add(new NpgsqlParameter("Deleted", (object)(int)TenantStatus.Deleted));
                 },
                 cancellationToken) ?? false;
-            if (hasActiveChildren)
-                throw new InvalidOperationException("Cannot delete tenant with active children.");
+            if (hasChildren)
+                throw new TenantHasChildrenException(tenantId);
         }
 
         // deleted-tenant-stays-deleted (design D3): a Deleted row is terminal, so the write itself skips it — no

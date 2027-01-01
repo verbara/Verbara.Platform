@@ -312,7 +312,7 @@ public sealed class BrandingEndpointsIsolatedTests : IDisposable
         });
     }
 
-    // Statuses are set after seeding: the store refuses to delete a tenant with an Active child, so the
+    // Statuses are set after seeding: the store refuses to delete a tenant with a child that is not Deleted, so the
     // callers change the Customer, the leaf.
     private async Task UpdateStatusAsync(string tenantId, TenantStatus status)
     {
