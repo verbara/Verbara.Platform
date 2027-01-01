@@ -63,6 +63,28 @@ public static class RoleTemplateSeeder
     }
 
     /// <summary>
+    /// The ids of the tenants the <c>RbacReseed</c> CLI tool covers when it is asked for all of them, in id order.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> ListTenantsToReseedAsync(
+        NpgsqlConnection conn,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(conn);
+
+        // status = 0 → Active (matches Verbara.Sdk.Pro.MultiTenant.TenantStatus.Active)
+        const string sql = "SELECT tenant_id FROM tenants WHERE status = 0 ORDER BY tenant_id";
+        var ids = new List<string>();
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            ids.Add(reader.GetString(0));
+        }
+
+        return ids;
+    }
+
+    /// <summary>
     /// Re-aligns the per-tenant <c>platform_admin</c> role's
     /// <c>tenant_role_permissions</c> rows with the current canonical
     /// <see cref="AllPermissions"/> list. For each provided tenant id this method

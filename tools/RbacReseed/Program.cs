@@ -35,7 +35,7 @@ internal static class Program
 
         if (HasFlag(args, "--all"))
         {
-            tenantIds = await ListActiveTenantsAsync(conn);
+            tenantIds = await RoleTemplateSeeder.ListTenantsToReseedAsync(conn);
             Console.WriteLine($"Discovered {tenantIds.Count} active tenant(s).");
         }
         else
@@ -88,18 +88,6 @@ internal static class Program
             $"Done. Tenants processed: {report.Count} ({alignedCount} aligned). " +
             $"Total: +{totalAdded} added, -{totalRemoved} removed.");
         return 0;
-    }
-
-    private static async Task<IReadOnlyList<string>> ListActiveTenantsAsync(NpgsqlConnection conn)
-    {
-        // status = 0 → Active (matches Verbara.Sdk.Pro.MultiTenant.TenantStatus.Active)
-        const string sql = "SELECT tenant_id FROM tenants WHERE status = 0 ORDER BY tenant_id";
-        var ids = new List<string>();
-        await using var cmd = new NpgsqlCommand(sql, conn);
-        await using var reader = await cmd.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-            ids.Add(reader.GetString(0));
-        return ids;
     }
 
     private static string? ParseConnectionString(string[] args)
