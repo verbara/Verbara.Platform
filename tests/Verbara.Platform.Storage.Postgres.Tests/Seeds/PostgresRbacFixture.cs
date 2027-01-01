@@ -9,7 +9,7 @@ namespace Verbara.Platform.Storage.Postgres.Tests.Seeds;
 /// <see cref="RbacSeedIntegrityTests"/>. Spins up <c>postgres:16-alpine</c> and creates the minimal
 /// subset of tables touched by the RBAC seeding path — <c>permissions</c>, <c>role_templates</c>,
 /// <c>role_template_permissions</c>, <c>tenant_roles</c>, <c>tenant_role_permissions</c>,
-/// <c>user_roles</c> and <c>users</c> — rather than dragging in the entire platform schema.
+/// <c>user_roles</c>, <c>users</c> and <c>tenants</c> — rather than dragging in the entire platform schema.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -83,7 +83,7 @@ public sealed class PostgresRbacFixture : IAsyncLifetime
         await using var cmd = conn.CreateCommand();
         cmd.CommandText =
             "TRUNCATE tenant_role_permissions, user_roles, tenant_roles, " +
-            "role_template_permissions, role_templates, permissions, users RESTART IDENTITY CASCADE";
+            "role_template_permissions, role_templates, permissions, users, tenants RESTART IDENTITY CASCADE";
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -91,6 +91,19 @@ public sealed class PostgresRbacFixture : IAsyncLifetime
     // ReseedExistingTenantsAsync and RbacMigrationSeeder.MigrateExistingUsersAsync. Keeping it
     // inline avoids coupling the test to the full migration pipeline + the ProMultiTenant deps.
     private const string SchemaSql = """
+        -- The reseed reads a tenant's status before it touches its roles.
+        CREATE TABLE IF NOT EXISTS tenants (
+            tenant_id       TEXT PRIMARY KEY,
+            name            TEXT NOT NULL,
+            status          INTEGER NOT NULL DEFAULT 0,
+            type            INTEGER NOT NULL DEFAULT 2,
+            parent_tenant_id TEXT,
+            options         JSONB NOT NULL DEFAULT '{}',
+            metadata        JSONB,
+            created_at      TIMESTAMPTZ NOT NULL,
+            updated_at      TIMESTAMPTZ NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS permissions (
             permission_id TEXT PRIMARY KEY,
             category TEXT NOT NULL,

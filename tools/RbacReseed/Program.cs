@@ -1,9 +1,9 @@
-// R5.2 PC.3 (B.7) — RBAC re-seed CLI tool. Closes the existing-tenant migration
-// gap when the canonical permission catalog grows: fresh tenants pick up new
-// permissions automatically via RoleTemplateSeeder + RbacMigrationSeeder, but
-// existing tenants need this tool to re-align their tenant_role_permissions.
-using Verbara.Platform.Storage.Postgres.Seeds;
+// RBAC reseed CLI tool (Platform/ADR-0037). When a release adds permissions to the Platform Admin template, new
+// roles are copied with them; a Platform Admin role that already exists gains them through this tool. The rules live
+// in RoleTemplateSeeder; here are the arguments, the output and the exit code.
 using Npgsql;
+using Verbara.Platform.Storage.Postgres.Seeds;
+using static Verbara.Platform.Storage.Postgres.Seeds.RoleTemplateSeeder;
 
 namespace Verbara.Platform.Tools.RbacReseed;
 
@@ -11,151 +11,164 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
-        if (args.Length == 0 || args[0] is "--help" or "-h")
+        if (args.Length == 0 || args.Any(a => a is "--help" or "-h"))
         {
-            PrintUsage();
+            Console.WriteLine(Usage);
             return args.Length == 0 ? 1 : 0;
         }
 
-        string? connectionString = ParseConnectionString(args)
-            ?? Environment.GetEnvironmentVariable("CONNECTION_STRING");
+        var (options, usageError) = ReseedArguments.Parse(args);
+        if (options is null)
+        {
+            return UsageError(usageError);
+        }
 
+        var connectionString = options.ConnectionString ?? Environment.GetEnvironmentVariable("CONNECTION_STRING");
         if (string.IsNullOrWhiteSpace(connectionString))
         {
-            Console.Error.WriteLine(
-                "ERROR: connection string required via --connection / -c argument or CONNECTION_STRING env var.");
-            PrintUsage();
-            return 1;
+            return UsageError("a connection string is required: --connection, -c or the CONNECTION_STRING env var.");
         }
 
-        IReadOnlyList<string> tenantIds;
-
-        await using var conn = new NpgsqlConnection(connectionString);
-        await conn.OpenAsync();
-
-        if (HasFlag(args, "--all"))
+        try
         {
-            tenantIds = await RoleTemplateSeeder.ListTenantsToReseedAsync(conn);
-            Console.WriteLine($"Discovered {tenantIds.Count} active tenant(s).");
-        }
-        else
-        {
-            string? csv = GetArgValue(args, "--tenants");
-            if (string.IsNullOrWhiteSpace(csv))
+            await using var conn = new NpgsqlConnection(connectionString);
+            await conn.OpenAsync();
+
+            var tenantIds = options.Tenants ?? await ListTenantsToReseedAsync(conn);
+            var report = await ReseedExistingTenantsAsync(tenantIds, conn, options.Apply, options.Only);
+            if (report.Refusal is not null)
             {
-                Console.Error.WriteLine(
-                    "ERROR: provide either --all or --tenants tenant-a,tenant-b.");
-                PrintUsage();
+                Console.Error.WriteLine($"REFUSED, nothing was written: {report.Refusal}");
                 return 1;
             }
-            tenantIds = csv
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        }
 
-        if (tenantIds.Count == 0)
+            Print(report, options);
+            return report.Succeeded ? 0 : 1;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            Console.WriteLine("No tenants to process. Exiting.");
-            return 0;
+            Console.Error.WriteLine($"ERROR: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int UsageError(string? message)
+    {
+        Console.Error.WriteLine($"ERROR: {message}");
+        Console.Error.WriteLine("Run with --help for the options.");
+        return 1;
+    }
+
+    private static void Print(ReseedReport report, ReseedArguments options)
+    {
+        Console.WriteLine("Verbara.Platform: reseed of the Platform Admin roles");
+        Console.WriteLine(options.Apply ? "Mode: apply" : "Mode: preview, nothing is written");
+        if (options.Only is not null)
+        {
+            Console.WriteLine($"Only these permissions: {string.Join(", ", options.Only)}");
         }
 
         Console.WriteLine();
-        Console.WriteLine("Verbara.Platform — RBAC platform_admin re-seed");
-        Console.WriteLine("===============================================");
-        Console.WriteLine($"Canonical permission count: {RoleTemplateSeeder.GetCanonicalPermissions().Count}");
-        Console.WriteLine();
-
-        var report = await RoleTemplateSeeder.ReseedExistingTenantsAsync(
-            tenantIds, conn, CancellationToken.None);
-
-        int totalAdded = 0, totalRemoved = 0, alignedCount = 0;
-        foreach (var (tenantId, result) in report)
+        foreach (var result in report.Results)
         {
-            if (result.PermissionsAdded == 0 && result.PermissionsRemoved == 0)
+            Console.WriteLine($"  {Describe(result, options)}");
+            foreach (var permission in result.Permissions)
             {
-                // Either tenant lacks a platform_admin role (skipped) or already aligned.
-                Console.WriteLine($"  {tenantId,-40} aligned (no changes)");
-                alignedCount++;
-                continue;
+                Console.WriteLine($"      {(result.Outcome == ReseedOutcome.Changed ? '+' : '-')} {permission}");
             }
-            Console.WriteLine(
-                $"  {tenantId,-40} +{result.PermissionsAdded} added, -{result.PermissionsRemoved} removed");
-            totalAdded += result.PermissionsAdded;
-            totalRemoved += result.PermissionsRemoved;
         }
 
         Console.WriteLine();
         Console.WriteLine(
-            $"Done. Tenants processed: {report.Count} ({alignedCount} aligned). " +
-            $"Total: +{totalAdded} added, -{totalRemoved} removed.");
-        return 0;
-    }
+            $"Done. {(options.Apply ? "Changed" : "Would change")}: {Count(ReseedOutcome.Changed)} role(s), " +
+            $"{report.Results.Where(r => r.Outcome == ReseedOutcome.Changed).Sum(r => r.Permissions.Count)} permission(s). " +
+            $"Already aligned: {Count(ReseedOutcome.Aligned)}. " +
+            $"No Platform Admin role: {Count(ReseedOutcome.NoPlatformAdminRole)}. " +
+            $"Skipped: {Count(ReseedOutcome.Skipped)}. " +
+            $"Not found: {Count(ReseedOutcome.NotFound)}. " +
+            $"Failed: {Count(ReseedOutcome.Failed)}.");
 
-    private static string? ParseConnectionString(string[] args)
-    {
-        for (int i = 0; i < args.Length - 1; i++)
+        if (Count(ReseedOutcome.Changed) > 0)
         {
-            if (args[i] is "--connection" or "-c")
-                return args[i + 1];
+            Console.WriteLine();
+            Console.WriteLine(options.Apply ? WhenItTakesEffect : PreviewNote);
         }
-        return null;
+
+        int Count(ReseedOutcome outcome) => report.Results.Count(r => r.Outcome == outcome);
     }
 
-    private static string? GetArgValue(string[] args, string name)
+    private static string Describe(ReseedResult result, ReseedArguments options)
     {
-        for (int i = 0; i < args.Length - 1; i++)
+        var tenant = Printable(result.TenantId);
+        if (result.Role is null)
         {
-            if (string.Equals(args[i], name, StringComparison.Ordinal))
-                return args[i + 1];
+            return result.Outcome switch
+            {
+                ReseedOutcome.Skipped => $"{tenant}: skipped, the tenant is deleted",
+                ReseedOutcome.NotFound => $"{tenant}: NOT FOUND, no tenant has this id",
+                ReseedOutcome.Failed => $"{tenant}: FAILED, nothing was changed in this tenant: {Printable(result.Error ?? "")}",
+                _ => $"{tenant}: no Platform Admin role",
+            };
         }
-        return null;
-    }
 
-    private static bool HasFlag(string[] args, string name)
-    {
-        foreach (var a in args)
+        var role = $"{tenant}: role {Printable(result.Role.RoleId)} \"{Printable(result.Role.Name)}\", " +
+            $"held by {result.Role.Holders} user(s)";
+        var count = result.Permissions.Count;
+        return result.Outcome switch
         {
-            if (string.Equals(a, name, StringComparison.Ordinal))
-                return true;
-        }
-        return false;
+            ReseedOutcome.Changed => $"{role}: {(options.Apply ? "added" : "would add")} {count} permission(s)",
+            ReseedOutcome.Aligned => $"{role}: already aligned",
+            _ => $"{role}: skipped, renamed or made by an administrator; it lacks {count} permission(s)",
+        };
     }
 
-    private static void PrintUsage()
-    {
-        Console.WriteLine("""
-            Verbara.Platform — RBAC re-seed CLI
+    // A tenant administrator chooses a role's name: a line break or an escape sequence in it must not write a line of
+    // the report.
+    private static string Printable(string text) => string.Concat(text.Select(c => char.IsControl(c) ? '?' : c));
 
-            Re-aligns the per-tenant `platform_admin` role permissions with the
-            current canonical permission catalog declared in
-            RoleTemplateSeeder.AllPermissions(). Required after deploying a
-            release that adds new permission keys (e.g. R5.2 added 7 keys for
-            security/audit/retention administration).
+    private const string PreviewNote =
+        "Nothing was written. Compare the list with the release notes: a missing permission may be new, or one that an\n" +
+        "administrator removed. Run again with --apply to add them, and with --only to limit them.";
 
-            Usage:
-              dotnet run --project tools/RbacReseed -- --tenants tenant-a,tenant-b [--connection <conn-string>]
-              dotnet run --project tools/RbacReseed -- --all                       [--connection <conn-string>]
+    private const string WhenItTakesEffect =
+        "When the new permissions take effect:\n" +
+        "  * The server's own checks use them within five minutes. A support (impersonation) session that is already\n" +
+        "    open keeps its permission list until a new one is started.\n" +
+        "  * The console may show them later than that.\n" +
+        "  * A permission reserved to the host tenant still has no effect in other tenants.\n" +
+        "Keep this output: it is the only record of what was added.";
 
-            Connection string sources (first match wins):
-              1. --connection <conn-string> argument
-              2. -c <conn-string>            argument
-              3. CONNECTION_STRING           env var
+    private const string Usage = """
+        Verbara.Platform: reseed of the Platform Admin roles
 
-            Examples:
-              CONNECTION_STRING='Host=localhost;Database=asterisk_platform;Username=postgres;Password=postgres' \
-                dotnet run --project tools/RbacReseed -- --all
+        After an upgrade, adds to the Platform Admin roles that already exist the permissions that their template
+        gained. Without --apply it only shows what it would add.
 
-              dotnet run --project tools/RbacReseed -- --tenants acme,globex \
-                --connection 'Host=localhost;Database=asterisk_platform;Username=postgres;Password=postgres'
+        Usage:
+          ./scripts/reseed-rbac.sh (--all | --tenants a,b) [--apply] [--only x,y] [--connection <conn-string>]
 
-            Behavior:
-              * For each provided tenant, removes role_permission rows that are
-                no longer in the canonical catalog and inserts rows for any
-                canonical permission currently missing on the platform_admin role.
-              * Operates inside a per-tenant transaction (failure on tenant N
-                does not corrupt tenants 1..N-1).
-              * Idempotent — re-running prints `aligned (no changes)`.
-              * Tenants without a platform_admin role are skipped (run the
-                RbacSeederOrchestrator first).
-            """);
-    }
+        Options:
+          --all                 Every tenant that is not deleted.
+          --tenants a,b         These tenants.
+          --apply               Write. Without it, the run is a preview.
+          --only x,y            Consider only these permissions, for example the ones the release notes name.
+          --connection, -c      The connection string. Default: the CONNECTION_STRING env var.
+          --help, -h            This text.
+
+        Examples:
+          ./scripts/reseed-rbac.sh --all
+          ./scripts/reseed-rbac.sh --all --apply
+          ./scripts/reseed-rbac.sh --tenants acme,globex --apply --only system:audit:export,billing:credits:read
+
+        Behavior:
+          * Start the new version of the platform first: it stores the template that this command reads.
+          * It only adds. It removes no permission, creates no role and assigns none.
+          * It can give back a permission that an administrator removed from a Platform Admin role. Read the preview.
+          * It covers the roles that setup and provisioning create. A role that was renamed, or that an administrator
+            made from the template, is listed with what it lacks and is not changed.
+          * Each tenant is changed in full or not at all, and a tenant that fails does not stop the others.
+          * Running it again is safe.
+
+        Exit code: 0, or 1 for a usage error, a refusal, a tenant that failed or a named tenant that does not exist.
+        """;
 }
