@@ -31,7 +31,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ORDER BY p.tenant_id, c.tenant_id;
   ```
 
-  Status 0 is `Active`, 1 `Suspended`, 3 `Warning`, 4 `Degraded` and 5 `PendingDeletion`.
+  Status 0 is `Active`, 1 `Suspended`, 3 `Warning`, 4 `Degraded` and 5 `PendingDeletion`. (#854)
 - **A deleted tenant stays deleted.** `Deleted` is terminal (Platform/ADR-0051, addendum 2026-12-12); `Suspended`
   stays the reversible state. Every path that wrote a tenant's status used to write it whatever the current one, so a
   deleted tenant came back to life through an ordinary call. Now `POST /api/v1/management/tenants/{id}/activate`,
@@ -77,7 +77,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **An operator can impersonate a tenant with a payment warning.** `POST /api/v1/management/impersonate` accepts a tenant
   at `Active`, `Warning` or `Degraded`, for the host and for a Partner entering its own customer. `Suspended`,
-  `PendingDeletion` and `Deleted` still answer 400.
+  `PendingDeletion` and `Deleted` still answer 400. (#854)
 - **A tenant with a payment warning is served in full.** Queue distribution, conversation timeouts, the realtime
   reconciliation and the wrap-up refresh process a tenant at `Warning` or `Degraded` as they process an `Active` one. The
   host's MFA user listing (`GET /api/v1/management/mfa/users` with no tenant named) includes those tenants, and first-run
