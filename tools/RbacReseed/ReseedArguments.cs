@@ -32,7 +32,8 @@ internal sealed record ReseedArguments(
                     value = args[++i];
                     break;
                 default:
-                    return (null, $"unknown argument '{name}'.");
+                    // Only an option's own name is repeated: the rest can be a piece of a connection string.
+                    return (null, name.StartsWith('-') ? $"unknown argument '{name.Split('=')[0]}'." : "an argument is not an option.");
             }
 
             if (!values.TryAdd(name, value))

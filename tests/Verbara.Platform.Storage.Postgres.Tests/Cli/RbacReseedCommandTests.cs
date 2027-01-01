@@ -155,6 +155,7 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
     [Theory]
     [InlineData("INT")]
     [InlineData("TERM")]
+    [InlineData("HUP")]
     public async Task Reseed_ShouldHaveListedTheTenantsAlreadyDoneAndExitWithOne_WhenItIsInterrupted(string signal)
     {
         var done = await TenantWithOutdatedRoleAsync();
@@ -171,14 +172,7 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
         insert.Parameters.Add(new NpgsqlParameter("Missing", Missing));
         await insert.ExecuteNonQueryAsync(limit.Token);
 
-        var start = CliMigrateFixture.ToolStartInfo(
-            "RbacReseed.dll", "--tenants", $"{done},{waiting}", "--apply", "--connection", fixture.ConnectionString);
-        // A test run that was started in the background ignores SIGINT, and its children inherit that. An operator's
-        // terminal does not, so the command starts with the default. `env` replaces itself: the process id is the command's.
-        start.ArgumentList.Insert(0, start.FileName);
-        start.ArgumentList.Insert(0, "--default-signal=INT");
-        start.FileName = "env";
-        using var process = Process.Start(start)!;
+        using var process = StartInterruptible("--tenants", $"{done},{waiting}", "--apply");
         try
         {
             var stderr = process.StandardError.ReadToEndAsync(limit.Token);
@@ -190,10 +184,7 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
             }
 
             await WaitUntilSomethingWaitsForAsync(blocker.ProcessID, limit.Token);
-            using (var kill = Process.Start("sh", ["-c", $"kill -{signal} {process.Id}"]))
-            {
-                await kill.WaitForExitAsync(limit.Token);
-            }
+            await SignalAsync(process, signal, limit.Token);
 
             var rest = await process.StandardOutput.ReadToEndAsync(limit.Token);
             await process.WaitForExitAsync(limit.Token);
@@ -204,7 +195,9 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
                 && l.EndsWith("added 1 permission(s)", StringComparison.Ordinal));
             rest.Should().Contain("Changed: 1 role(s), 1 permission(s)").And.ContainAll(s_takesEffect);
             run.StandardOutput.Should().NotContain(waiting);
-            run.StandardError.Should().Contain("INTERRUPTED");
+            run.StandardError.Should().Contain("INTERRUPTED").And.Contain("The run did not finish")
+                .And.Contain($"{done}: role role_platform_admin_{done} \"Platform Admin\", held by 0 user(s): added 1 permission(s)")
+                .And.Contain($"+ {Missing}").And.Contain("Changed: 1 role(s), 1 permission(s)").And.NotContain(waiting);
         }
         finally
         {
@@ -217,6 +210,88 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
         await tx.RollbackAsync(limit.Token);
         (await HoldsMissingAsync(done)).Should().BeTrue();
         (await HoldsMissingAsync(waiting)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(true, "INT")]
+    [InlineData(false, null)]
+    public async Task Reseed_ShouldStopAndListWhatItChangedOnTheErrorOutput_WhenNobodyReadsItsOutputAnyMore(
+        bool anotherTenantFollows, string? signal)
+    {
+        var changed = await TenantWithOutdatedRoleAsync();
+        var next = await TenantWithOutdatedRoleAsync();
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+
+        // The commit of the first tenant waits for this lock, so what the test does meanwhile happens during the commit.
+        await using var blocker = await fixture.DataSource.OpenConnectionAsync(limit.Token);
+        await using var hold = new NpgsqlCommand("SELECT pg_advisory_lock(hashtext(@Key))", blocker);
+        hold.Parameters.Add(new NpgsqlParameter("Key", changed));
+        await hold.ExecuteNonQueryAsync(limit.Token);
+        // The name is a generated hexadecimal id, so the text is safe to build.
+        var trigger = $"on_commit_{changed.Replace('-', '_')}";
+        await ExecuteAsync(
+            $"CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS " +
+            $"$$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('{changed}')); RETURN NULL; END $$; " +
+            $"CREATE CONSTRAINT TRIGGER {trigger} AFTER INSERT ON tenant_role_permissions " +
+            $"DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.tenant_id = '{changed}') EXECUTE FUNCTION {trigger}()");
+        try
+        {
+            using var process = StartInterruptible(
+                "--tenants", anotherTenantFollows ? $"{changed},{next}" : changed, "--apply");
+            try
+            {
+                var stderr = process.StandardError.ReadToEndAsync(limit.Token);
+                await WaitUntilSomethingWaitsForAsync(blocker.ProcessID, limit.Token);
+                process.StandardOutput.Close();
+                if (signal is not null)
+                {
+                    await SignalAsync(process, signal, limit.Token);
+                }
+
+                await using (var release = new NpgsqlCommand("SELECT pg_advisory_unlock_all()", blocker))
+                {
+                    await release.ExecuteNonQueryAsync(limit.Token);
+                }
+
+                await process.WaitForExitAsync(limit.Token);
+
+                var run = new CliRun(process.ExitCode, "", await stderr);
+                run.ExitCode.Should().Be(1, "{0}", run);
+                run.StandardError.Should().Contain("the output could not be written")
+                    .And.Contain(anotherTenantFollows ? "The run did not finish" : "Every tenant had been processed")
+                    .And.Contain($"{changed}: role role_platform_admin_{changed} \"Platform Admin\", held by 0 user(s): added 1 permission(s)")
+                    .And.Contain($"+ {Missing}").And.Contain("Changed: 1 role(s), 1 permission(s)").And.NotContain(next);
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+        }
+        finally
+        {
+            await ExecuteAsync($"DROP TRIGGER {trigger} ON tenant_role_permissions; DROP FUNCTION {trigger}()");
+        }
+
+        (await HoldsMissingAsync(changed)).Should().BeTrue();
+        (await HoldsMissingAsync(next)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("Host=h;Password=a;s3cret;Database=x")]
+    [InlineData("Host=h;Password=a;s3cret=b;Database=x")]
+    [InlineData("Host=h;Password='a;Port=s3cret")]
+    [InlineData("Host=h;Port=s3cret")]
+    public async Task Reseed_ShouldNotRepeatAnyOfIt_WhenTheConnectionStringIsNotValid(string connectionString)
+    {
+        var run = await CliMigrateFixture.RunToolAsync("RbacReseed.dll", "--all", "--connection", connectionString);
+
+        run.ExitCode.Should().Be(1, "{0}", run);
+        run.StandardError.Should().Contain("the connection string is not valid").And.NotContain("s3cret");
+        run.StandardOutput.Should().BeEmpty();
     }
 
     [Fact]
@@ -288,6 +363,8 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
     [InlineData("--only needs a value", "--all", "--only", "--apply")]
     [InlineData("--only needs a value", "--all", "--apply", "--only")]
     [InlineData("unknown argument '--onyl'", "--all", "--apply", "--onyl", "system:audit:export")]
+    [InlineData("unknown argument '--connection'.", "--all", "--connection=Host=h;Password=s3cret")]
+    [InlineData("an argument is not an option", "--all", "--connection", "Host=h;Password=a", "s3cret;Database=x")]
     [InlineData("--only was given twice", "--all", "--only", "system:audit:export", "--only", "system:audit:view")]
     [InlineData("a connection string is required", "--all")]
     public async Task Reseed_ShouldExplainAndExitWithOne_WhenTheArgumentsAreWrong(string message, params string[] arguments)
@@ -295,7 +372,7 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
         var run = await CliMigrateFixture.RunToolAsync("RbacReseed.dll", arguments);
 
         run.ExitCode.Should().Be(1, "{0}", run);
-        run.StandardError.Should().Contain(message);
+        run.StandardError.Should().Contain(message).And.NotContain("s3cret");
         run.StandardOutput.Should().BeEmpty();
     }
 
@@ -325,6 +402,27 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
 
     private Task<CliRun> RunAsync(params string[] arguments) =>
         CliMigrateFixture.RunToolAsync("RbacReseed.dll", [.. arguments, "--connection", fixture.ConnectionString]);
+
+    /// <summary>
+    /// Starts the command so that it can be signalled. A test run that was started in the background ignores SIGINT, and its
+    /// children inherit that; an operator's terminal does not, so the command starts with the default. <c>env</c> replaces
+    /// itself: the process id is the command's.
+    /// </summary>
+    private Process StartInterruptible(params string[] arguments)
+    {
+        var start = CliMigrateFixture.ToolStartInfo(
+            "RbacReseed.dll", [.. arguments, "--connection", fixture.ConnectionString]);
+        start.ArgumentList.Insert(0, start.FileName);
+        start.ArgumentList.Insert(0, "--default-signal=INT,HUP");
+        start.FileName = "env";
+        return Process.Start(start)!;
+    }
+
+    private static async Task SignalAsync(Process process, string signal, CancellationToken ct)
+    {
+        using var kill = Process.Start("sh", ["-c", $"kill -{signal} {process.Id}"]);
+        await kill.WaitForExitAsync(ct);
+    }
 
     /// <summary>Returns once a session waits for a lock that the session <paramref name="processId"/> holds.</summary>
     private async Task WaitUntilSomethingWaitsForAsync(int processId, CancellationToken ct)

@@ -2,6 +2,7 @@
 // roles are copied with them; a Platform Admin role that already exists gains them through this tool. The rules live
 // in RoleTemplateSeeder; here are the arguments, the output and the exit code.
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Npgsql;
 using Verbara.Platform.Storage.Postgres.Seeds;
 using static Verbara.Platform.Storage.Postgres.Seeds.RoleTemplateSeeder;
@@ -30,35 +31,61 @@ internal static class Program
             return UsageError("a connection string is required: --connection, -c or the CONNECTION_STRING env var.");
         }
 
-        // Each tenant commits on its own, so its lines are printed when it is done. A signal stops the run between
-        // tenants or rolls back the one in progress, and the process ends itself after the totals.
-        var done = new List<ReseedResult>();
-        using var interrupted = new CancellationTokenSource();
-        using var onInterrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Interrupt);
-        using var onTerminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Interrupt);
+        NpgsqlConnection conn;
         try
         {
-            await using var conn = new NpgsqlConnection(connectionString);
-            await conn.OpenAsync(interrupted.Token);
-            PrintHeader(conn, options);
+            conn = new NpgsqlConnection(connectionString);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The exception's message repeats parts of the text, and a badly quoted password can be one of them.
+            return UsageError(
+                "the connection string is not valid: check its keywords and its quotes. It is not shown, because it can hold a password.");
+        }
 
-            var tenantIds = options.Tenants ?? await ListTenantsToReseedAsync(conn, interrupted.Token);
+        await using (conn)
+        {
+            return await RunAsync(conn, options);
+        }
+    }
+
+    // Each tenant commits on its own, so its lines are printed when it is done. A signal, or an output that cannot be
+    // written, stops the run between tenants or rolls back the one in progress; a commit that has begun is waited for.
+    private static async Task<int> RunAsync(NpgsqlConnection conn, ReseedArguments options)
+    {
+        var done = new List<ReseedResult>();
+        var outputLost = false;
+        using var output = new StreamWriter(OpenOutput()) { AutoFlush = true };
+        using var stop = new CancellationTokenSource();
+        using var onInterrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Interrupt);
+        using var onTerminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Interrupt);
+        using var onHangUp = PosixSignalRegistration.Create(PosixSignal.SIGHUP, Interrupt);
+        try
+        {
+            await conn.OpenAsync(stop.Token);
+            Print(() => PrintHeader(output, conn, options));
+
+            var tenantIds = options.Tenants ?? await ListTenantsToReseedAsync(conn, stop.Token);
             var report = await ReseedExistingTenantsAsync(
-                tenantIds, conn, options.Apply, options.Only, PrintTenant, interrupted.Token);
+                tenantIds, conn, options.Apply, options.Only, PrintTenant, stop.Token);
             if (report.Refusal is not null)
             {
                 Console.Error.WriteLine($"REFUSED, nothing was written: {report.Refusal}");
                 return 1;
             }
 
-            PrintTotals(done, options);
-            return report.Succeeded ? 0 : 1;
+            Print(() => PrintTotals(output, done, options));
+            if (stop.IsCancellationRequested)
+            {
+                PrintRecord(done, options, outputLost, finished: true);
+            }
+
+            return report.Succeeded && !outputLost ? 0 : 1;
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException && interrupted.IsCancellationRequested)
+        catch (Exception ex) when (ex is not OutOfMemoryException && stop.IsCancellationRequested)
         {
-            PrintTotals(done, options);
-            Console.Error.WriteLine(
-                "INTERRUPTED: the run did not finish, and a tenant that is not listed was not changed. Run it again to go on.");
+            Print(() => PrintTotals(output, done, options));
+            PrintRecord(done, options, outputLost, finished: false);
             return 1;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -70,13 +97,87 @@ internal static class Program
         void Interrupt(PosixSignalContext context)
         {
             context.Cancel = true;
-            interrupted.Cancel();
+            stop.Cancel();
         }
 
         void PrintTenant(IReadOnlyList<ReseedResult> results)
         {
             done.AddRange(results);
-            PrintResults(results, options);
+            Print(() => PrintResults(output, results, options));
+        }
+
+        void Print(Action print)
+        {
+            if (outputLost)
+            {
+                return;
+            }
+
+            try
+            {
+                print();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                outputLost = true;
+                stop.Cancel();
+            }
+        }
+    }
+
+    // The console's own stream drops, without an error, what it writes to a pipe that nobody reads any more. A file
+    // stream reports it. A seekable output keeps the console's stream: a file stream would write at its own position,
+    // over what the standard error wrote to the same file.
+    private static Stream OpenOutput()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var stream = new FileStream(new SafeFileHandle(1, ownsHandle: false), FileAccess.Write, bufferSize: 0);
+            if (!stream.CanSeek)
+            {
+                return stream;
+            }
+
+            stream.Dispose();
+        }
+
+        return Console.OpenStandardOutput();
+    }
+
+    // What an interrupted run did, whole, on the standard error: what read the standard output may have ended before the
+    // last lines, as `tee` does on the same Ctrl-C.
+    private static void PrintRecord(IReadOnlyList<ReseedResult> results, ReseedArguments options, bool outputLost, bool finished)
+    {
+        using var text = new StringWriter();
+        text.WriteLine();
+        text.WriteLine(outputLost
+            ? "INTERRUPTED: the output could not be written, so it may lack tenants that are listed here."
+            : "INTERRUPTED: the run was asked to stop.");
+        text.WriteLine(finished
+            ? "Every tenant had been processed."
+            : "The run did not finish. Run it again to go on.");
+
+        ReseedResult[] written = options.Apply
+            ? [.. results.Where(r => r.Outcome == ReseedOutcome.Changed || r is { Outcome: ReseedOutcome.Failed, Role: not null })]
+            : [];
+        if (written.Length == 0)
+        {
+            text.WriteLine("This run changed no tenant.");
+        }
+        else
+        {
+            text.WriteLine("This run changed the tenants below, or may have changed them where the commit was not confirmed, and no other:");
+            PrintResults(text, written, options);
+            PrintTotals(text, results, options);
+        }
+
+        try
+        {
+            Console.Error.Write(text.ToString());
+        }
+        catch (IOException)
+        {
+            // The terminal is gone, and with it the last place to write to. The exit code still says it.
         }
     }
 
@@ -87,20 +188,20 @@ internal static class Program
         return 1;
     }
 
-    private static void PrintHeader(NpgsqlConnection conn, ReseedArguments options)
+    private static void PrintHeader(TextWriter output, NpgsqlConnection conn, ReseedArguments options)
     {
-        Console.WriteLine("Verbara.Platform: reseed of the Platform Admin roles");
-        Console.WriteLine($"Database: {Printable(conn.Database)} at {Printable(conn.Host ?? "")}:{conn.Port}");
-        Console.WriteLine(options.Apply ? "Mode: apply" : "Mode: preview, nothing is written");
+        output.WriteLine("Verbara.Platform: reseed of the Platform Admin roles");
+        output.WriteLine($"Database: {Printable(conn.Database)} at {Printable(conn.Host ?? "")}:{conn.Port}");
+        output.WriteLine(options.Apply ? "Mode: apply" : "Mode: preview, nothing is written");
         if (options.Only is not null)
         {
-            Console.WriteLine($"Only these permissions: {string.Join(", ", options.Only)}");
+            output.WriteLine($"Only these permissions: {string.Join(", ", options.Only)}");
         }
 
-        Console.WriteLine();
+        output.WriteLine();
     }
 
-    private static void PrintResults(IReadOnlyList<ReseedResult> results, ReseedArguments options)
+    private static void PrintResults(TextWriter output, IReadOnlyList<ReseedResult> results, ReseedArguments options)
     {
         foreach (var result in results)
         {
@@ -110,18 +211,18 @@ internal static class Program
                 ReseedOutcome.Failed => '?',
                 _ => '-',
             };
-            Console.WriteLine($"  {Describe(result, options)}");
+            output.WriteLine($"  {Describe(result, options)}");
             foreach (var permission in result.Permissions)
             {
-                Console.WriteLine($"      {mark} {permission}");
+                output.WriteLine($"      {mark} {permission}");
             }
         }
     }
 
-    private static void PrintTotals(IReadOnlyList<ReseedResult> results, ReseedArguments options)
+    private static void PrintTotals(TextWriter output, IReadOnlyList<ReseedResult> results, ReseedArguments options)
     {
-        Console.WriteLine();
-        Console.WriteLine(
+        output.WriteLine();
+        output.WriteLine(
             $"{(options.Apply ? "Changed" : "Would change")}: {Count(ReseedOutcome.Changed)} role(s), " +
             $"{results.Where(r => r.Outcome == ReseedOutcome.Changed).Sum(r => r.Permissions.Count)} permission(s). " +
             $"Already aligned: {Count(ReseedOutcome.Aligned)}. " +
@@ -132,8 +233,8 @@ internal static class Program
 
         if (Count(ReseedOutcome.Changed) > 0)
         {
-            Console.WriteLine();
-            Console.WriteLine(options.Apply ? WhenItTakesEffect : PreviewNote);
+            output.WriteLine();
+            output.WriteLine(options.Apply ? WhenItTakesEffect : PreviewNote);
         }
 
         int Count(ReseedOutcome outcome) => results.Count(r => r.Outcome == outcome);
@@ -214,10 +315,12 @@ internal static class Program
             made from the template, is listed with what it lacks and is not changed.
           * Each tenant is changed in full or not at all, and a tenant that fails does not stop the others.
           * Each tenant is listed when it is done. Ctrl-C ends the run: the tenants listed stay changed, and the one in
-            progress is not changed.
+            progress is either finished and listed, or not changed. What was changed is then listed again on the
+            standard error.
+          * The output is the only record. Keep it in a file: ./scripts/reseed-rbac.sh --all --apply >> reseed.log 2>&1
           * Running it again is safe.
 
-        Exit code: 0, or 1 for a usage error, a refusal, an interrupted run, a tenant that failed or a named tenant
-        that does not exist.
+        Exit code: 0, or 1 for a usage error, a refusal, a run that did not finish, an output that could not be written, a
+        tenant that failed or a named tenant that does not exist.
         """;
 }
