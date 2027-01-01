@@ -178,6 +178,32 @@ class PinTests(_Fixture):
             self.assertNotIn("docker ", fh.read())
 
 
+class SettingsTests(_Fixture):
+    """The settings compose refuses to start the verified stack without reach the operator: in the generated file, and
+    by name in the printed next steps (the-verified-stack-starts-as-shipped)."""
+
+    def test_quickstart_ShouldKeepTheRequiredVariables_WhenItGeneratesTheFile(self):
+        r = self.run_quickstart(_VERSION)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        live = [line.strip() for line in self.generated().splitlines() if not line.lstrip().startswith("#")]
+        for start in ("Services__ServiceKey: ${SERVICE_KEY:?", "CORS_ORIGINS: ${CORS_ORIGINS:?",
+                      # No colon: an empty host means no telephony, an absent line stops compose.
+                      "Asterisk__Ami__Hostname: ${ASTERISK_AMI_HOSTNAME?",
+                      "Asterisk__Ami__Username: ${ASTERISK_AMI_USERNAME:-}",
+                      "Asterisk__Ami__Password: ${ASTERISK_AMI_PASSWORD:-}"):
+            self.assertEqual(len([line for line in live if line.startswith(start)]), 1, start)
+
+    def test_quickstart_ShouldNameEveryVariableComposeRequires_WhenItPrintsTheNextSteps(self):
+        r = self.run_quickstart(_VERSION)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        steps = r.stdout.partition("Next steps:")[2]
+        required = set(re.findall(r"\$\{([A-Z_]+):?\?", self.generated()))
+        self.assertGreaterEqual(required, {"SERVICE_KEY", "CORS_ORIGINS", "ASTERISK_AMI_HOSTNAME"})
+        for name in required:
+            self.assertIn(name, steps)
+        self.assertIn("empty for no telephony", steps)
+
+
 class WebVersionTests(_Fixture):
     def test_quickstart_ShouldUseTheDefaultWebVersion_WhenNoSecondArgumentIsGiven(self):
         r = self.run_quickstart(_VERSION)

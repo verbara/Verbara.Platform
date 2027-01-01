@@ -149,6 +149,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The verified, root and load-test Compose stacks start as shipped.** The Api refuses to start in Production without
+  `CORS_ORIGINS`, or with an Asterisk host and no user and password for it, and these three files named neither.
+  `docker/docker-compose.verified.yml` now reads `CORS_ORIGINS`, `ASTERISK_AMI_HOSTNAME`, `ASTERISK_AMI_USERNAME` and
+  `ASTERISK_AMI_PASSWORD` from `.env`; `docker-compose.yml` and `docker/docker-compose.loadtest.yml` set a local origin and
+  no telephony. CI now fails a stack that leaves out a setting whose own default the Api refuses, and starts the published
+  Api with the verified stack's settings.
+
+  **When you generate the verified file again** (`docker/verbara-quickstart.sh`), add to `docker/.env` `CORS_ORIGINS`, the
+  console's origin, and `ASTERISK_AMI_HOSTNAME`: empty means no telephony, `localhost` if you relied on the default host.
+  Compose stops and names the setting until both lines are there. If your override reads `Asterisk__Ami__*` from an
+  `env_file:`, move the host, user and password to `docker/.env`, because the stack's own `environment:` wins over it.
+  Steps: `docker/README.md`, "Settings of the verified stack".
 - **The password-recovery e-mail goes to the address on the account,** and its text shows that address. (#849)
 - **Dunning works for a tenant with several overdue invoices.** Each overdue invoice opens its own dunning record, and with
   two active ones `GET /api/v1/management/tenants/{id}/dunning`, its `pause` and `resume` routes and the tenant settings

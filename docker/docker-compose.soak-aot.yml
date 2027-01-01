@@ -42,6 +42,9 @@ services:
       # validates these at boot). Soak-representative values:
       Services__ServiceKey: ${SERVICE_KEY:?set SERVICE_KEY (openssl rand -hex 32)}
       CORS_ORIGINS: "http://localhost:8080"
+      # The Api's own default host, named because the base file sets an empty one: nothing answers there, and the soak
+      # keeps running with the AMI client retrying, as in earlier runs.
+      Asterisk__Ami__Hostname: "localhost"
       Asterisk__Ami__Username: "loadtest"
       Asterisk__Ami__Password: "loadtest"
     depends_on:

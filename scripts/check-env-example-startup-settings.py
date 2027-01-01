@@ -27,8 +27,8 @@ default). A service with an `env_file:` passes a required key when it is in one 
 `environment:`; an empty placeholder is the operator's to fill, but a value the Api's production check refuses fails,
 whether it is in the env file (or its `.example`) or set inline in `environment:` (the service key: one of
 ServiceKeyPolicy.ShippedKeys, or shorter than ServiceKeyPolicy.MinimumBytes bytes of UTF-8; a list such as
-CORS_ORIGINS: one that holds an item the block tests with `x.Contains("*")`). A setting needed while a switch is true is checked even
-when the file leaves the switch off: the file must carry a line for the switch and one for each such setting, set or
+CORS_ORIGINS: one that holds an item the block tests with `x.Contains("*")`).
+A setting needed while a switch is true is checked even when the file leaves the switch off: the file must carry a line for the switch and one for each such setting, set or
 commented out (`# Key=`), so the operator who turns the switch on finds them next to it; when the file sets the switch
 to true, each setting must have a value (an empty `Key=`, or one that interpolates to empty, fails, as the service
 refuses it).
@@ -53,9 +53,9 @@ A key such a service leaves out is not left to the service's own default when th
     `x.Contains("*")`: CORS_ORIGINS);
   - when the key is needed only while another has a value (the AMI user and password, while the host is set), and that
     other value comes from appsettings.json or from the file itself. Setting the pair, or the host empty, fixes it;
-  - when the file takes that other value from a variable, whatever the example gives it: each dependent key must come
-    from variables the example lists, or an operator who fills the host has nowhere to put the credentials. A host
-    variable compose requires (`${VAR?...}`) must be in the example too.
+  - when the file takes that other value from a variable the example leaves empty: each dependent key must come from
+    variables the example lists, or an operator who fills the host has nowhere to put the credentials. A host variable
+    compose requires (`${VAR?...}`) must be in the example too.
 Any other required key the service does not set inline, and the switch settings, are left to the service's own defaults.
 A service with neither `build:` nor `image:` is an overlay and is left to the file it is layered on.
 Each failure line names the file, the service, the setting, where the code requires it and what to add.
@@ -63,7 +63,8 @@ Each failure line names the file, the service, the setting, where the code requi
 The production block hands the service key to `ServiceKeyPolicy.RefusalFor(x)`; the policy's lists are read from
 src/Verbara.Platform.Api/ServiceKeyPolicy.cs (`MinimumBytes = N`, the string literals of `ShippedKeys = [...]`).
 
-Limits: a code default is seen only as a string literal after `??` in the statement that reads the key. A key is found only through the `builder.Configuration["Key"]` indexer; a refusal that reads its key with
+Limits: a code default is seen only as a string literal after `??` in the statement that reads the key. A key is found
+only through the `builder.Configuration["Key"]` indexer; a refusal that reads its key with
 GetValue, GetConnectionString or GetSection is not seen. Refusals outside the production block (such as the Api's
 ConnectionStrings:Postgres) are left to scripts/check-compose-postgres-password.py.
 

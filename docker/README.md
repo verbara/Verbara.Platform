@@ -23,12 +23,17 @@ generate a digest-pinned compose file, pull, and bring the stack up.
 ```sh
 cd docker/
 ./verbara-quickstart.sh v2.0.1
-cp .env.verified.example .env   # then set SERVICE_KEY (openssl rand -hex 32) and the connection settings
+cp .env.verified.example .env   # then fill it in, see below
 docker compose -f docker-compose.verified.v2.0.1.yml pull
 docker compose -f docker-compose.verified.v2.0.1.yml up -d
 ```
 
 Requires: `cosign`, `docker`, `curl`, `jq`.
+
+In `.env`, fill in `SERVICE_KEY` (`openssl rand -hex 32`), the three connection
+settings and `CORS_ORIGINS`, and say where your Asterisk is, or leave
+`ASTERISK_AMI_HOSTNAME=` empty for no telephony
+([settings of the verified stack](#settings-of-the-verified-stack)).
 
 ### Power-user path: manual
 
@@ -43,14 +48,64 @@ image without touching the registry:
 # 2. Edit docker-compose.verified.yml — replace
 #    sha256:REPLACE_WITH_MANIFEST_LIST_DIGEST with the digest from step 1.
 
-# 3. Copy .env.verified.example to .env and fill it in. SERVICE_KEY is
-#    required (openssl rand -hex 32): compose refuses to start without it.
+# 3. Copy .env.verified.example to .env and fill it in. Compose refuses to start
+#    without SERVICE_KEY (openssl rand -hex 32), CORS_ORIGINS and the
+#    ASTERISK_AMI_HOSTNAME line, which may be empty (no telephony).
 cp .env.verified.example .env
 
 # 4. Bring up the stack
 docker compose -f docker-compose.verified.yml pull
 docker compose -f docker-compose.verified.yml up -d
 ```
+
+### Settings of the verified stack
+
+The stack runs the Api and the console; PostgreSQL 18, Redis and Asterisk are yours. It reads these settings from `.env`:
+
+| Setting | Value |
+|---|---|
+| `SERVICE_KEY` | `openssl rand -hex 32`. Compose refuses to start while it is empty. |
+| `PG_CONNECTION_STRING`, `REDIS_CONNECTION_STRING` | Your PostgreSQL and Redis. |
+| `PUBLIC_BASE_URL` | The console's address, for the links the Api builds ([public address](#public-address-of-the-console-platform__publicbaseurl)). |
+| `CORS_ORIGINS` | The console's origin: scheme, host and port, with no path and no final slash, such as `https://contact.example.com`. Separate several with commas, without spaces. Compose refuses to start while it is empty, and the Api refuses `*`. |
+| `ASTERISK_AMI_HOSTNAME` | Your Asterisk's host. Empty means no telephony. Compose refuses to start if the line is missing, so telephony never turns off because of a forgotten line. |
+| `ASTERISK_AMI_USERNAME`, `ASTERISK_AMI_PASSWORD` | A manager account from your Asterisk's `manager.conf`. Required with a host: the Api does not start without them. |
+
+**Telephony.** The Api does not wait for Asterisk to start. `/health/voice` on the console's port says whether it is connected;
+with an empty host it reports `NotConfigured`. Calls also need the Asterisk REST interface (ARI), which you add in an override:
+
+```yaml
+# docker/docker-compose.override.yml, passed with a second -f
+services:
+  platform-api:
+    environment:
+      Asterisk__Ari__BaseUrl: http://pbx.example.com:8088
+      Asterisk__Ari__Username: verbara
+      Asterisk__Ari__Password: ${ASTERISK_ARI_PASSWORD:?set ASTERISK_ARI_PASSWORD in .env}
+      Asterisk__Ari__Application: verbara
+      Asterisk__Ari__NodeApplication: verbara-node
+```
+
+Use `environment:` in the override, not `env_file:`, for a key the stack already sets (`CORS_ORIGINS`, `Asterisk__Ami__*`):
+the stack's `environment:` wins over any `env_file:`, while the override's `environment:` wins over the stack's.
+
+**The licence file.** Put it at `docker/license.lic` before the first start. If the file is missing, Docker creates an empty
+directory with that name, owned by root, and the stack still starts. To put the file in place afterwards, take the stack down
+(`docker compose -f <file> down`), remove the directory (`sudo rmdir license.lic`), copy the file and start the stack again; a `cp`
+over the directory would put the file inside it.
+
+**A file you generated earlier.** `docker-compose.verified.<version>.yml` keeps working as it is; nothing changes it until you run
+`verbara-quickstart.sh` again. A file generated from the release after v2.45.0 also asks for `CORS_ORIGINS` and
+`ASTERISK_AMI_HOSTNAME`: with your old `.env`, Compose stops, names the setting and leaves the running containers alone. Add to
+`.env`:
+
+- `CORS_ORIGINS`, the value your override sets today;
+- `ASTERISK_AMI_HOSTNAME`, `ASTERISK_AMI_USERNAME` and `ASTERISK_AMI_PASSWORD`. If your override sets the `Asterisk__Ami__*`
+  keys under `environment:`, it still wins, and an empty `ASTERISK_AMI_HOSTNAME=` line is enough. If it reads them from an
+  `env_file:`, move the values to `.env`. If it sets only the user and the password, the host is `localhost`. An empty host with
+  none of these means no telephony, also when you replace `.env` with a fresh copy of the example.
+
+Running `verbara-quickstart.sh` again for the same version overwrites that version's file: keep your changes in an override.
 
 ### Why this matters
 
@@ -84,7 +139,7 @@ with one of those licences an upgrade needs a current licence from Verbara.
 | `verbara-verify-image.sh` | Pre-flight cosign verify for a single image ref. |
 | `verbara-smoke-released.sh` | Post-release FUNCTIONAL smoke: composes the released (digest-pinned) images and runs one end-to-end journey (`/health/ready` binary polling + setup→login), then stops the API and requires its container to exit 0. `--local` builds the demo images instead — dev-only, does NOT verify the actually-released artifact. |
 | `verbara-quickstart.sh` | End-to-end wrapper: lookup -> verify -> generate -> pull -> up. |
-| `docker-compose.verified.yml` | Template — operators substitute their resolved digest. It reads `.env`: copy `.env.verified.example` to `.env` and fill in `SERVICE_KEY` (`openssl rand -hex 32`); compose does not start it while `SERVICE_KEY` is empty. From the release after v2.44.0, the Api answers on the host's loopback only (`127.0.0.1:5000`); other hosts reach the console on `:8080`. |
+| `docker-compose.verified.yml` | Template — operators substitute their resolved digest. It reads `.env`: copy `.env.verified.example` to `.env` and fill in `SERVICE_KEY` (`openssl rand -hex 32`), `CORS_ORIGINS` and the connection settings; compose does not start it while either of the first two is empty or the `ASTERISK_AMI_HOSTNAME` line is missing ([its settings](#settings-of-the-verified-stack)). From the release after v2.44.0, the Api answers on the host's loopback only (`127.0.0.1:5000`); other hosts reach the console on `:8080`. |
 | `docker-compose.full.yml` | Existing dev/demo full-stack compose (Asterisk + API + Web + storage). It reads `.env`: copy `.env.full.example` to `.env` and fill in `SERVICE_KEY` first ([Step 2 of getting-started.md](../docs/getting-started.md#step-2--start-the-full-stack)); compose does not start it while `SERVICE_KEY` is empty. |
 | `docker-compose.production.yml` | Existing production compose (no dev seeds, external storage assumed). Builds the Platform services from this tree and runs the published Web image at `PLATFORM_WEB_TAG` (the reference SMB stack's release). |
 
