@@ -61,4 +61,10 @@ public static class AuthEventTypes
 
     public const string OidcLoginSuccess = "oidc_login_success";
     public const string OidcLoginFailure = "oidc_login_failure";
+
+    /// <summary>
+    /// A single sign-on linked an existing account to the identity provider's subject. The details give
+    /// <c>email_basis</c> (<c>verified</c> or <c>trusted</c>) and <c>replaced_subject</c> (<c>true</c> or <c>false</c>).
+    /// </summary>
+    public const string OidcAccountLinked = "oidc_account_linked";
 }

@@ -32,7 +32,30 @@ public sealed record OidcClaimsResult(
     string Subject,
     string Email,
     string? Name,
-    bool EmailVerified);
+    OidcEmailVerification EmailVerified)
+{
+    /// <summary>
+    /// Whether the token's <c>email</c> is one text value. An address in another form (a list, or under another name)
+    /// is no account's own address: it links none, whatever <see cref="EmailVerified"/> and the tenant's setting are.
+    /// </summary>
+    public required bool EmailIsOneText { get; init; }
+}
+
+/// <summary>
+/// What an ID token says about its e-mail address in <c>email_verified</c> (Platform/ADR-0056). "Not verified" is the
+/// zero value, so a value nobody assigned never links an account.
+/// </summary>
+public enum OidcEmailVerification
+{
+    /// <summary>The claim is present and is not true, whatever its form.</summary>
+    NotVerified = 0,
+
+    /// <summary>The token has no such claim.</summary>
+    Missing,
+
+    /// <summary>The claim is JSON <c>true</c>, or the string "true" in any letter case.</summary>
+    Verified,
+}
 
 /// <summary>OpenID Connect discovery document (partial, fields we need).</summary>
 public sealed record OidcDiscoveryDocument

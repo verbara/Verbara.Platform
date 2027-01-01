@@ -12,8 +12,9 @@ namespace Verbara.Platform.Storage.Postgres.Stores;
 /// Postgres <see cref="ITenantBillingSettlementWriter"/> (tenant-delete-settles-billing, design D3): the closers of
 /// <see cref="PostgresDunningStore"/> and <see cref="PostgresInvoiceStore"/>, each followed by one insert of
 /// <see cref="PostgresAuditStore"/> per row it returned, on one connection inside one transaction of the data source the
-/// three stores share. A failure, a throwing callback or a cancellation before the commit rolls everything back when the
-/// transaction is disposed. The precedent is <see cref="PostgresContactAuditWriter"/>.
+/// three stores share, after it takes the tenant's row. A failure, a throwing callback or a cancellation before the
+/// commit rolls everything back when the transaction is disposed. The precedent is
+/// <see cref="PostgresContactAuditWriter"/>.
 /// </summary>
 internal sealed class PostgresTenantBillingSettlementWriter : ITenantBillingSettlementWriter
 {
@@ -45,6 +46,9 @@ internal sealed class PostgresTenantBillingSettlementWriter : ITenantBillingSett
 
         await using var conn = await _dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+
+        // First, as every writer of the tenant's dunning records. What is open is closed also when no tenant is stored.
+        await PostgresTenantStore.LockForDunningAsync(conn, tx, tenantId.Value, ct).ConfigureAwait(false);
 
         foreach (var record in await CloseDunningAsync(conn, tx, tenantId, closedAt, ct).ConfigureAwait(false))
             await InsertEntryAsync(conn, tx, dunningEntry(record), ct).ConfigureAwait(false);

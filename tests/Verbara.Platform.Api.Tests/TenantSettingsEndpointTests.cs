@@ -174,7 +174,8 @@ public sealed class TenantSettingsEndpointTests : IClassFixture<PlatformAdminApi
 
         hits.Items.Should().Contain(e =>
             e.Category == "operational"
-            && e.ActorType == "user"
+            && e.ActorId == "mgmt-key-id"
+            && e.ActorType == "api_key"
             && e.Metadata != null
             && e.Metadata["new_max_chat_default"] == "9");
     }

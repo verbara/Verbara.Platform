@@ -11,6 +11,27 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed — BREAKING
 
+- **A tenant is deleted after its children.** `DELETE /api/v1/management/tenants/{id}` answers **400** with title
+  `tenant-has-children` while the tenant has a child that is not `Deleted`, a suspended one included, and changes
+  nothing. `GET /api/v1/management/tenants?parentId={id}` lists the children. To close a Partner, delete its customers
+  first. A customer at `Suspended` or `PendingDeletion` that owns agents is activated before that
+  (`POST /api/v1/management/tenants/{id}/activate`): until then its delete answers 409 `tenant-owns-agents`, its agent
+  routes answer 403 and it cannot be impersonated. Then delete its agents from inside it (impersonate it, or sign in as
+  its administrator), the customer and the Partner, in that order.
+
+  **When you upgrade:** no stored tenant changes. This read-only query, on the Platform database
+  (`ConnectionStrings:Postgres`), lists the tenants whose parent is already deleted; the host can delete them or keep
+  them:
+
+  ```sql
+  SELECT p.tenant_id AS deleted_parent, c.tenant_id AS child, c.status
+  FROM tenants c
+  JOIN tenants p ON p.tenant_id = c.parent_tenant_id
+  WHERE p.status = 2 AND c.status <> 2
+  ORDER BY p.tenant_id, c.tenant_id;
+  ```
+
+  Status 0 is `Active`, 1 `Suspended`, 3 `Warning`, 4 `Degraded` and 5 `PendingDeletion`. (#854)
 - **A deleted tenant stays deleted.** `Deleted` is terminal (Platform/ADR-0051, addendum 2026-12-12); `Suspended`
   stays the reversible state. Every path that wrote a tenant's status used to write it whatever the current one, so a
   deleted tenant came back to life through an ordinary call. Now `POST /api/v1/management/tenants/{id}/activate`,
@@ -27,6 +48,17 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Deleted` status in the write itself, so no other writer, and no rename that read the tenant before a delete,
   moves it out (measured on PostgreSQL 16 and 18 as verbara-lab `PLT-TLC-01`). A client that reactivated a deleted
   tenant, or set `Deleted` through `PUT`, now gets 409 or 400; the console offers neither. (#805)
+- **Single sign-on links an existing account only through a verified address.** The first time a person signs in with
+  single sign-on, their existing account is linked when the identity provider's ID token carries `email_verified: true`
+  and the account's own address. The person's id is the token's `sub`, a text or an integer with all its digits, and the
+  address is its `email`, one text value. Accounts already linked to that id keep signing in; an account stored with
+  another identifier (a `nameid`, or a number written with an exponent) is linked again by the same rule at its next
+  single sign-on. New users are created as before. If your provider does not send `email_verified`, configure it to do
+  so, or turn on the new tenant setting `oidcTrustEmailWithoutVerifiedClaim` (off by default). It does not apply to a
+  provider that sends `false`, and a new provider address turns it off. A sign-in that cannot be linked returns to the
+  console with the code `oidc-email-not-verified`, and the authentication events give the reason. Until a console
+  release shows a text for that code, the person sees the sign-in form with no message. Before upgrading, run the query
+  in `docs/operations/sso-account-linking.md`. (#855)
 - **The bundled object store (`--profile s3`) runs Silo and needs your own password.** The `minio/minio` image the
   full, production and reference SMB stacks used can no longer be pulled. The service keeps the name `minio`, its
   volume and its `MINIO_*` variables, and now runs `pgsty/silo`, the maintained fork of MinIO, pinned by tag and
@@ -54,6 +86,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **An operator can impersonate a tenant with a payment warning.** `POST /api/v1/management/impersonate` accepts a tenant
+  at `Active`, `Warning` or `Degraded`, for the host and for a Partner entering its own customer. `Suspended`,
+  `PendingDeletion` and `Deleted` still answer 400. (#854)
 - **A tenant with a payment warning is served in full.** Queue distribution, conversation timeouts, the realtime
   reconciliation and the wrap-up refresh process a tenant at `Warning` or `Degraded` as they process an `Active` one. The
   host's MFA user listing (`GET /api/v1/management/mfa/users` with no tenant named) includes those tenants, and first-run
@@ -83,6 +118,40 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   queue waits from that later moment, and a call that the voice rescue holds in wrap-up is not closed. To send no surveys,
   turn CSAT off in the queues of the tenants the query lists before you upgrade, and on again some minutes after it returns
   no row in state 20 with `is_voice` false. (#852)
+- **A tenant's status follows its worst overdue invoice.** With several overdue invoices, the most advanced dunning stage
+  sets the tenant's status, and paying that invoice moves the tenant to the next one's stage. The tenant is `Active` when
+  nothing overdue is left. An invoice that becomes overdue while all of a tenant's dunning is paused starts paused. The
+  dunning sweep does not lift a suspension set by an administrator; paying the last overdue invoice does, and makes the
+  tenant `Active`. Dunning runs only for a tenant that exists: an overdue invoice of an unknown tenant id opens no
+  dunning record and is logged as a warning.
+
+  **When you upgrade:** no status is rewritten. A tenant follows the rule from the next change of its worst stage. This
+  read-only query, on the Platform database (`ConnectionStrings:Postgres`), lists the tenants whose status is not the
+  stage of their worst open dunning record, or not `Active` when they have none. A status set by hand is listed too:
+
+  ```sql
+  SELECT t.tenant_id, t.name, s.name AS status, COALESCE(w.stage, 'Active') AS status_by_dunning
+  FROM tenants t
+  JOIN (VALUES (0, 'Active'), (1, 'Suspended'), (3, 'Warning'), (4, 'Degraded'), (5, 'PendingDeletion'))
+    AS s(status, name) ON s.status = t.status
+  LEFT JOIN LATERAL (
+    SELECT d.current_stage AS stage FROM dunning_records d
+    WHERE d.tenant_id = t.tenant_id AND d.is_active
+    ORDER BY array_position(ARRAY['PendingDeletion', 'Suspended', 'Degraded', 'Warning'], d.current_stage::text)
+    LIMIT 1) AS w ON TRUE
+  LEFT JOIN tenants p ON p.tenant_id = t.parent_tenant_id
+  WHERE s.name <> COALESCE(w.stage, 'Active') AND NOT (t.type = 2 AND p.type IS NOT DISTINCT FROM 1)
+  ORDER BY t.tenant_id;
+  ```
+
+  `status_by_dunning` is the status the rule gives. To set it, use `POST /api/v1/management/tenants/{id}/suspend` for
+  `Suspended`, `POST /api/v1/management/tenants/{id}/activate` for `Active`, and `PUT /api/v1/management/tenants/{id}` with
+  `status` for the others. Deleted tenants and the customers of a Partner are not listed.
+
+  Paying an invoice that is already paid changes no status: a tenant left `Suspended` with no open dunning record becomes
+  `Active` with the activate route. The dunning sweep runs the suspension handlers, which remove the tenant's realtime
+  objects, only when it moves the tenant to `Suspended` itself. A tenant set to `Suspended` with `PUT` does not get them
+  when a record reaches that stage; the suspend route runs them, whatever the tenant's status. (#857)
 - **Deleting a tenant now closes its billing.** `DELETE /api/v1/management/tenants/{id}` sets the tenant's `Draft` and
   `Issued` invoices to `Void` and closes its active dunning records. Before, they stayed open as money owed. This cannot
   be undone: to stop a tenant for a while, suspend it. The payment status of an issued invoice becomes `WrittenOff`,
@@ -110,9 +179,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   Send the `DELETE` again for each tenant whose billing you want to close. If the tenant still owns agents the answer is
   409 `tenant-owns-agents`, but its billing is closed all the same; a deleted Partner with an active customer now answers
-  204 instead of 400. Run the query again when a delete coincided with an invoice being generated or with a dunning
-  sweep, which can leave a new open row. A payment or an issue sent at the same moment as the delete can answer 200 for
-  an invoice that is stored as `Void`; the stored invoice is the one that counts. (#847)
+  204 instead of 400. Run the query again when a delete coincided with an invoice being generated, which can leave a new
+  open row. An issue sent at the same moment as the delete can answer 200 for an invoice that is stored as `Void`; the
+  stored invoice is the one that counts. (#847)
 - **Verbara.Sdk.Pro `2.35.0-pro` → `2.36.0-pro`**, the 21 `Verbara.Sdk.Pro.*` pins, and `Npgsql` `10.0.3` → `10.0.4`,
   the floor that Pro release packs. The Sdk pins stay at `2.11.0`. What reaches Platform:
   - Api replicas that start together on a pending Pro migration apply it once. Before, all but one could fail their
@@ -154,7 +223,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   two active ones `GET /api/v1/management/tenants/{id}/dunning`, its `pause` and `resume` routes and the tenant settings
   view answered 400 `Bad Request`. The read now returns the record that is still running and started first. Pause and
   resume act on every active record of the tenant, with one audit entry each: pausing only one would have let the others
-  go on to suspend the tenant. An invoice that becomes overdue after a pause opens a record that is not paused. (#848)
+  go on to suspend the tenant. (#848)
 - **A voice rescue callback follows what the customer's phone did.** When an agent's call dropped, the rescue
   counted its callback as made once Asterisk accepted the dial: a callback the carrier rejected was audited
   `conversation.callback.enqueued`, the original was resolved, and nothing retried it or told the supervisor. Now only

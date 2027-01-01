@@ -10,7 +10,7 @@ namespace Verbara.Platform.Billing;
 /// </summary>
 /// <remarks>
 /// Implementations: <c>PostgresTenantBillingSettlementWriter</c> (one transaction on one connection of the data source
-/// the invoice, dunning and audit stores share) and <c>InMemoryTenantBillingSettlementWriter</c> (one lock; the rows are
+/// the invoice, dunning and audit stores share) and <c>InMemoryTenantBillingSettlementWriter</c> (one gate; the rows are
 /// put back when the unit fails). If the audit store ever moves to a data source the billing stores do not share, this
 /// contract cannot hold and must not fall back to separate writes.
 /// </remarks>

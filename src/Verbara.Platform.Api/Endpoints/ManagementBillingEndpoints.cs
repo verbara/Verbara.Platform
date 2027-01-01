@@ -555,6 +555,7 @@ internal static class ManagementBillingEndpoints
         [FromQuery] string tenantId,
         [FromServices] IInvoiceStore invoiceStore,
         [FromServices] IDunningStore dunningStore,
+        [FromServices] ITenantDunningWriter dunningWriter,
         [FromServices] ITenantStore tenantStore,
         [FromServices] TenantTierCache tierCache,
         [FromServices] FeatureGateCache featureGateCache,
@@ -598,40 +599,31 @@ internal static class ManagementBillingEndpoints
                 "tenantId does not match the dunning record's tenant."));
         }
 
-        var invoice = await invoiceStore.GetByIdAsync(
-            new TenantId(dunningRecord.TenantId),
-            EntityId.From(invoiceId),
-            ct);
-
-        if (invoice is null)
+        var billedTenant = new TenantId(dunningRecord.TenantId);
+        var billedInvoice = EntityId.From(invoiceId);
+        if (await invoiceStore.GetByIdAsync(billedTenant, billedInvoice, ct) is null)
             return TypedResults.NotFound();
 
-        var paymentStatusBefore = invoice.PaymentStatus;
-        var invoiceStatusBefore = invoice.Status;
-        var tenantStatusBefore = (await tenantStore.GetAsync(dunningRecord.TenantId, ct))?.Status;
+        var isPartnerCustomer = await PartnerHierarchy.IsPartnerCustomerAsync(tenantStore, dunningRecord.TenantId, ct);
+
+        // The invoice, its record and the tenant's status are written together, on what is stored when the unit runs. From
+        // here the caller's token is not used: a caller who leaves must not lose the entry of a payment that was written.
+        var payment = await dunningWriter.PayAsync(
+            billedTenant, billedInvoice, DateTimeOffset.UtcNow, isPartnerCustomer, CancellationToken.None);
 
         // deleted-tenant-stays-deleted: a Deleted tenant is terminal, so its invoice and record are left as they are
-        // and nothing is audited — all before the first write.
-        if (tenantStatusBefore == TenantStatus.Deleted)
+        // and nothing is audited.
+        if (payment.Outcome == DunningWriteOutcome.TenantDeleted)
             return TypedResults.Conflict(new ErrorResponse(TenantLifecycleRefusals.Deleted));
+        if (payment.Outcome != DunningWriteOutcome.Applied)
+            return TypedResults.NotFound();
 
-        invoice.Status = InvoiceStatus.Paid;
-        invoice.PaymentStatus = PaymentStatus.Current;
-        invoice.PaidAt = DateTimeOffset.UtcNow;
-        await invoiceStore.SaveAsync(invoice, ct);
-
-        dunningRecord.IsActive = false;
-        dunningRecord.ResolvedAt = DateTimeOffset.UtcNow;
-        await dunningStore.UpsertAsync(dunningRecord, ct);
-
-        await tenantStore.UpdateStatusAsync(dunningRecord.TenantId, TenantStatus.Active, ct);
         tierCache.Remove(dunningRecord.TenantId);
         featureGateCache.Remove(dunningRecord.TenantId);
 
-        // BILL-001: emit audit on successful pay — captures BOTH payment-status
-        // and tenant-status flips because both mutate inside this handler.
+        // BILL-001: emit audit on successful pay — the payment, invoice and tenant statuses, as the unit read and left them.
         await audit.RecordAsync(
-            new TenantId(dunningRecord.TenantId),
+            billedTenant,
             category: "billing",
             action: BillingAuditEventTypes.InvoicePaid,
             severity: "warning",
@@ -641,18 +633,18 @@ internal static class ManagementBillingEndpoints
             targetType: "invoice",
             changes: AuditChanges.Of(
                 before: new PaymentRecoveryAudit(
-                    PaymentStatus: paymentStatusBefore.ToString(),
-                    InvoiceStatus: invoiceStatusBefore.ToString(),
-                    TenantStatus: tenantStatusBefore?.ToString() ?? "unknown"),
+                    PaymentStatus: payment.PaymentStatusBefore.ToString()!,
+                    InvoiceStatus: payment.InvoiceStatusBefore.ToString()!,
+                    TenantStatus: payment.StatusBefore?.ToString() ?? "unknown"),
                 after: new PaymentRecoveryAudit(
                     PaymentStatus: PaymentStatus.Current.ToString(),
                     InvoiceStatus: InvoiceStatus.Paid.ToString(),
-                    TenantStatus: TenantStatus.Active.ToString()), ApiJsonContext.Default.PaymentRecoveryAudit),
+                    TenantStatus: payment.StatusAfter?.ToString() ?? "unknown"), ApiJsonContext.Default.PaymentRecoveryAudit),
             metadata: BuildMetadataWithExtras(
                 context,
                 dunningRecord.TenantId,
                 ("dunning_id", dunningRecord.DunningId)),
-            ct: ct);
+            ct: CancellationToken.None);
 
         return TypedResults.Ok(new MessageResponse("Invoice marked as paid"));
     }

@@ -27,6 +27,16 @@ public sealed class PostgresInvoiceStore : IInvoiceStore
         "FROM candidates c WHERE i.invoice_id = c.invoice_id " +
         "RETURNING i.invoice_id, c.status AS previous_status, c.payment_status AS previous_payment_status, i.payment_status";
 
+    // The next two are run by PostgresTenantDunningWriter inside its transaction. Each names only the columns it changes, so
+    // it writes nothing back from an earlier read: a stage's payment status only while the invoice is Issued (1), and a
+    // payment (2 = Paid, 0 = Current) on anything but a Void (3) invoice.
+    internal const string SetPaymentStatusSql =
+        "UPDATE invoices SET payment_status = @PaymentStatus WHERE tenant_id = @TenantId AND invoice_id = @InvoiceId AND status = 1";
+
+    internal const string PaySql =
+        "UPDATE invoices SET status = 2, payment_status = 0, paid_at = @PaidAt " +
+        "WHERE tenant_id = @TenantId AND invoice_id = @InvoiceId AND status <> 3";
+
     public async Task SaveAsync(Invoice invoice, CancellationToken ct)
     {
         var lineItemsJson = JsonSerializer.Serialize(invoice.LineItems, PostgresJson.Ctx.IReadOnlyListInvoiceLineItem);

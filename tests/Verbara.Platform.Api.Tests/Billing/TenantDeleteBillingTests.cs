@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text.Json;
+using FluentAssertions.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Verbara.Platform.Audit;
 using Verbara.Platform.Billing;
@@ -145,6 +147,73 @@ public sealed class TenantDeleteBillingTests(TenantDeleteBillingHost host) : ICl
         await AssertOpenAsync(unknown, invoice, record);
     }
 
+    // ─── A tenant is deleted after its children ──────────────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData(TenantStatus.Active)]
+    [InlineData(TenantStatus.Warning)]
+    [InlineData(TenantStatus.Degraded)]
+    [InlineData(TenantStatus.Suspended)]
+    [InlineData(TenantStatus.PendingDeletion)]
+    public async Task DeleteTenant_ShouldSayItHasChildrenAndChangeNothing_WhenACustomerIsNotDeleted(TenantStatus child)
+    {
+        var reseller = await SeedTenantAsync("reseller", TenantType.Partner);
+        var acme = await SeedTenantAsync("acme", parent: reseller, status: child);
+        var (invoice, record) = await SeedOpenBillingAsync(reseller);
+
+        using var response = await host.Client.DeleteAsync($"/api/v1/management/tenants/{reseller}");
+        var body = await response.Content.ReadAsStringAsync();
+
+        using var scope = new AssertionScope();
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, body);
+        ProblemField(body, "title").Should().Be("tenant-has-children");
+        ProblemField(body, "detail").Should().Contain("Delete them first");
+        (await StatusAsync(reseller)).Should().Be(TenantStatus.Active);
+        (await StatusAsync(acme)).Should().Be(child);
+        await AssertUnchangedAsync(invoice);
+        (await RecordAsync(record)).Should().BeEquivalentTo(record);
+        host.Recorder.CallbacksFor(reseller).Should().Be(0, "no lifecycle handler runs");
+        (await EntriesAsync(reseller, action: null)).Select(e => e.Action).Should().BeEmpty("nothing happened to audit");
+    }
+
+    [Fact]
+    public async Task DeleteTenant_ShouldDelete_WhenItsOnlyCustomerIsDeleted()
+    {
+        var reseller = await SeedTenantAsync("reseller", TenantType.Partner);
+        await SeedTenantAsync("acme", parent: reseller, status: TenantStatus.Deleted);
+
+        await DeleteAsync(reseller, HttpStatusCode.NoContent);
+
+        (await StatusAsync(reseller)).Should().Be(TenantStatus.Deleted);
+        await AssertDeletesRecordedAsync(reseller, 1);
+    }
+
+    [Fact]
+    public async Task DeleteTenant_ShouldNameTheAgentsFirst_WhenATenantOwnsAgentsAndHasACustomer()
+    {
+        var reseller = await SeedTenantAsync("reseller", TenantType.Partner);
+        await SeedTenantAsync("acme", parent: reseller, status: TenantStatus.Suspended);
+        await SeedAgentAsync(reseller);
+
+        var body = await DeleteAsync(reseller, HttpStatusCode.Conflict);
+
+        ProblemField(body, "type").Should().Be("https://verbara.platform/errors/tenant-owns-agents");
+        (await StatusAsync(reseller)).Should().Be(TenantStatus.Active);
+    }
+
+    [Fact]
+    public async Task DeleteTenant_ShouldDeleteBoth_WhenTheCustomerIsDeletedBeforeItsPartner()
+    {
+        var reseller = await SeedTenantAsync("reseller", TenantType.Partner);
+        var acme = await SeedTenantAsync("acme", parent: reseller, status: TenantStatus.Suspended);
+
+        await DeleteAsync(acme, HttpStatusCode.NoContent);
+        await DeleteAsync(reseller, HttpStatusCode.NoContent);
+
+        (await StatusAsync(acme)).Should().Be(TenantStatus.Deleted);
+        (await StatusAsync(reseller)).Should().Be(TenantStatus.Deleted);
+    }
+
     // ─── Deleting again settles what is still open ───────────────────────────────────────────────────────────────
 
     [Fact]
@@ -199,6 +268,20 @@ public sealed class TenantDeleteBillingTests(TenantDeleteBillingHost host) : ICl
         await AssertSettledAsync(reseller, invoice, record);
         await AssertDeletesRecordedAsync(reseller, 1);
         (await StatusAsync(acme)).Should().Be(TenantStatus.Active);
+    }
+
+    [Fact]
+    public async Task DeleteTenant_ShouldSettle_WhenADeletedPartnerHasASuspendedCustomer()
+    {
+        var reseller = await SeedTenantAsync("reseller", TenantType.Partner, status: TenantStatus.Deleted);
+        var acme = await SeedTenantAsync("acme", parent: reseller, status: TenantStatus.Suspended);
+        var (invoice, record) = await SeedOpenBillingAsync(reseller);
+
+        await DeleteAsync(reseller, HttpStatusCode.NoContent);
+
+        await AssertSettledAsync(reseller, invoice, record);
+        await AssertDeletesRecordedAsync(reseller, 1);
+        (await StatusAsync(acme)).Should().Be(TenantStatus.Suspended);
     }
 
     [Fact]
@@ -464,6 +547,15 @@ public sealed class TenantDeleteBillingTests(TenantDeleteBillingHost host) : ICl
 
     private async Task<IReadOnlyList<AuditEntry>> EntriesAsync(string tenant, string? action) =>
         (await Get<IAuditStore>().SearchAsync(new TenantId(tenant), new AuditQuery(Action: action), CancellationToken.None)).Items;
+
+    /// <summary>A text field of a problem body, or null when the answer carries none (a 204 has no body).</summary>
+    private static string? ProblemField(string body, string name)
+    {
+        if (body.Length == 0)
+            return null;
+        using var json = JsonDocument.Parse(body);
+        return json.RootElement.TryGetProperty(name, out var value) ? value.GetString() : null;
+    }
 
     private static void AssertChanges(AuditEntry entry, string before, string after)
     {

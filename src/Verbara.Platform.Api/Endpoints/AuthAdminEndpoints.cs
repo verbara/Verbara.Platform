@@ -51,8 +51,10 @@ internal static class AuthAdminEndpoints
         if (tenantId is null)
             return TypedResults.Unauthorized();
 
-        var config = await configStore.GetAsync(tenantId, ct)
+        // The store may return the instance it caches, so the request changes a copy of it.
+        var stored = await configStore.GetAsync(tenantId, ct)
             ?? new TenantAuthConfig { TenantId = tenantId };
+        var config = stored.Copy();
 
         // Partial update — only set fields that are provided
         if (body.MfaPolicy is not null) config.MfaPolicy = body.MfaPolicy;
@@ -67,7 +69,7 @@ internal static class AuthAdminEndpoints
         if (body.SessionAbsoluteTimeoutHours.HasValue) config.SessionAbsoluteTimeoutHours = body.SessionAbsoluteTimeoutHours.Value;
         if (body.PendingPauseTimeoutMinutes.HasValue) config.PendingPauseTimeoutMinutes = body.PendingPauseTimeoutMinutes.Value;
         if (body.OidcEnabled.HasValue) config.OidcEnabled = body.OidcEnabled.Value;
-        if (body.OidcAuthority is not null) config.OidcAuthority = body.OidcAuthority;
+        OidcEmailTrust.Apply(config, body.OidcAuthority, body.OidcTrustEmailWithoutVerifiedClaim);
         if (body.OidcClientId is not null) config.OidcClientId = body.OidcClientId;
         if (body.OidcClientSecret is not null) config.OidcClientSecret = body.OidcClientSecret;
         if (body.OidcAutoCreateUsers.HasValue) config.OidcAutoCreateUsers = body.OidcAutoCreateUsers.Value;
@@ -75,6 +77,8 @@ internal static class AuthAdminEndpoints
 
         config.UpdatedAt = DateTimeOffset.UtcNow;
         await configStore.SaveAsync(config, ct);
+        await OidcEmailTrust.RecordChangeAsync(
+            stored.OidcTrustEmailWithoutVerifiedClaim, config, ContactActor.Of(context.User), context.RequestServices);
 
         // ADMIN-001 (PREPUB-2026-05-09): project to redacted response so the
         // OIDC client secret never leaves the process via HTTP — applies to
@@ -200,4 +204,5 @@ internal sealed record UpdateTenantAuthConfigRequest
     public string? OidcClientSecret { get; init; }
     public bool? OidcAutoCreateUsers { get; init; }
     public string? OidcDefaultRole { get; init; }
+    public bool? OidcTrustEmailWithoutVerifiedClaim { get; init; }
 }

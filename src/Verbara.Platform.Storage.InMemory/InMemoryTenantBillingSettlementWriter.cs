@@ -5,10 +5,10 @@ using Verbara.Platform.Core;
 namespace Verbara.Platform.Storage.InMemory;
 
 /// <summary>
-/// Dev/test mirror of <c>PostgresTenantBillingSettlementWriter</c> (tenant-delete-settles-billing, design D3). Under one
-/// lock it closes the rows, builds every entry, then appends them all in one step. On a failure before that step it puts
-/// back the rows it closed and rethrows. It works on the concrete in-memory stores, not on their interfaces: the undo
-/// must pass the guard that keeps a closed row closed.
+/// Dev/test mirror of <c>PostgresTenantBillingSettlementWriter</c> (tenant-delete-settles-billing, design D3). Under
+/// <see cref="InMemoryDunningStore.Gate"/> it closes the rows, builds every entry, then appends them all in one step. On
+/// a failure before that step it puts back the rows it closed and rethrows. It works on the concrete in-memory stores,
+/// not on their interfaces: the undo must pass the guard that keeps a closed row closed.
 /// </summary>
 internal sealed class InMemoryTenantBillingSettlementWriter : ITenantBillingSettlementWriter
 {
@@ -16,7 +16,6 @@ internal sealed class InMemoryTenantBillingSettlementWriter : ITenantBillingSett
     private readonly InMemoryDunningStore _dunning;
     private readonly InMemoryAuditStore _audit;
     private readonly Action<AuditEntry>? _beforeEntryWritten;
-    private readonly Lock _gate = new();
 
     public InMemoryTenantBillingSettlementWriter(
         InMemoryInvoiceStore invoices, InMemoryDunningStore dunning, InMemoryAuditStore audit)
@@ -37,8 +36,7 @@ internal sealed class InMemoryTenantBillingSettlementWriter : ITenantBillingSett
         _beforeEntryWritten = beforeEntryWritten;
     }
 
-    // Synchronous throughout (a Lock.Scope cannot span an await), so a failure is thrown from the call itself.
-    public Task SettleAsync(
+    public async Task SettleAsync(
         TenantId tenantId,
         bool writeOffIssued,
         DateTimeOffset closedAt,
@@ -49,7 +47,8 @@ internal sealed class InMemoryTenantBillingSettlementWriter : ITenantBillingSett
         ArgumentNullException.ThrowIfNull(dunningEntry);
         ArgumentNullException.ThrowIfNull(invoiceEntry);
 
-        using (_gate.EnterScope())
+        await _dunning.Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
             ct.ThrowIfCancellationRequested();
             var records = _dunning.CloseActive(tenantId.Value, closedAt);
@@ -79,7 +78,9 @@ internal sealed class InMemoryTenantBillingSettlementWriter : ITenantBillingSett
                 throw;
             }
         }
-
-        return Task.CompletedTask;
+        finally
+        {
+            _dunning.Gate.Release();
+        }
     }
 }

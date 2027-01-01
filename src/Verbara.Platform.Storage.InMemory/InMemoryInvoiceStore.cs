@@ -84,8 +84,26 @@ public sealed class InMemoryInvoiceStore : IInvoiceStore
     }
 
     /// <summary>
-    /// Puts back an invoice <see cref="VoidOpen"/> voided in a unit that then failed. It bypasses the Void guard because
-    /// that closure never became the stored state.
+    /// Changes one stored invoice while <paramref name="applies"/> holds, and returns it as it was; null when it is not
+    /// stored or the condition does not hold.
+    /// </summary>
+    internal Invoice? Change(TenantId tenantId, EntityId invoiceId, Func<Invoice, bool> applies, Action<Invoice> change)
+    {
+        var key = (tenantId, invoiceId);
+        while (_invoices.TryGetValue(key, out var stored) && applies(stored))
+        {
+            var after = Copy(stored);
+            change(after);
+            if (_invoices.TryUpdate(key, after, stored))
+                return stored;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Puts back an invoice <see cref="VoidOpen"/> or <see cref="Change"/> wrote in a unit that then failed. It bypasses the
+    /// Void guard because that write never became the stored state.
     /// </summary>
     internal void Restore(Invoice before) => _invoices[(before.TenantId, before.InvoiceId)] = before;
 

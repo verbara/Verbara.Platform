@@ -18,6 +18,31 @@ internal sealed class PostgresTenantStore : ITenantStore
     private const string SelectColumns =
         "tenant_id, name, status, type, parent_tenant_id, options, metadata, created_at, updated_at";
 
+    // The lock of a tenant's dunning: the first statement of every transaction that writes its dunning records. It is the
+    // lock an ordinary status update takes, so a suspend, an activate and a delete wait for that transaction and it for
+    // them; foreign key checks do not. With no such row it locks nothing. Measured on PostgreSQL 16 and 18 by verbara-lab
+    // PLT-TLC-03 (this exact text).
+    internal const string LockForDunningSql = "SELECT status FROM tenants WHERE tenant_id = @TenantId FOR NO KEY UPDATE";
+
+    // deleted-tenant-stays-deleted (design D3): a Deleted row is terminal, so the write itself skips it — no writer, a
+    // future one or a stale read included, moves it out of Deleted. PostgresTenantDunningWriter runs it inside its
+    // transaction. Measured on PostgreSQL 16 and 18 by verbara-lab PLT-TLC-01 (this exact text).
+    internal const string UpdateStatusSql =
+        "UPDATE tenants SET status = @Status, updated_at = @UpdatedAt WHERE tenant_id = @TenantId AND status <> @Deleted";
+
+    /// <summary>
+    /// Takes the tenant's row for the rest of <paramref name="tx"/> and answers its status as last committed, or null when
+    /// no tenant is stored under that id.
+    /// </summary>
+    internal static async Task<TenantStatus?> LockForDunningAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(LockForDunningSql, conn, tx);
+        cmd.Parameters.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Text) { Value = tenantId });
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false) ? (TenantStatus)reader.GetInt32("status") : null;
+    }
+
     public async ValueTask<Tenant?> GetAsync(string tenantId, CancellationToken cancellationToken = default)
     {
         var row = await _dataSource.QuerySingleOrDefaultAsync(
@@ -104,34 +129,30 @@ internal sealed class PostgresTenantStore : ITenantStore
 
     public async ValueTask UpdateStatusAsync(string tenantId, TenantStatus status, CancellationToken cancellationToken = default)
     {
-        // Block deletion if active children exist
+        // A child that is not Deleted blocks the delete: it can come back, and a delete cannot be undone
         if (status == TenantStatus.Deleted)
         {
-            var hasActiveChildren = await _dataSource.ExecuteScalarAsync<bool?>(
-                "SELECT EXISTS(SELECT 1 FROM tenants WHERE parent_tenant_id = @TenantId AND status = @ActiveStatus)",
+            var hasChildren = await _dataSource.ExecuteScalarAsync<bool?>(
+                "SELECT EXISTS(SELECT 1 FROM tenants WHERE parent_tenant_id = @TenantId AND status <> @Deleted)",
                 p =>
                 {
                     p.Add(new NpgsqlParameter("TenantId", tenantId));
-                    p.Add(new NpgsqlParameter("ActiveStatus", (object)(int)TenantStatus.Active));
+                    p.Add(new NpgsqlParameter("Deleted", (object)(int)TenantStatus.Deleted));
                 },
                 cancellationToken) ?? false;
-            if (hasActiveChildren)
-                throw new InvalidOperationException("Cannot delete tenant with active children.");
+            if (hasChildren)
+                throw new TenantHasChildrenException(tenantId);
         }
 
-        // deleted-tenant-stays-deleted (design D3): a Deleted row is terminal, so the write itself skips it — no
-        // writer, a future one or a stale read included, moves it out of Deleted. Measured on PostgreSQL 16 and 18 by
-        // verbara-lab PLT-TLC-01 (this exact text).
-        await _dataSource.ExecuteAsync(
-            "UPDATE tenants SET status = @Status, updated_at = @UpdatedAt WHERE tenant_id = @TenantId AND status <> @Deleted",
-            p =>
-            {
-                p.Add(new NpgsqlParameter("TenantId", tenantId));
-                p.Add(new NpgsqlParameter("Status", (object)(int)status));
-                p.Add(new NpgsqlParameter("UpdatedAt", DateTime.UtcNow));
-                p.Add(new NpgsqlParameter("Deleted", (object)(int)TenantStatus.Deleted));
-            },
-            cancellationToken);
+        await _dataSource.ExecuteAsync(UpdateStatusSql, p => AddUpdateStatusParameters(p, tenantId, status), cancellationToken);
+    }
+
+    internal static void AddUpdateStatusParameters(NpgsqlParameterCollection p, string tenantId, TenantStatus status)
+    {
+        p.Add(new NpgsqlParameter("TenantId", tenantId));
+        p.Add(new NpgsqlParameter("Status", (object)(int)status));
+        p.Add(new NpgsqlParameter("UpdatedAt", DateTime.UtcNow));
+        p.Add(new NpgsqlParameter("Deleted", (object)(int)TenantStatus.Deleted));
     }
 
     public async ValueTask<Tenant?> GetHostTenantAsync(CancellationToken cancellationToken = default)

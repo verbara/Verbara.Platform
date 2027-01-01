@@ -94,6 +94,19 @@ public sealed class ConversationClockFixture : IAsyncLifetime
         await tx.CommitAsync();
     }
 
+    /// <summary>
+    /// Runs <paramref name="first"/> and every later migration, in order, as an upgrade does. A test that then reads with
+    /// a store needs them all: the store names the columns of the newest one.
+    /// </summary>
+    public static async Task ApplyMigrationsFromAsync(NpgsqlDataSource ds, string first)
+    {
+        foreach (var (file, _) in Migrations())
+        {
+            if (string.CompareOrdinal(file, first) >= 0)
+                await ApplyMigrationAsync(ds, file);
+        }
+    }
+
     /// <summary>The text of one embedded migration.</summary>
     public static string MigrationSql(string file) => Migrations().Single(m => m.File == file).Sql;
 
