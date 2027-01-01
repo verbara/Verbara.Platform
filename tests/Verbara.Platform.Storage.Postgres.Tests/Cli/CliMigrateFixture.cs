@@ -74,8 +74,8 @@ public sealed class CliMigrateFixture : IAsyncLifetime
     public static Task<CliRun> RunCliAsync(params string[] arguments) =>
         RunToolAsync("Verbara.Platform.Cli.dll", arguments);
 
-    /// <summary>Runs a console tool this project references, as its own process.</summary>
-    public static async Task<CliRun> RunToolAsync(string assembly, params string[] arguments)
+    /// <summary>How to start a console tool this project references, as its own process with its output redirected.</summary>
+    public static ProcessStartInfo ToolStartInfo(string assembly, params string[] arguments)
     {
         var cli = Path.Join(AppContext.BaseDirectory, assembly);
         File.Exists(cli).Should().BeTrue("the test project references the tool, so its build output carries it");
@@ -92,7 +92,13 @@ public sealed class CliMigrateFixture : IAsyncLifetime
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
 
-        using var process = Process.Start(start)!;
+        return start;
+    }
+
+    /// <summary>Runs a console tool this project references, as its own process, until it ends.</summary>
+    public static async Task<CliRun> RunToolAsync(string assembly, params string[] arguments)
+    {
+        using var process = Process.Start(ToolStartInfo(assembly, arguments))!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));

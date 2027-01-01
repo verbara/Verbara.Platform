@@ -1,6 +1,7 @@
 // RBAC reseed CLI tool (Platform/ADR-0037). When a release adds permissions to the Platform Admin template, new
 // roles are copied with them; a Platform Admin role that already exists gains them through this tool. The rules live
 // in RoleTemplateSeeder; here are the arguments, the output and the exit code.
+using System.Runtime.InteropServices;
 using Npgsql;
 using Verbara.Platform.Storage.Postgres.Seeds;
 using static Verbara.Platform.Storage.Postgres.Seeds.RoleTemplateSeeder;
@@ -29,26 +30,53 @@ internal static class Program
             return UsageError("a connection string is required: --connection, -c or the CONNECTION_STRING env var.");
         }
 
+        // Each tenant commits on its own, so its lines are printed when it is done. A signal stops the run between
+        // tenants or rolls back the one in progress, and the process ends itself after the totals.
+        var done = new List<ReseedResult>();
+        using var interrupted = new CancellationTokenSource();
+        using var onInterrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Interrupt);
+        using var onTerminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Interrupt);
         try
         {
             await using var conn = new NpgsqlConnection(connectionString);
-            await conn.OpenAsync();
+            await conn.OpenAsync(interrupted.Token);
+            PrintHeader(conn, options);
 
-            var tenantIds = options.Tenants ?? await ListTenantsToReseedAsync(conn);
-            var report = await ReseedExistingTenantsAsync(tenantIds, conn, options.Apply, options.Only);
+            var tenantIds = options.Tenants ?? await ListTenantsToReseedAsync(conn, interrupted.Token);
+            var report = await ReseedExistingTenantsAsync(
+                tenantIds, conn, options.Apply, options.Only, PrintTenant, interrupted.Token);
             if (report.Refusal is not null)
             {
                 Console.Error.WriteLine($"REFUSED, nothing was written: {report.Refusal}");
                 return 1;
             }
 
-            Print(report, options);
+            PrintTotals(done, options);
             return report.Succeeded ? 0 : 1;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && interrupted.IsCancellationRequested)
+        {
+            PrintTotals(done, options);
+            Console.Error.WriteLine(
+                "INTERRUPTED: the run did not finish, and a tenant that is not listed was not changed. Run it again to go on.");
+            return 1;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Console.Error.WriteLine($"ERROR: {ex.Message}");
             return 1;
+        }
+
+        void Interrupt(PosixSignalContext context)
+        {
+            context.Cancel = true;
+            interrupted.Cancel();
+        }
+
+        void PrintTenant(IReadOnlyList<ReseedResult> results)
+        {
+            done.AddRange(results);
+            PrintResults(results, options);
         }
     }
 
@@ -59,9 +87,10 @@ internal static class Program
         return 1;
     }
 
-    private static void Print(ReseedReport report, ReseedArguments options)
+    private static void PrintHeader(NpgsqlConnection conn, ReseedArguments options)
     {
         Console.WriteLine("Verbara.Platform: reseed of the Platform Admin roles");
+        Console.WriteLine($"Database: {Printable(conn.Database)} at {Printable(conn.Host ?? "")}:{conn.Port}");
         Console.WriteLine(options.Apply ? "Mode: apply" : "Mode: preview, nothing is written");
         if (options.Only is not null)
         {
@@ -69,19 +98,32 @@ internal static class Program
         }
 
         Console.WriteLine();
-        foreach (var result in report.Results)
+    }
+
+    private static void PrintResults(IReadOnlyList<ReseedResult> results, ReseedArguments options)
+    {
+        foreach (var result in results)
         {
+            var mark = result.Outcome switch
+            {
+                ReseedOutcome.Changed => '+',
+                ReseedOutcome.Failed => '?',
+                _ => '-',
+            };
             Console.WriteLine($"  {Describe(result, options)}");
             foreach (var permission in result.Permissions)
             {
-                Console.WriteLine($"      {(result.Outcome == ReseedOutcome.Changed ? '+' : '-')} {permission}");
+                Console.WriteLine($"      {mark} {permission}");
             }
         }
+    }
 
+    private static void PrintTotals(IReadOnlyList<ReseedResult> results, ReseedArguments options)
+    {
         Console.WriteLine();
         Console.WriteLine(
-            $"Done. {(options.Apply ? "Changed" : "Would change")}: {Count(ReseedOutcome.Changed)} role(s), " +
-            $"{report.Results.Where(r => r.Outcome == ReseedOutcome.Changed).Sum(r => r.Permissions.Count)} permission(s). " +
+            $"{(options.Apply ? "Changed" : "Would change")}: {Count(ReseedOutcome.Changed)} role(s), " +
+            $"{results.Where(r => r.Outcome == ReseedOutcome.Changed).Sum(r => r.Permissions.Count)} permission(s). " +
             $"Already aligned: {Count(ReseedOutcome.Aligned)}. " +
             $"No Platform Admin role: {Count(ReseedOutcome.NoPlatformAdminRole)}. " +
             $"Skipped: {Count(ReseedOutcome.Skipped)}. " +
@@ -94,7 +136,7 @@ internal static class Program
             Console.WriteLine(options.Apply ? WhenItTakesEffect : PreviewNote);
         }
 
-        int Count(ReseedOutcome outcome) => report.Results.Count(r => r.Outcome == outcome);
+        int Count(ReseedOutcome outcome) => results.Count(r => r.Outcome == outcome);
     }
 
     private static string Describe(ReseedResult result, ReseedArguments options)
@@ -114,11 +156,15 @@ internal static class Program
         var role = $"{tenant}: role {Printable(result.Role.RoleId)} \"{Printable(result.Role.Name)}\", " +
             $"held by {result.Role.Holders} user(s)";
         var count = result.Permissions.Count;
+        var lacks = options.Only is null ? $"{count} permission(s)" : $"{count} of the named permissions";
         return result.Outcome switch
         {
             ReseedOutcome.Changed => $"{role}: {(options.Apply ? "added" : "would add")} {count} permission(s)",
-            ReseedOutcome.Aligned => $"{role}: already aligned",
-            _ => $"{role}: skipped, renamed or made by an administrator; it lacks {count} permission(s)",
+            ReseedOutcome.Aligned => $"{role}: already aligned{(options.Only is null ? "" : " with the named permissions")}",
+            ReseedOutcome.Failed =>
+                $"{role}: FAILED, the commit was not confirmed, so {count} permission(s) may have been added; " +
+                $"run the preview for this tenant: {Printable(result.Error ?? "")}",
+            _ => $"{role}: skipped, renamed or made by an administrator; it lacks {lacks}",
         };
     }
 
@@ -167,8 +213,11 @@ internal static class Program
           * It covers the roles that setup and provisioning create. A role that was renamed, or that an administrator
             made from the template, is listed with what it lacks and is not changed.
           * Each tenant is changed in full or not at all, and a tenant that fails does not stop the others.
+          * Each tenant is listed when it is done. Ctrl-C ends the run: the tenants listed stay changed, and the one in
+            progress is not changed.
           * Running it again is safe.
 
-        Exit code: 0, or 1 for a usage error, a refusal, a tenant that failed or a named tenant that does not exist.
+        Exit code: 0, or 1 for a usage error, a refusal, an interrupted run, a tenant that failed or a named tenant
+        that does not exist.
         """;
 }

@@ -320,6 +320,46 @@ public sealed class RoleTemplateSeederReseedCoverageTests(PinnedPostgres18Migrat
         (await ReadPermissionsAsync(tenant, TemplateId)).Should().BeEquivalentTo(s_outdated);
     }
 
+    [Fact]
+    public async Task ReseedExistingTenantsAsync_ShouldEndTheRun_WhenItIsCancelledWhileATenantIsWritten()
+    {
+        var tenant = NewTenantId();
+        await CreateRoleAsync(tenant, TemplateId, TemplateName, TemplateId, s_outdated);
+        using var cts = new CancellationTokenSource();
+        await using var conn = await fixture.DataSource.OpenConnectionAsync();
+        // The notice says that the insert has begun; a timer thread cancels, not the one that reads the answer.
+        conn.Notice += (_, _) => cts.CancelAfter(TimeSpan.Zero);
+
+        var act = () => WithInsertTriggerAsync(
+            tenant,
+            "RAISE NOTICE 'inserting'; PERFORM pg_sleep(10); RETURN NEW;",
+            () => ReseedExistingTenantsAsync([tenant], conn, apply: true, ct: cts.Token));
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        (await ReadPermissionsAsync(tenant, TemplateId)).Should().BeEquivalentTo(s_outdated);
+    }
+
+    [Theory]
+    [InlineData("PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NULL;", true)]
+    [InlineData("RAISE EXCEPTION 'commit refused by the test trigger';", false)]
+    public async Task ReseedExistingTenantsAsync_ShouldListTheRowsOnlyIfTheServerDidNotAnswer_WhenTheCommitFails(
+        string atCommit, bool unconfirmed)
+    {
+        var tenant = NewTenantId();
+        var next = NewTenantId();
+        await CreateRoleAsync(tenant, TemplateId, TemplateName, TemplateId, s_outdated);
+        await CreateRoleAsync(next, TemplateId, TemplateName, TemplateId, s_outdated);
+
+        var report = await WithInsertTriggerAsync(tenant, atCommit, () => ReseedAsync(tenant, next), atCommit: true);
+
+        report.Succeeded.Should().BeFalse();
+        report.Results.Select(r => (r.TenantId, r.Outcome)).Should().Equal(
+            (tenant, ReseedOutcome.Failed), (next, ReseedOutcome.Changed));
+        report.Results[0].Error.Should().NotBeNullOrEmpty();
+        (report.Results[0].Role?.RoleId).Should().Be(unconfirmed ? TemplateId : null);
+        report.Results[0].Permissions.Should().BeEquivalentTo(unconfirmed ? s_missing : []);
+    }
+
     // ------------------------------------------------------------------ 2.3 the preview and the permissions considered
 
     [Fact]
@@ -400,14 +440,16 @@ public sealed class RoleTemplateSeederReseedCoverageTests(PinnedPostgres18Migrat
         yield return tenantId;
     }
 
-    /// <summary>Runs <paramref name="run"/> while a trigger runs <paramref name="body"/> on each permission inserted for the tenant.</summary>
-    private async Task<T> WithInsertTriggerAsync<T>(string tenantId, string body, Func<Task<T>> run)
+    /// <summary>Runs <paramref name="run"/> while a trigger runs <paramref name="body"/> on each permission inserted for the tenant, or when its transaction commits.</summary>
+    private async Task<T> WithInsertTriggerAsync<T>(string tenantId, string body, Func<Task<T>> run, bool atCommit = false)
     {
         // Both names carry the tenant's generated id, which is hexadecimal, so the text is safe to build.
         var trigger = $"on_insert_{tenantId.Replace('-', '_')}";
         await ExecuteAsync(
             $"CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {body} END $$; " +
-            $"CREATE TRIGGER {trigger} BEFORE INSERT ON tenant_role_permissions " +
+            (atCommit
+                ? $"CREATE CONSTRAINT TRIGGER {trigger} AFTER INSERT ON tenant_role_permissions DEFERRABLE INITIALLY DEFERRED "
+                : $"CREATE TRIGGER {trigger} BEFORE INSERT ON tenant_role_permissions ") +
             $"FOR EACH ROW WHEN (NEW.tenant_id = '{tenantId}') EXECUTE FUNCTION {trigger}()");
         try
         {

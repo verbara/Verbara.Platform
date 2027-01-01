@@ -35,7 +35,10 @@ public static partial class RoleTemplateSeeder
         /// <summary>No tenant is stored under that id.</summary>
         NotFound,
 
-        /// <summary>The tenant was rolled back whole; <see cref="ReseedResult.Error"/> says why.</summary>
+        /// <summary>
+        /// <see cref="ReseedResult.Error"/> says why. When the result names no role, the tenant was rolled back whole.
+        /// When it names one, the server did not confirm the commit, so the listed permissions may have been added.
+        /// </summary>
         Failed,
     }
 
@@ -45,7 +48,8 @@ public static partial class RoleTemplateSeeder
     /// <param name="Role">The role, or <see langword="null"/> when the line is about the tenant.</param>
     /// <param name="Permissions">
     /// In ordinal order: the permissions the role gained (or would gain) when it is
-    /// <see cref="ReseedOutcome.Changed"/>, and the ones it lacks when it is <see cref="ReseedOutcome.Skipped"/>.
+    /// <see cref="ReseedOutcome.Changed"/>, the ones it lacks when it is <see cref="ReseedOutcome.Skipped"/>, and the
+    /// ones it may have gained when it is <see cref="ReseedOutcome.Failed"/>.
     /// </param>
     /// <param name="Error">The error of a failed tenant.</param>
     public sealed record ReseedResult(
@@ -129,7 +133,13 @@ public static partial class RoleTemplateSeeder
     /// <param name="only">
     /// The permissions to consider, or <see langword="null"/> for the whole template. An empty list is refused.
     /// </param>
-    /// <param name="ct">Cancellation ends the run; the tenants already done stay done.</param>
+    /// <param name="onTenantDone">
+    /// Receives each tenant's results as soon as that tenant is done, before the next one starts. A run that is cancelled
+    /// returns no report, and these are then the record of what it added.
+    /// </param>
+    /// <param name="ct">
+    /// Cancellation ends the run; the tenants already done stay done, and each was given to <paramref name="onTenantDone"/>.
+    /// </param>
     /// <remarks>
     /// <para>
     /// A role is covered while its id is one the product gives the copy
@@ -151,6 +161,7 @@ public static partial class RoleTemplateSeeder
         NpgsqlConnection conn,
         bool apply = false,
         IReadOnlyCollection<string>? only = null,
+        Action<IReadOnlyList<ReseedResult>>? onTenantDone = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(tenantIds);
@@ -166,6 +177,7 @@ public static partial class RoleTemplateSeeder
         foreach (var tenantId in tenantIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal))
         {
             ct.ThrowIfCancellationRequested();
+            IReadOnlyList<ReseedResult> ofTenant;
             try
             {
                 if (conn.State != ConnectionState.Open)
@@ -174,13 +186,16 @@ public static partial class RoleTemplateSeeder
                     await conn.OpenAsync(ct);
                 }
 
-                results.AddRange(await ReseedTenantAsync(conn, tenantId, apply, onlyIds, ct));
+                ofTenant = await ReseedTenantAsync(conn, tenantId, apply, onlyIds, ct);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException && !ct.IsCancellationRequested)
             {
                 // The transaction was disposed uncommitted: none of this tenant's writes survive.
-                results.Add(new ReseedResult(tenantId, ReseedOutcome.Failed, null, [], ex.Message));
+                ofTenant = [new ReseedResult(tenantId, ReseedOutcome.Failed, null, [], ex.Message)];
             }
+
+            results.AddRange(ofTenant);
+            onTenantDone?.Invoke(ofTenant);
         }
 
         return new ReseedReport(null, results);
@@ -237,12 +252,29 @@ public static partial class RoleTemplateSeeder
             ? await AddMissingPermissionsAsync(conn, tx, tenantId, only, ct)
             : Enumerable.Empty<(string RoleId, string PermissionId)>().ToLookup(row => row.RoleId, row => row.PermissionId);
         var results = await ReadReseedResultsAsync(conn, tx, tenantId, apply, only, added, ct);
-        await tx.CommitAsync(ct);
+        try
+        {
+            // Not cancellable: a commit that was cut short could have taken place without a record of it.
+            await tx.CommitAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && added.Count > 0 && !IsRefusalOfTheServer(ex))
+        {
+            return
+            [
+                .. results.Select(r => r.Outcome == ReseedOutcome.Changed
+                    ? r with { Outcome = ReseedOutcome.Failed, Error = ex.Message }
+                    : r),
+            ];
+        }
 
         return results.Count > 0
             ? results
             : [new ReseedResult(tenantId, ReseedOutcome.NoPlatformAdminRole, null, [])];
     }
+
+    // An ERROR is the server's answer that it rolled back. A lost connection, or a FATAL that ends the session, is not:
+    // the commit may have taken place before it.
+    private static bool IsRefusalOfTheServer(Exception ex) => ex is PostgresException { InvariantSeverity: "ERROR" };
 
     // The facade has no connection-scoped query, and these reads must run inside the tenant's transaction, so they
     // use a raw (AOT-safe) NpgsqlCommand.

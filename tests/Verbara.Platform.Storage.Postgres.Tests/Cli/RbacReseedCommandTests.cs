@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Npgsql;
 using Verbara.Platform.Core;
 using Verbara.Platform.Storage.Postgres.Seeds;
@@ -41,6 +42,7 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
     {
         var tenant = await TenantWithOutdatedRoleAsync();
         var role = $"{tenant}: role role_platform_admin_{tenant} \"Platform Admin\", held by 0 user(s)";
+        var target = new NpgsqlConnectionStringBuilder(fixture.ConnectionString);
 
         var preview = await RunAsync("--tenants", tenant);
         var heldAfterPreview = await HoldsMissingAsync(tenant);
@@ -51,6 +53,7 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
         preview.ExitCode.Should().Be(0, "{0}", preview);
         preview.StandardOutput.Should().Contain("Mode: preview, nothing is written")
             .And.Contain($"{role}: would add 1 permission(s)").And.Contain($"+ {Missing}")
+            .And.Contain($"Database: {target.Database} at {target.Host}:{target.Port}")
             .And.NotContainAny(s_takesEffect);
         heldAfterPreview.Should().BeFalse();
 
@@ -125,6 +128,98 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
     }
 
     [Fact]
+    public async Task Reseed_ShouldListWhatMayHaveBeenAddedAndExitWithOne_WhenTheCommitIsNotConfirmed()
+    {
+        var tenant = await TenantWithOutdatedRoleAsync();
+        // The name is a generated hexadecimal id, so the text is safe to build.
+        var trigger = $"on_commit_{tenant.Replace('-', '_')}";
+        await ExecuteAsync(
+            $"CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS " +
+            "$$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NULL; END $$; " +
+            $"CREATE CONSTRAINT TRIGGER {trigger} AFTER INSERT ON tenant_role_permissions " +
+            $"DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.tenant_id = '{tenant}') EXECUTE FUNCTION {trigger}()");
+        try
+        {
+            var run = await RunAsync("--tenants", tenant, "--apply");
+
+            run.ExitCode.Should().Be(1, "{0}", run);
+            run.StandardOutput.Should().Contain("FAILED, the commit was not confirmed, so 1 permission(s) may have been added")
+                .And.Contain($"? {Missing}").And.Contain("Failed: 1.").And.NotContain("nothing was changed in this tenant");
+        }
+        finally
+        {
+            await ExecuteAsync($"DROP TRIGGER {trigger} ON tenant_role_permissions; DROP FUNCTION {trigger}()");
+        }
+    }
+
+    [Theory]
+    [InlineData("INT")]
+    [InlineData("TERM")]
+    public async Task Reseed_ShouldHaveListedTheTenantsAlreadyDoneAndExitWithOne_WhenItIsInterrupted(string signal)
+    {
+        var done = await TenantWithOutdatedRoleAsync();
+        var waiting = await TenantWithOutdatedRoleAsync();
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+
+        // An uncommitted insert of the same row, as when an administrator is saving the role: the command waits for it.
+        await using var blocker = await fixture.DataSource.OpenConnectionAsync(limit.Token);
+        await using var tx = await blocker.BeginTransactionAsync(limit.Token);
+        await using var insert = new NpgsqlCommand(
+            "INSERT INTO tenant_role_permissions (tenant_id, role_id, permission_id) VALUES (@TenantId, @RoleId, @Missing)", blocker, tx);
+        insert.Parameters.Add(new NpgsqlParameter("TenantId", waiting));
+        insert.Parameters.Add(new NpgsqlParameter("RoleId", $"role_platform_admin_{waiting}"));
+        insert.Parameters.Add(new NpgsqlParameter("Missing", Missing));
+        await insert.ExecuteNonQueryAsync(limit.Token);
+
+        var start = CliMigrateFixture.ToolStartInfo(
+            "RbacReseed.dll", "--tenants", $"{done},{waiting}", "--apply", "--connection", fixture.ConnectionString);
+        // A test run that was started in the background ignores SIGINT, and its children inherit that. An operator's
+        // terminal does not, so the command starts with the default. `env` replaces itself: the process id is the command's.
+        start.ArgumentList.Insert(0, start.FileName);
+        start.ArgumentList.Insert(0, "--default-signal=INT");
+        start.FileName = "env";
+        using var process = Process.Start(start)!;
+        try
+        {
+            var stderr = process.StandardError.ReadToEndAsync(limit.Token);
+            var whileWaiting = new List<string>();
+            while (!whileWaiting.Any(l => l.Contains($"+ {Missing}", StringComparison.Ordinal))
+                && await process.StandardOutput.ReadLineAsync(limit.Token) is { } line)
+            {
+                whileWaiting.Add(line);
+            }
+
+            await WaitUntilSomethingWaitsForAsync(blocker.ProcessID, limit.Token);
+            using (var kill = Process.Start("sh", ["-c", $"kill -{signal} {process.Id}"]))
+            {
+                await kill.WaitForExitAsync(limit.Token);
+            }
+
+            var rest = await process.StandardOutput.ReadToEndAsync(limit.Token);
+            await process.WaitForExitAsync(limit.Token);
+
+            var run = new CliRun(process.ExitCode, string.Join('\n', whileWaiting) + rest, await stderr);
+            run.ExitCode.Should().Be(1, "{0}", run);
+            whileWaiting.Should().Contain(l => l.Contains($"{done}: role role_platform_admin_{done}", StringComparison.Ordinal)
+                && l.EndsWith("added 1 permission(s)", StringComparison.Ordinal));
+            rest.Should().Contain("Changed: 1 role(s), 1 permission(s)").And.ContainAll(s_takesEffect);
+            run.StandardOutput.Should().NotContain(waiting);
+            run.StandardError.Should().Contain("INTERRUPTED");
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+
+        await tx.RollbackAsync(limit.Token);
+        (await HoldsMissingAsync(done)).Should().BeTrue();
+        (await HoldsMissingAsync(waiting)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Reseed_ShouldKeepTheReportOnItsOwnLines_WhenARoleNameHoldsControlCharacters()
     {
         var tenant = await TenantWithOutdatedRoleAsync();
@@ -168,6 +263,21 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
         run.ExitCode.Should().Be(0, "{0}", run);
         run.StandardOutput.Should().Contain("+ system:audit:export").And.NotContain(Missing);
         (await HoldsMissingAsync(tenant)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Reseed_ShouldSayItLookedOnlyAtTheNamedPermissions_WhenOnlyIsGiven()
+    {
+        var covered = await TenantWithOutdatedRoleAsync();
+        var renamed = await TenantWithOutdatedRoleAsync();
+        await ExecuteAsync(
+            "UPDATE tenant_roles SET name = 'Support desk' WHERE tenant_id = @TenantId", new NpgsqlParameter("TenantId", renamed));
+
+        var run = await RunAsync("--tenants", $"{covered},{renamed}", "--only", "system:audit:view");
+
+        run.ExitCode.Should().Be(0, "{0}", run);
+        run.StandardOutput.Should().Contain("already aligned with the named permissions")
+            .And.Contain("it lacks 0 of the named permissions");
     }
 
     [Theory]
@@ -215,6 +325,19 @@ public sealed class RbacReseedCommandTests(PinnedPostgres18MigrationsFixture fix
 
     private Task<CliRun> RunAsync(params string[] arguments) =>
         CliMigrateFixture.RunToolAsync("RbacReseed.dll", [.. arguments, "--connection", fixture.ConnectionString]);
+
+    /// <summary>Returns once a session waits for a lock that the session <paramref name="processId"/> holds.</summary>
+    private async Task WaitUntilSomethingWaitsForAsync(int processId, CancellationToken ct)
+    {
+        while (!await fixture.DataSource.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE @ProcessId = ANY(pg_blocking_pids(pid)))",
+            p => p.Add(new NpgsqlParameter("ProcessId", processId)),
+            ct))
+        {
+            // fence-allow: LOOP-DRIVER — polls the server's own lock view; the caller's token bounds it.
+            await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+        }
+    }
 
     /// <summary>A tenant with the role provisioning copies from the template, without <see cref="Missing"/>.</summary>
     private async Task<string> TenantWithOutdatedRoleAsync(TenantStatus status = TenantStatus.Active)
