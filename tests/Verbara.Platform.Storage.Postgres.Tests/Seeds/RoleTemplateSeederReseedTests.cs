@@ -5,10 +5,8 @@ using Verbara.Sdk.Data.Npgsql;
 namespace Verbara.Platform.Storage.Postgres.Tests.Seeds;
 
 /// <summary>
-/// Coverage for <see cref="RoleTemplateSeeder.ReseedExistingTenantsAsync"/>.
-/// Validates the R5.2 PC.3 (B.7) re-seed migration: existing tenants whose
-/// <c>platform_admin</c> role rows pre-date a permission catalog expansion
-/// must pick up the new permissions and shed any retired ones.
+/// Coverage for <see cref="RoleTemplateSeeder.ReseedExistingTenantsAsync"/>: a tenant whose Platform Admin role
+/// pre-dates an expansion of the template picks up the new permissions and keeps every one it holds.
 /// </summary>
 [Collection("PostgresRbac")]
 public sealed class RoleTemplateSeederReseedTests
@@ -49,16 +47,17 @@ public sealed class RoleTemplateSeederReseedTests
             "users:user:view",
             "users:user:create",
         };
-        await CreateAllPermissionsAsync(conn);
+        await SeedTemplatesAsync();
         await CreateTenantWithPermissionsAsync(conn, "tenant-a", legacyPerms);
 
         var report = await RoleTemplateSeeder.ReseedExistingTenantsAsync(
-            ["tenant-a"], conn, CancellationToken.None);
+            ["tenant-a"], conn, apply: true);
 
-        report.Should().ContainKey("tenant-a");
-        var canonical = RoleTemplateSeeder.GetCanonicalPermissions();
-        report["tenant-a"].PermissionsAdded.Should().Be(canonical.Count - legacyPerms.Length);
-        report["tenant-a"].PermissionsRemoved.Should().Be(0);
+        var template = RoleTemplateSeeder.GetTemplatePermissions(RoleTemplateSeeder.PlatformAdminTemplateId);
+        var result = report.Results.Should().ContainSingle().Which;
+        result.TenantId.Should().Be("tenant-a");
+        result.Outcome.Should().Be(RoleTemplateSeeder.ReseedOutcome.Changed);
+        result.Permissions.Should().BeEquivalentTo(template.Except(legacyPerms));
 
         var stored = await ReadTenantPermissionsAsync(conn, "tenant-a");
 
@@ -78,34 +77,31 @@ public sealed class RoleTemplateSeederReseedTests
             "the R5.2 P0.9 dot-notation ids are retired and uncatalogued; re-seeding must never " +
             "re-introduce them (ADR-0037)");
 
-        stored.Should().BeEquivalentTo(canonical);
+        stored.Should().BeEquivalentTo(template);
     }
 
     [Fact]
-    public async Task ReseedExistingTenantsAsync_ShouldRemoveDeprecatedPermissions_WhenAllPermissionsContracts()
+    public async Task ReseedExistingTenantsAsync_ShouldKeepARetiredPermission_WhenTheTemplateNoLongerHoldsIt()
     {
         await _fixture.ResetAsync();
         await using var conn = await OpenAsync();
 
-        await CreateAllPermissionsAsync(conn);
-        // Insert a permission that is in the catalog plus a fake one that
-        // simulates a permission that was retired in the new code rollout.
+        await SeedTemplatesAsync();
         await InsertExtraPermissionAsync(conn, "legacy:retired:permission");
 
-        // Tenant currently has the canonical set + the retired permission.
-        var canonical = RoleTemplateSeeder.GetCanonicalPermissions().ToList();
-        var seededPerms = canonical.Concat(["legacy:retired:permission"]).ToArray();
+        // The role holds the whole template and a permission that the template no longer holds.
+        string[] seededPerms =
+        [
+            .. RoleTemplateSeeder.GetTemplatePermissions(RoleTemplateSeeder.PlatformAdminTemplateId),
+            "legacy:retired:permission",
+        ];
         await CreateTenantWithPermissionsAsync(conn, "tenant-b", seededPerms);
 
         var report = await RoleTemplateSeeder.ReseedExistingTenantsAsync(
-            ["tenant-b"], conn, CancellationToken.None);
+            ["tenant-b"], conn, apply: true);
 
-        report["tenant-b"].PermissionsAdded.Should().Be(0);
-        report["tenant-b"].PermissionsRemoved.Should().Be(1);
-
-        var stored = await ReadTenantPermissionsAsync(conn, "tenant-b");
-        stored.Should().NotContain("legacy:retired:permission");
-        stored.Should().BeEquivalentTo(canonical);
+        report.Results.Should().ContainSingle().Which.Outcome.Should().Be(RoleTemplateSeeder.ReseedOutcome.Aligned);
+        (await ReadTenantPermissionsAsync(conn, "tenant-b")).Should().BeEquivalentTo(seededPerms);
     }
 
     [Fact]
@@ -114,20 +110,22 @@ public sealed class RoleTemplateSeederReseedTests
         await _fixture.ResetAsync();
         await using var conn = await OpenAsync();
 
-        await CreateAllPermissionsAsync(conn);
+        await SeedTemplatesAsync();
         await CreateTenantWithPermissionsAsync(conn, "tenant-c",
             ["users:user:view"]);
 
-        // First run drives state to the canonical catalog.
+        // The first run brings the role up to the template.
         var first = await RoleTemplateSeeder.ReseedExistingTenantsAsync(
-            ["tenant-c"], conn, CancellationToken.None);
-        first["tenant-c"].PermissionsAdded.Should().BeGreaterThan(0);
+            ["tenant-c"], conn, apply: true);
+        first.Results.Should().ContainSingle().Which.Outcome.Should().Be(RoleTemplateSeeder.ReseedOutcome.Changed);
 
         // Second run on the same tenant must be a no-op.
         var second = await RoleTemplateSeeder.ReseedExistingTenantsAsync(
-            ["tenant-c"], conn, CancellationToken.None);
-        second["tenant-c"].PermissionsAdded.Should().Be(0);
-        second["tenant-c"].PermissionsRemoved.Should().Be(0);
+            ["tenant-c"], conn, apply: true);
+        var result = second.Results.Should().ContainSingle().Which;
+        result.Outcome.Should().Be(RoleTemplateSeeder.ReseedOutcome.Aligned);
+        result.Permissions.Should().BeEmpty();
+        second.Succeeded.Should().BeTrue();
     }
 
     [Fact]
@@ -135,12 +133,13 @@ public sealed class RoleTemplateSeederReseedTests
     {
         await _fixture.ResetAsync();
         await using var conn = await OpenAsync();
-        await CreateAllPermissionsAsync(conn);
+        await SeedTemplatesAsync();
 
         var report = await RoleTemplateSeeder.ReseedExistingTenantsAsync(
-            Array.Empty<string>(), conn, CancellationToken.None);
+            [], conn, apply: true);
 
-        report.Should().BeEmpty();
+        report.Results.Should().BeEmpty();
+        report.Succeeded.Should().BeTrue();
     }
 
     [Fact]
@@ -149,21 +148,22 @@ public sealed class RoleTemplateSeederReseedTests
         await _fixture.ResetAsync();
         await using var conn = await OpenAsync();
 
-        await CreateAllPermissionsAsync(conn);
+        await SeedTemplatesAsync();
         await CreateTenantWithPermissionsAsync(conn, "tenant-d",
             ["users:user:view"]);
 
         // Add an `agent` role to the same tenant with a tiny permission set
         // unrelated to the canonical platform_admin catalog.
-        await CreateRoleAsync(conn, "tenant-d", "agent",
+        await CreateRoleAsync(conn, "tenant-d", "agent", "Agent",
             ["contacts:conversation:handle"]);
 
         await RoleTemplateSeeder.ReseedExistingTenantsAsync(
-            ["tenant-d"], conn, CancellationToken.None);
+            ["tenant-d"], conn, apply: true);
 
-        // platform_admin should now hold the canonical catalog.
+        // platform_admin now holds its whole template.
         var adminPerms = await ReadTenantPermissionsAsync(conn, "tenant-d");
-        adminPerms.Should().BeEquivalentTo(RoleTemplateSeeder.GetCanonicalPermissions());
+        adminPerms.Should().BeEquivalentTo(
+            RoleTemplateSeeder.GetTemplatePermissions(RoleTemplateSeeder.PlatformAdminTemplateId));
 
         // agent role must remain untouched — exactly the one permission seeded.
         var agentPerms = await ReadRolePermissionsAsync(conn, "tenant-d", "agent");
@@ -179,22 +179,12 @@ public sealed class RoleTemplateSeederReseedTests
         return conn;
     }
 
-    private static async Task CreateAllPermissionsAsync(NpgsqlConnection conn)
+    // The catalog and the templates as the platform stores them at start-up: the reseed copies the stored template.
+    private async Task SeedTemplatesAsync()
     {
-        // Insert every permission referenced by RoleTemplateSeeder.AllPermissions
-        // so foreign keys on tenant_role_permissions and role_template_permissions
-        // can be satisfied. Real production seeding uses PermissionSeeder; we
-        // only need the rows to exist, not the rich metadata.
-        const string sql =
-            "INSERT INTO permissions (permission_id, category, resource, action, description, implies) " +
-            "VALUES (@Id, 'test', 'test', 'test', 'test fixture row', ARRAY[]::text[]) " +
-            "ON CONFLICT (permission_id) DO NOTHING";
-
-        foreach (var perm in RoleTemplateSeeder.GetCanonicalPermissions())
-        {
-            await conn.ExecuteAsync(sql,
-                p => p.Add(new NpgsqlParameter("Id", perm)), null, CancellationToken.None);
-        }
+        await using var dataSource = NpgsqlDataSource.Create(_fixture.ConnectionString);
+        await PermissionSeeder.SeedAsync(dataSource);
+        await RoleTemplateSeeder.SeedAsync(dataSource);
     }
 
     private static async Task InsertExtraPermissionAsync(NpgsqlConnection conn, string permissionId)
@@ -208,11 +198,14 @@ public sealed class RoleTemplateSeederReseedTests
     private static async Task CreateTenantWithPermissionsAsync(
         NpgsqlConnection conn, string tenantId, IEnumerable<string> permissions)
     {
-        await CreateRoleAsync(conn, tenantId, RoleTemplateSeeder.PlatformAdminRoleId, permissions);
+        await conn.ExecuteAsync(
+            "INSERT INTO tenants (tenant_id, name, created_at, updated_at) VALUES (@TenantId, @TenantId, now(), now())",
+            p => p.Add(new NpgsqlParameter("TenantId", tenantId)), null, CancellationToken.None);
+        await CreateRoleAsync(conn, tenantId, RoleTemplateSeeder.PlatformAdminTemplateId, "Platform Admin", permissions);
     }
 
     private static async Task CreateRoleAsync(
-        NpgsqlConnection conn, string tenantId, string roleId, IEnumerable<string> permissions)
+        NpgsqlConnection conn, string tenantId, string roleId, string name, IEnumerable<string> permissions)
     {
         await conn.ExecuteAsync(
             "INSERT INTO tenant_roles (role_id, tenant_id, name, description, source_template_id, is_default) " +
@@ -222,7 +215,7 @@ public sealed class RoleTemplateSeederReseedTests
             {
                 p.Add(new NpgsqlParameter("RoleId", roleId));
                 p.Add(new NpgsqlParameter("TenantId", tenantId));
-                p.Add(new NpgsqlParameter("Name", roleId));
+                p.Add(new NpgsqlParameter("Name", name));
             }, null, CancellationToken.None);
 
         foreach (var perm in permissions)
@@ -242,7 +235,7 @@ public sealed class RoleTemplateSeederReseedTests
 
     private static Task<IReadOnlyCollection<string>> ReadTenantPermissionsAsync(
         NpgsqlConnection conn, string tenantId) =>
-        ReadRolePermissionsAsync(conn, tenantId, RoleTemplateSeeder.PlatformAdminRoleId);
+        ReadRolePermissionsAsync(conn, tenantId, RoleTemplateSeeder.PlatformAdminTemplateId);
 
     private static async Task<IReadOnlyCollection<string>> ReadRolePermissionsAsync(
         NpgsqlConnection conn, string tenantId, string roleId)

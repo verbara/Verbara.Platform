@@ -75,4 +75,7 @@
     <Project Path="tests/Verbara.Platform.Governance.Tests/Verbara.Platform.Governance.Tests.csproj" />
     <Project Path="tests/Verbara.Platform.Architecture.Tests/Verbara.Platform.Architecture.Tests.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/RbacReseed/RbacReseed.csproj" />
+  </Folder>
 </Solution>
