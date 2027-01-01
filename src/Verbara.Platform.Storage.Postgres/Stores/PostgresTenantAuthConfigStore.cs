@@ -75,6 +75,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             "password_require_number, password_require_special, lockout_threshold, lockout_duration_minutes, " +
             "session_idle_timeout_minutes, session_absolute_timeout_hours, oidc_enabled, oidc_authority, " +
             "oidc_client_id, oidc_client_secret, oidc_auto_create_users, oidc_default_role, " +
+            "oidc_trust_email_without_verified_claim, " +
             "impersonation_max_concurrent_sessions, impersonation_auto_timeout_minutes, " +
             "agent_liveness_timeout_seconds, pending_pause_timeout_minutes, work_failover_grace_seconds, " +
             "voice_callback_grace_seconds, voice_callback_max_retries, " +
@@ -103,6 +104,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             "password_require_uppercase, password_require_number, password_require_special, lockout_threshold, " +
             "lockout_duration_minutes, session_idle_timeout_minutes, session_absolute_timeout_hours, oidc_enabled, " +
             "oidc_authority, oidc_client_id, oidc_client_secret, oidc_auto_create_users, oidc_default_role, " +
+            "oidc_trust_email_without_verified_claim, " +
             "impersonation_max_concurrent_sessions, impersonation_auto_timeout_minutes, " +
             "agent_liveness_timeout_seconds, pending_pause_timeout_minutes, work_failover_grace_seconds, " +
             "max_voice_default, max_chat_default, max_email_default, max_sms_default, max_total_default, " +
@@ -111,6 +113,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             "@PasswordRequireNumber, @PasswordRequireSpecial, @LockoutThreshold, @LockoutDurationMinutes, " +
             "@SessionIdleTimeoutMinutes, @SessionAbsoluteTimeoutHours, @OidcEnabled, @OidcAuthority, " +
             "@OidcClientId, @OidcClientSecret, @OidcAutoCreateUsers, @OidcDefaultRole, " +
+            "@OidcTrustEmailWithoutVerifiedClaim, " +
             "@ImpersonationMaxConcurrentSessions, @ImpersonationAutoTimeoutMinutes, " +
             "@AgentLivenessTimeoutSeconds, @PendingPauseTimeoutMinutes, @WorkFailoverGraceSeconds, " +
             "@MaxVoiceDefault, @MaxChatDefault, @MaxEmailDefault, @MaxSmsDefault, @MaxTotalDefault, " +
@@ -124,6 +127,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             "  oidc_enabled = EXCLUDED.oidc_enabled, oidc_authority = EXCLUDED.oidc_authority, " +
             "  oidc_client_id = EXCLUDED.oidc_client_id, oidc_client_secret = EXCLUDED.oidc_client_secret, " +
             "  oidc_auto_create_users = EXCLUDED.oidc_auto_create_users, oidc_default_role = EXCLUDED.oidc_default_role, " +
+            "  oidc_trust_email_without_verified_claim = EXCLUDED.oidc_trust_email_without_verified_claim, " +
             "  impersonation_max_concurrent_sessions = EXCLUDED.impersonation_max_concurrent_sessions, " +
             "  impersonation_auto_timeout_minutes = EXCLUDED.impersonation_auto_timeout_minutes, " +
             "  agent_liveness_timeout_seconds = EXCLUDED.agent_liveness_timeout_seconds, " +
@@ -154,6 +158,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
                 p.Add(new NpgsqlParameter("OidcClientSecret", NpgsqlDbType.Text) { Value = (object?)ProtectSecret(config.OidcClientSecret) ?? DBNull.Value });
                 p.Add(new NpgsqlParameter("OidcAutoCreateUsers", config.OidcAutoCreateUsers));
                 p.Add(new NpgsqlParameter("OidcDefaultRole", config.OidcDefaultRole));
+                p.Add(new NpgsqlParameter("OidcTrustEmailWithoutVerifiedClaim", config.OidcTrustEmailWithoutVerifiedClaim));
                 p.Add(new NpgsqlParameter("ImpersonationMaxConcurrentSessions", config.ImpersonationMaxConcurrentSessions));
                 p.Add(new NpgsqlParameter("ImpersonationAutoTimeoutMinutes", config.ImpersonationAutoTimeoutMinutes));
                 p.Add(new NpgsqlParameter("AgentLivenessTimeoutSeconds", config.AgentLivenessTimeoutSeconds));
@@ -189,6 +194,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
         public string? oidc_client_secret { get; init; }
         public bool oidc_auto_create_users { get; init; }
         public string oidc_default_role { get; init; } = null!;
+        public bool oidc_trust_email_without_verified_claim { get; init; }
         public int impersonation_max_concurrent_sessions { get; init; } = 3;
         public int impersonation_auto_timeout_minutes { get; init; } = 240;
         public int agent_liveness_timeout_seconds { get; init; } = 60;
@@ -229,6 +235,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
                 oidc_client_secret = r.GetStringOrNull("oidc_client_secret"),
                 oidc_auto_create_users = r.GetBoolean("oidc_auto_create_users"),
                 oidc_default_role = r.GetString("oidc_default_role"),
+                oidc_trust_email_without_verified_claim = r.GetBoolean("oidc_trust_email_without_verified_claim"),
                 impersonation_max_concurrent_sessions = r.GetInt32("impersonation_max_concurrent_sessions"),
                 impersonation_auto_timeout_minutes = r.GetInt32("impersonation_auto_timeout_minutes"),
                 agent_liveness_timeout_seconds = r.GetInt32("agent_liveness_timeout_seconds"),
@@ -270,6 +277,7 @@ internal sealed class PostgresTenantAuthConfigStore : ITenantAuthConfigStore
             OidcClientSecret = store.UnprotectSecret(oidc_client_secret),
             OidcAutoCreateUsers = oidc_auto_create_users,
             OidcDefaultRole = oidc_default_role,
+            OidcTrustEmailWithoutVerifiedClaim = oidc_trust_email_without_verified_claim,
             ImpersonationMaxConcurrentSessions = impersonation_max_concurrent_sessions,
             ImpersonationAutoTimeoutMinutes = impersonation_auto_timeout_minutes,
             AgentLivenessTimeoutSeconds = agent_liveness_timeout_seconds,

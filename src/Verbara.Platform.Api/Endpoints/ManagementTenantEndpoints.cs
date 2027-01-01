@@ -395,7 +395,7 @@ internal static class ManagementTenantEndpoints
 
         if (!alreadyDeleted)
         {
-            // UpdateStatusAsync throws if active children exist
+            // UpdateStatusAsync throws TenantHasChildrenException (400) while a child is not Deleted
             await store.UpdateStatusAsync(id, TenantStatus.Deleted, ct);
             await settlement.SettleAsync(new TenantId(id), caller, CancellationToken.None);
         }

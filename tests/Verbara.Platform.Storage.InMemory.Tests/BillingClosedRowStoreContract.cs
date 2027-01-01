@@ -8,7 +8,8 @@ namespace Verbara.Platform.Storage.TestSupport;
 /// tenant-delete-settles-billing tasks 1.3 and 1.4 (design D4, D5), run against both implementations: a stored
 /// <c>Void</c> invoice and a stored inactive dunning record keep every column whatever is written over them, a live one
 /// still moves, and a closed record is still found by its invoice. Also dunning-routes-with-several-overdue-invoices: the
-/// leading record of a tenant that has several, and the pause of all of them.
+/// leading record of a tenant that has several, and the pause of all of them. A record's write keeps the stored pause flag:
+/// only <see cref="IDunningStore.SetPausedAsync"/> changes it.
 /// </summary>
 /// <remarks>Linked into Verbara.Platform.Storage.Postgres.Tests.</remarks>
 public abstract class BillingClosedRowStoreContract
@@ -98,7 +99,7 @@ public abstract class BillingClosedRowStoreContract
     }
 
     [Fact]
-    public async Task UpsertAsync_ShouldWriteEveryColumn_WhenTheStoredRecordIsActive()
+    public async Task UpsertAsync_ShouldWriteEveryColumnButThePauseFlag_WhenTheStoredRecordIsActive()
     {
         var active = BillingRows.Record(_tenant, EntityId.New(), TenantStatus.Warning);
         await Dunning.UpsertAsync(active, default);
@@ -108,6 +109,35 @@ public abstract class BillingClosedRowStoreContract
         await Dunning.UpsertAsync(Escalated(), default);
 
         (await Dunning.GetActiveAsync(_tenant.Value, default)).Should().BeEquivalentTo(Escalated());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpsertAsync_ShouldKeepTheStoredPauseFlag_WhenItIsWrittenFromACopyReadBeforeThePauseChanged(bool pausedNow)
+    {
+        await Dunning.UpsertAsync(ActiveRecord("r", day: 1, isPaused: !pausedNow), default);
+        var stale = (await Dunning.GetActiveAsync(_tenant.Value, default))!;
+        await Dunning.SetPausedAsync(_tenant.Value, pausedNow, default);
+
+        stale.CurrentStage = TenantStatus.Degraded;
+        stale.EscalatedAt = BillingRows.T0.AddDays(8);
+        await Dunning.UpsertAsync(stale, default);
+
+        var expected = ActiveRecord("r", day: 1, isPaused: pausedNow);
+        expected.CurrentStage = TenantStatus.Degraded;
+        expected.EscalatedAt = BillingRows.T0.AddDays(8);
+        (await Dunning.GetActiveAsync(_tenant.Value, default)).Should().BeEquivalentTo(expected);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpsertAsync_ShouldStoreTheFlagItIsGiven_WhenTheRecordIsNew(bool isPaused)
+    {
+        await Dunning.UpsertAsync(ActiveRecord("new", day: 1, isPaused), default);
+
+        (await Dunning.GetActiveAsync(_tenant.Value, default)).Should().BeEquivalentTo(ActiveRecord("new", day: 1, isPaused));
     }
 
     [Fact]

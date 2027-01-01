@@ -110,6 +110,15 @@ through the API to clean it up. Offboard a customer in this order:
 on its own, without going through the endpoint. Clean a churning customer's agents before dunning
 reaches it.
 
+**A tenant already at `Suspended` or `PendingDeletion` that owns agents is activated first**, with
+`POST /api/v1/management/tenants/{id}/activate`: until then its agent routes answer `403` and it cannot be
+impersonated. Then delete its agents from inside it (impersonate it, or sign in as its administrator) and
+delete the tenant. It is served from the activation until the delete, so do both without delay.
+
+**A Partner is deleted after its customers.** Its delete answers `400` `tenant-has-children` while a
+customer is not `Deleted`. `GET /api/v1/management/tenants?parentId={id}` lists them; offboard each one as
+above, then delete the Partner.
+
 ## Tenants with work failover disabled
 
 When a tenant's `WorkFailoverGraceSeconds` is `0` or less, work failover is off. A suspended agent's

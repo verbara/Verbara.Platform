@@ -433,6 +433,7 @@
           "oidcClientSecretFingerprint",
           "oidcAutoCreateUsers",
           "oidcDefaultRole",
+          "oidcTrustEmailWithoutVerifiedClaim",
           "impersonationMaxConcurrentSessions",
           "impersonationAutoTimeoutMinutes",
           "ipAllowlistEnabled",

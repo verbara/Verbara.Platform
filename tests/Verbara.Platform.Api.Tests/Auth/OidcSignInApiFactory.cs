@@ -160,13 +160,13 @@ internal sealed class OidcSignInApiFactory(
                 .Returns(Task.FromResult(new OidcTokenResponse { IdToken = "id-token", AccessToken = "provider-access-token" }));
             tokenExchange.ValidateIdTokenAsync(
                     Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult(new OidcClaimsResult("provider-subject", User.Email, User.DisplayName, true)));
+                .Returns(Task.FromResult(new OidcClaimsResult("provider-subject", User.Email, User.DisplayName, OidcEmailVerification.Verified) { EmailIsOneText = true }));
             Replace(services, tokenExchange);
 
             var provisioning = Provisioning;
             provisioning.ProvisionOrUpdateAsync(
                     Arg.Any<string>(), Arg.Any<OidcClaimsResult>(), Arg.Any<TenantAuthConfig>(), Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult<User?>(User));
+                .Returns(Task.FromResult(OidcProvisioningResult.SignedIn(User)));
             Replace(services, provisioning);
 
             var mfaPolicy = Substitute.For<IMfaPolicyEvaluator>();

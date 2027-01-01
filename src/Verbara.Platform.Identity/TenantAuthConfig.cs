@@ -21,6 +21,14 @@ public sealed class TenantAuthConfig
     public string OidcDefaultRole { get; set; } = "Agent";
 
     /// <summary>
+    /// Whether an ID token with no <c>email_verified</c> claim is enough to link an existing account that has the
+    /// token's address (Platform/ADR-0056). Default <see langword="false"/>. It never excuses a claim that is present
+    /// and not true. It is a statement about the provider at <see cref="OidcAuthority"/>, so the settings routes turn
+    /// it off when that address changes.
+    /// </summary>
+    public bool OidcTrustEmailWithoutVerifiedClaim { get; set; }
+
+    /// <summary>
     /// R5.2 PB.2 / C.7 — maximum number of concurrent impersonation sessions
     /// allowed for actors operating against this tenant. Default 3 protects
     /// against an admin token leak fanning out into many shadow tokens.
@@ -114,6 +122,12 @@ public sealed class TenantAuthConfig
     public int? InactivityCloseAfterHours { get; set; }
 
     public DateTimeOffset? UpdatedAt { get; set; }
+
+    /// <summary>
+    /// A separate object with the same values, for a caller that changes the row before it saves it: a store may
+    /// return the instance it caches, and a request that is refused must leave that one as it was.
+    /// </summary>
+    public TenantAuthConfig Copy() => (TenantAuthConfig)MemberwiseClone();
 
     public bool IsMfaRequiredForRole(string role) =>
         MfaPolicy switch

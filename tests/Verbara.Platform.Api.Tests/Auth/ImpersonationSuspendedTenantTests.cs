@@ -66,7 +66,7 @@ public sealed partial class ImpersonationSuspendedTenantTests : IClassFixture<Im
         (await GetContactsAsync(session.AccessToken)).Status.Should().Be(HttpStatusCode.Unauthorized,
             because: "an ended impersonation's token authenticates nothing, whatever its tenant's status");
 
-        // The slot is free again: with a limit of one, a new session starts (the target must be Active to start).
+        // The slot is free again: with a limit of one, a new session starts (the target must be served to start).
         await SetTenantStatusAsync(actor.CustomerTenantId, TenantStatus.Active);
         await StartAsync(actor);
     }

@@ -15,10 +15,14 @@ using Verbara.Sdk.Pro.MultiTenant;
 
 namespace Verbara.Platform.Api.Endpoints;
 
-internal static class OidcEndpoints
+internal static partial class OidcEndpoints
 {
     private const string StateCookieName = "oidc_state";
     private const string ProtectorPurpose = "OidcFlowState";
+    private const string LoggerCategory = "Verbara.Platform.Api.Endpoints.Oidc";
+
+    // The console shows its text for this code. One code covers every reason: to the person they are one fact.
+    private const string EmailNotVerifiedCode = "oidc-email-not-verified";
     private static readonly TimeSpan FlowTimeout = TimeSpan.FromMinutes(5);
 
     public static void MapOidcEndpoints(this IEndpointRouteBuilder app)
@@ -191,17 +195,62 @@ internal static class OidcEndpoints
             return Results.BadRequest(new ErrorResponse("OIDC ID token validation failed."));
         }
 
-        var user = await provisioning.ProvisionOrUpdateAsync(tenantId, claims, config, ct);
-        if (user is null)
+        var provisioned = await provisioning.ProvisionOrUpdateAsync(tenantId, claims, config, ct);
+        if (provisioned.Refusal is { } refusal)
+            return await RefuseLinkAsync(context, authEvents, flowState, refusal, publicBaseUrl, ip, ua, ct);
+
+        if (provisioned.User is not { } user)
         {
             await authEvents.LogAsync(tenantId, null, AuthEventTypes.OidcLoginFailure, ip, ua, null, ct);
             return Results.Unauthorized();
+        }
+
+        // Recorded before the checks below: the link stands even when the account may not sign in.
+        if (provisioned.Link is { } link)
+        {
+            await authEvents.LogAsync(tenantId, user.UserId.Value, AuthEventTypes.OidcAccountLinked, ip, ua,
+                new Dictionary<string, string>
+                {
+                    ["email_basis"] = link.Basis == OidcEmailBasis.Verified ? "verified" : "trusted",
+                    ["replaced_subject"] = link.ReplacedSubject ? "true" : "false",
+                }, ct);
         }
 
         // The account- and tenant-status checks live in CompleteOidcLoginAsync, the step that issues tokens or
         // an MFA challenge, so no caller of that step can skip it.
         return await CompleteOidcLoginAsync(context, jwtService, refreshService, authEvents, mfaEvaluator, mfaCache, tenantStore, user, flowState, publicBaseUrl, ip, ua, ct);
     }
+
+    /// <summary>
+    /// Sends the person back to the console with a code. The callback is a page load, so an error status would leave
+    /// them on a blank page. The reason goes to the tenant's authentication events and to the log, never to the
+    /// answer, and neither names an account. It is not a failed attempt: nothing counts toward lockout.
+    /// </summary>
+    private static async Task<IResult> RefuseLinkAsync(
+        HttpContext context, AuthEventService authEvents, OidcFlowState flowState, OidcLinkRefusal refusal,
+        string publicBaseUrl, string? ip, string? ua, CancellationToken ct)
+    {
+        var reason = refusal switch
+        {
+            OidcLinkRefusal.EmailClaimMissing => "email_claim_missing",
+            OidcLinkRefusal.EmailAddressDiffers => "email_address_differs",
+            _ => "email_not_verified",
+        };
+        await authEvents.LogAsync(flowState.TenantId, null, AuthEventTypes.OidcLoginFailure, ip, ua,
+            new Dictionary<string, string> { ["reason"] = reason }, ct);
+        LogLinkRefused(
+            context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerCategory),
+            flowState.TenantId, reason);
+
+        return Results.Redirect(
+            $"{PublicBaseUrl.SignInReturnUrl(flowState.ReturnUrl, publicBaseUrl)}#oidc_refused" +
+            $"&code={EmailNotVerifiedCode}" +
+            $"&tenant_id={Uri.EscapeDataString(flowState.TenantId)}");
+    }
+
+    [LoggerMessage(EventId = 7528, Level = LogLevel.Warning,
+        Message = "Single sign-on refused for tenant '{TenantId}': the identity provider's e-mail address cannot link an account ({Reason}). The tenant setting oidcTrustEmailWithoutVerifiedClaim excuses only email_claim_missing.")]
+    private static partial void LogLinkRefused(ILogger logger, string tenantId, string reason);
 
     /// <summary>
     /// Refuses a sign-in step that has no configured console address to put in redirect_uri; the

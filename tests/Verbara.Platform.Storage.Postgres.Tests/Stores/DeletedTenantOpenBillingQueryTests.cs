@@ -65,10 +65,7 @@ public sealed class DeletedTenantOpenBillingQueryTests(BillingSettlementFixture 
     [Fact]
     public async Task UpgradeNote_ShouldCarryTheTestedQuery_WhenTheChangelogIsRead()
     {
-        var changelog = await File.ReadAllTextAsync(RepositoryFile("CHANGELOG.md"));
-
-        changelog.ReplaceLineEndings("\n").Replace("\n  ", "\n", StringComparison.Ordinal)
-            .Contains($"```sql\n{UpgradeNoteQuery.ReplaceLineEndings("\n")}\n```", StringComparison.Ordinal)
+        (await UpgradeNote.CarriesAsync(UpgradeNoteQuery))
             .Should().BeTrue("the upgrade note carries the query tested above");
     }
 
@@ -125,16 +122,4 @@ public sealed class DeletedTenantOpenBillingQueryTests(BillingSettlementFixture 
         TargetType = "invoice",
         OccurredAt = BillingRows.T0,
     };
-
-    private static string RepositoryFile(string name)
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            var candidate = Path.Join(directory.FullName, name);
-            if (File.Exists(candidate))
-                return candidate;
-        }
-
-        throw new FileNotFoundException($"No {name} above {AppContext.BaseDirectory}.");
-    }
 }

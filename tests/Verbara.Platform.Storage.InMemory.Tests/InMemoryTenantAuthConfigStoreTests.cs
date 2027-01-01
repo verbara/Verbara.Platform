@@ -196,6 +196,25 @@ public sealed class InMemoryTenantAuthConfigStoreTests
         config.MaxTotalDefault.Should().Be(12);
     }
 
+    [Fact]
+    public async Task GetAsync_ShouldReturnFalse_WhenTheEmailTrustWasNeverSet()
+    {
+        var store = new InMemoryTenantAuthConfigStore();
+        await store.SaveAsync(new TenantAuthConfig { TenantId = "tenant-1" }, CancellationToken.None);
+
+        (await store.GetAsync("tenant-1", CancellationToken.None))!.OidcTrustEmailWithoutVerifiedClaim.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SaveThenGet_ShouldRoundTripTheEmailTrust_WhenSaved()
+    {
+        var store = new InMemoryTenantAuthConfigStore();
+        await store.SaveAsync(
+            new TenantAuthConfig { TenantId = "tenant-1", OidcTrustEmailWithoutVerifiedClaim = true }, CancellationToken.None);
+
+        (await store.GetAsync("tenant-1", CancellationToken.None))!.OidcTrustEmailWithoutVerifiedClaim.Should().BeTrue();
+    }
+
     // conversations-close-after-inactivity task 1.4 (design D11): the per-tenant inactivity window override is read
     // by GetAsync and never written by the whole-row SaveAsync; a test seeds it the way an operator's SQL sets it.
 

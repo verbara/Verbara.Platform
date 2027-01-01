@@ -2,7 +2,6 @@ using Verbara.Platform.Audit;
 using Verbara.Platform.Billing;
 using Verbara.Platform.Core;
 using Verbara.Platform.Storage.InMemory;
-using Verbara.Sdk.Pro.MultiTenant;
 
 namespace Verbara.Platform.Billing.Tests;
 
@@ -12,7 +11,6 @@ public enum SettleAfter
     Never,
     InvoiceList,
     ActiveRecordList,
-    InvoiceRead,
 }
 
 /// <summary>
@@ -27,7 +25,6 @@ internal sealed class CrossedBilling : IInvoiceStore, IDunningStore
     private readonly TenantId _tenant;
     private readonly DateTimeOffset _closedAt;
     private readonly SettleAfter _settleAfter;
-    private bool _settled;
 
     public CrossedBilling(string tenantId, DateTimeOffset closedAt, SettleAfter settleAfter = SettleAfter.Never)
     {
@@ -40,7 +37,13 @@ internal sealed class CrossedBilling : IInvoiceStore, IDunningStore
     /// <summary>What the worker tried to write, whether or not the store kept it.</summary>
     public List<(InvoiceStatus Status, PaymentStatus Payment)> InvoiceWrites { get; } = [];
 
-    public List<TenantStatus> RecordWrites { get; } = [];
+    /// <summary>Whether the chosen read happened, so that the settlement crossed the worker.</summary>
+    public bool Settled { get; private set; }
+
+    /// <summary>The stores behind this one, for a host that also composes what writes to them directly.</summary>
+    public InMemoryInvoiceStore InvoiceStore => _invoices;
+
+    public InMemoryDunningStore DunningStore => _dunning;
 
     /// <summary>Stores a row without counting it as a write of the worker.</summary>
     public Task SeedAsync(Invoice invoice) => _invoices.SaveAsync(invoice, CancellationToken.None);
@@ -63,8 +66,8 @@ internal sealed class CrossedBilling : IInvoiceStore, IDunningStore
     public async Task<IReadOnlyList<Invoice>> ListByStatusAsync(InvoiceStatus status, CancellationToken ct = default) =>
         await ThenSettleAsync(SettleAfter.InvoiceList, await _invoices.ListByStatusAsync(status, ct));
 
-    public async Task<Invoice?> GetByIdAsync(TenantId tenantId, EntityId invoiceId, CancellationToken ct) =>
-        await ThenSettleAsync(SettleAfter.InvoiceRead, await _invoices.GetByIdAsync(tenantId, invoiceId, ct));
+    public Task<Invoice?> GetByIdAsync(TenantId tenantId, EntityId invoiceId, CancellationToken ct) =>
+        _invoices.GetByIdAsync(tenantId, invoiceId, ct);
 
     public async Task<IReadOnlyList<DunningRecord>> ListActiveAsync(CancellationToken ct = default) =>
         await ThenSettleAsync(SettleAfter.ActiveRecordList, await _dunning.ListActiveAsync(ct));
@@ -78,11 +81,7 @@ internal sealed class CrossedBilling : IInvoiceStore, IDunningStore
     public Task<IReadOnlyList<DunningPauseChange>> SetPausedAsync(
         string tenantId, bool isPaused, CancellationToken ct = default) => _dunning.SetPausedAsync(tenantId, isPaused, ct);
 
-    public Task UpsertAsync(DunningRecord record, CancellationToken ct = default)
-    {
-        RecordWrites.Add(record.CurrentStage);
-        return _dunning.UpsertAsync(record, ct);
-    }
+    public Task UpsertAsync(DunningRecord record, CancellationToken ct = default) => _dunning.UpsertAsync(record, ct);
 
     public Task UpdateStatusAsync(TenantId tenantId, EntityId invoiceId, InvoiceStatus status, CancellationToken ct) =>
         _invoices.UpdateStatusAsync(tenantId, invoiceId, status, ct);
@@ -98,9 +97,9 @@ internal sealed class CrossedBilling : IInvoiceStore, IDunningStore
 
     private async Task<T> ThenSettleAsync<T>(SettleAfter point, T read)
     {
-        if (point == _settleAfter && !_settled)
+        if (point == _settleAfter && !Settled)
         {
-            _settled = true;
+            Settled = true;
             await SettleAsync();
         }
 

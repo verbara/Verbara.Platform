@@ -77,11 +77,10 @@ internal static class PartnerSettingsEndpoints
         var sanitized = TenantSettingsEndpoints.StripHostOnlyOperational(
             body with { Plan = null, Quotas = null, RateLimitTier = null, AddOns = null });
 
-        var actorName = context.User.Identity?.Name ?? "unknown";
         var error = await TenantSettingsEndpoints.ApplyUpdates(
             callerTenantId, sanitized, tenantStore, authConfigStore, quotaStore, retentionStore,
-            tierCache, featureGateCache, addOnStore, brandingStore, ct,
-            context.RequestServices, actorName);
+            tierCache, featureGateCache, addOnStore, brandingStore,
+            context.RequestServices, ContactActor.Of(context.User), ct);
         if (error is not null)
             return error;
 

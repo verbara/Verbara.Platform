@@ -170,8 +170,8 @@ internal static class ManagementImpersonationEndpoints
         if (hostTenant is not null && targetTenant.TenantId == hostTenant.TenantId)
             return TypedResults.BadRequest(new ErrorResponse("Cannot impersonate the platform tenant."));
 
-        // Target must be active
-        if (targetTenant.Status != TenantStatus.Active)
+        // Target must be served: an impersonation enters every tenant whose own users can work
+        if (!TenantServing.IsServed(targetTenant.Status))
             return TypedResults.BadRequest(new ErrorResponse("Target tenant is not active."));
 
         // ── P0 SECURITY CHECK (v1.9.0): verify target is in caller's hierarchy ──

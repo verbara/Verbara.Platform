@@ -27,7 +27,7 @@ public sealed class VoiceCallbackRescueSettingsMigrationTests : IClassFixture<Co
         var ds = await _fixture.CreateDatabaseBeforeAsync(Migration040);
         await ConversationClockFixture.ExecuteAsync(ds, "INSERT INTO tenant_auth_config (tenant_id) VALUES ('t-old')");
 
-        await ConversationClockFixture.ApplyMigrationAsync(ds, Migration040);
+        await ConversationClockFixture.ApplyMigrationsFromAsync(ds, Migration040);
 
         (await RetriesAsync(ds, "t-old")).Should().Be(2);
         var config = await new PostgresTenantAuthConfigStore(ds, _fixture.DataProtection).GetAsync("t-old", CancellationToken.None);
