@@ -11,6 +11,10 @@ services:
       # The Api runs in Production and refuses to start without a service key: copy .env.example to .env and set
       # SERVICE_KEY (openssl rand -hex 32).
       - Services__ServiceKey=${SERVICE_KEY:?SERVICE_KEY is required - copy .env.example to .env and set it (openssl rand -hex 32)}
+      # The Api refuses to start on its own defaults for these two: any origin (`*`), and the Asterisk host of its
+      # appsettings.json with no user or password. This stack runs no Asterisk, so the host is empty (no telephony).
+      - CORS_ORIGINS=http://localhost:5000
+      - Asterisk__Ami__Hostname=
     depends_on:
       postgres:
         condition: service_healthy

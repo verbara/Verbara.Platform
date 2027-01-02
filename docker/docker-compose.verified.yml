@@ -22,10 +22,17 @@
 #        sentinels mark the lines to edit).
 #
 #   4. Give the stack its settings: copy .env.verified.example to .env next to
-#      this file and fill it in. SERVICE_KEY is required — generate it with
-#        openssl rand -hex 32
-#      Compose refuses to start the stack without it, and the Api refuses a key
-#      shorter than 32 bytes or one this repository has shipped.
+#      this file and fill it in. Compose refuses to start the stack, and names
+#      the setting, without:
+#        SERVICE_KEY            generate it with `openssl rand -hex 32`; the Api
+#                               refuses a key shorter than 32 bytes or one this
+#                               repository has shipped
+#        CORS_ORIGINS           the console's origin, e.g. https://contact.example.com
+#        ASTERISK_AMI_HOSTNAME  your Asterisk, with ASTERISK_AMI_USERNAME and
+#                               ASTERISK_AMI_PASSWORD; leave the line empty for no
+#                               telephony
+#      The Api also needs PG_CONNECTION_STRING, REDIS_CONNECTION_STRING and
+#      PUBLIC_BASE_URL.
 #
 #   5. Bring up the stack:
 #        docker compose -f docker-compose.verified.yml up -d
@@ -88,6 +95,15 @@ services:
       # Service-to-service key the Api checks on its internal routes. Generated per
       # deploy (openssl rand -hex 32), never a value copied from this repository.
       Services__ServiceKey: ${SERVICE_KEY:?SERVICE_KEY is required - copy docker/.env.verified.example to docker/.env and set it (openssl rand -hex 32)}
+      # Where browsers open the console: scheme, host and port, no path and no final slash; separate several with commas.
+      # The Api refuses to start without it, or with `*`.
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required - set it in .env to the address of the console, e.g. https://contact.example.com}
+      # Telephony is declared, never guessed: an empty host means no telephony, an absent variable stops Compose (`?`
+      # without a colon). A host needs the user and the password: the Api refuses to start without them. These values
+      # win over an env_file: of an override; the override's own environment: wins over them.
+      Asterisk__Ami__Hostname: ${ASTERISK_AMI_HOSTNAME?ASTERISK_AMI_HOSTNAME is required - set the Asterisk host in .env, or leave the line empty for no telephony}
+      Asterisk__Ami__Username: ${ASTERISK_AMI_USERNAME:-}
+      Asterisk__Ami__Password: ${ASTERISK_AMI_PASSWORD:-}
     # The Api's own port answers on the host loopback only, as in the full, production and demo stacks: the
     # console (platform-web on :8080) reaches the Api over the Compose network, and the healthcheck runs inside
     # the container. Other hosts use :8080. To open the port to other hosts, write a Compose override with
