@@ -82,7 +82,8 @@ Generate a new key; do not copy the chart's former default into the Secret, beca
 pinned image still accepts it. In v2.44.0 the verified stack sets no service key of its own: add one to its
 `platform-api` service. From the next release the stack reads `SERVICE_KEY` from `docker/.env` and will not start
 without it: copy `docker/.env.verified.example` to `docker/.env` and set `SERVICE_KEY` there instead of editing the
-service.
+service. From the release after v2.45.0 the stack also requires `CORS_ORIGINS` and the `ASTERISK_AMI_HOSTNAME` line
+there; [Settings of the verified stack](../../docker/README.md#settings-of-the-verified-stack) says what to write.
 
 From the next release the verified stack also publishes the Api's own port on the host loopback only
 (`127.0.0.1:5000:5000`), as the full, demo and production stacks do (section 3). Nothing in the stack uses the
