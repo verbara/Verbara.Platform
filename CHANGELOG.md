@@ -355,7 +355,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Asterisk. Put a value that holds `$` in single quotes in `.env`: Compose cuts it otherwise. Compose stops and names
   the setting until both lines are there. If your override reads `Asterisk__Ami__*` from an `env_file:`, move the host,
   user and password to `docker/.env`, because the stack's own `environment:` wins over it. Steps: `docker/README.md`,
-  "Settings of the verified stack".
+  "Settings of the verified stack". (#861)
 - **Media files reach the bundled object store, and survive an Api update in production.** With `--profile s3` the
   store started but nothing used it: no stack created the bucket, the full and reference SMB stacks passed the Api no
   S3 setting, and the production example named no credentials, so every upload answered 500. The store now creates the
